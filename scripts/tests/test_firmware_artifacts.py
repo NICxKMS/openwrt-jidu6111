@@ -183,6 +183,13 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
                 inspect_fit(image, directory, 'dual-band', '6.18.65')
             with self.assertRaisesRegex(ValueError, 'recovery identity differs'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', b'wrong build')
+            compressed = directory / 'linux.gz'
+            original = compressed.read_bytes()
+            compressed.write_bytes(gzip.compress(gzip.decompress(original) + entry[:-len(marker)] + b'stale-marker\n'))
+            subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+            with self.assertRaisesRegex(ValueError, 'Duplicate recovery build marker'):
+                inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+            compressed.write_bytes(original)
             fit = its.read_text()
             its.write_text(fit.replace('compression = "gzip"', 'compression = "none"'))
             subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)

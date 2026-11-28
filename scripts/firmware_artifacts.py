@@ -26,8 +26,7 @@ DEVICE = 'jiorouter_ax6000-jidu6111'
 RADIOS = {'dual-band': DEVICE, 'wcss-off': f'{DEVICE}-wcss-off'}
 WCSS_SIZE = 43 * 1024 * 1024
 FILE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+~-]*\Z')
-BUILD_MARKER_PATH = b'etc/jidu6111-build\0'
-BUILD_MARKER_CPIO = re.compile(rb'070701([0-9a-fA-F]{104})' + BUILD_MARKER_PATH)
+BUILD_MARKER_CPIO = re.compile(rb'07070[12]([0-9a-fA-F]{104})((?:/|\./)?etc/jidu6111-build\x00)')
 
 
 def command(*args, **kwargs):
@@ -143,16 +142,19 @@ def fit_property(path, node, field, kind='s'):
 
 def has_recovery_marker(data, marker):
     # Linux embeds the canonical uncompressed newc archive in the RAM-boot Image.
-    for entry in BUILD_MARKER_CPIO.finditer(data):
-        fields = entry[1]
-        mode = int(fields[8:16], 16)
-        size = int(fields[48:56], 16)
-        path_length = int(fields[88:96], 16)
-        start = entry.end() + (-(110 + len(BUILD_MARKER_PATH)) % 4)
-        if (mode & 0o170000 == 0o100000 and size == len(marker) and path_length == len(BUILD_MARKER_PATH)
-                and data[start:start + size] == marker):
-            return True
-    return False
+    entries = BUILD_MARKER_CPIO.finditer(data)
+    entry = next(entries, None)
+    if entry is None:
+        return False
+    if next(entries, None) is not None:
+        raise ValueError('Duplicate recovery build marker entries')
+    fields, path = entry.groups()
+    mode = int(fields[8:16], 16)
+    size = int(fields[48:56], 16)
+    path_length = int(fields[88:96], 16)
+    start = entry.end() + (-(110 + len(path)) % 4)
+    return (mode & 0o170000 == 0o100000 and size == len(marker) and path_length == len(path)
+            and data[start:start + size] == marker)
 
 
 def inspect_fit(path, temp, radio, linux, recovery_marker=None):
@@ -204,24 +206,14 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     if [int(part, 16) for part in fit_property(dtb, reservation, 'reg', 'x').split()] != [0, 0x4ab00000, 0, WCSS_SIZE]:
         raise ValueError(f'Wrong WCSS reservation in {path.name}')
     # OpenWrt wraps the ARM64 Image in gzip. Inspect the compiled banner, independently of FIT text.
+    limit = 128 * 1024 * 1024
     with gzip.open(temp / 'kernel', 'rb') as payload:
-        banner = f'Linux version {linux} '.encode()
-        found_banner = False
-        found_marker = recovery_marker is None
-        overlap = max(len(banner), 114 + len(BUILD_MARKER_PATH) + len(recovery_marker or b''))
-        tail = b''
-        total = 0
-        for block in iter(lambda: payload.read(1024 * 1024), b''):
-            total += len(block)
-            if total > 128 * 1024 * 1024:
-                raise ValueError(f'FIT kernel exceeds size limit in {path.name}')
-            window = tail + block
-            found_banner = found_banner or banner in window
-            if not found_marker:
-                found_marker = has_recovery_marker(window, recovery_marker)
-            tail = window[-overlap:]
-        if not (found_banner and found_marker):
-            raise ValueError(f'Compiled kernel or recovery identity differs in {path.name}')
+        contents = payload.read(limit + 1)
+    if len(contents) > limit:
+        raise ValueError(f'FIT kernel exceeds size limit in {path.name}')
+    if (f'Linux version {linux} '.encode() not in contents
+            or (recovery_marker is not None and not has_recovery_marker(contents, recovery_marker))):
+        raise ValueError(f'Compiled kernel or recovery identity differs in {path.name}')
     return result
 
 
