@@ -6,9 +6,18 @@ destination="$project/openwrt"
 sources="$project/sources"
 
 expected_commit=$(git hash-object -t commit --stdin <"$sources/openwrt.commit")
+input_digest=$(
+    cd "$sources"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
+        -cf - openwrt.commit openwrt.patch openwrt | sha256sum | cut -d' ' -f1
+)
 if [[ -e "$destination/.git" ]]; then
     if [[ $(git -C "$destination" rev-parse HEAD) != "$expected_commit" ]]; then
         printf 'The OpenWrt checkout uses a different revision. Preserve local edits and move it aside before running make source.\n' >&2
+        exit 1
+    fi
+    if [[ ! -f "$destination/.git/jidu6111-inputs" || $(<"$destination/.git/jidu6111-inputs") != "$input_digest" ]]; then
+        printf '%s\n' 'The prepared OpenWrt inputs changed or cannot be identified. Preserve your local work, move openwrt/ aside and run make source again.' >&2
         exit 1
     fi
     printf 'OpenWrt checkout already exists at %s\n' "$destination"
@@ -66,7 +75,7 @@ while IFS= read -r -d '' overlay; do
     fi
 done < <(find "$sources/openwrt" \( -type f -o -type l \) -print0)
 cp -R "$sources/openwrt/." "$checkout/"
-cp "$sources/feeds.conf" "$checkout/feeds.conf"
+printf '%s\n' "$input_digest" > "$checkout/.git/jidu6111-inputs"
 mv -nT -- "$checkout" "$destination"
 if [[ -d "$checkout" ]]; then
     printf 'The OpenWrt destination appeared during setup at %s\n' "$destination" >&2
