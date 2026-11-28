@@ -1,9 +1,14 @@
 /*
 !/.gitignore
+!/.gitattributes
 !/Makefile
 !/README.md
+!/AGENTS.md
 !/config/
 !/scripts/
 !/sources/
-!/nicx-router-monitor/
 !/.github/
+!/.coderabbit/
+!/.coderabbit.yaml
+**/__pycache__/
+!/docs/

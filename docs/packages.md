@@ -1,0 +1,45 @@
+# Building and trusting APK packages
+
+## Build and install
+
+Use the feed for the exact installed build. Before running the helper, verify the router’s SSH host key through a trusted channel and add it to your known hosts. Set up authorized SSH key authentication for `root`. If your key has a passphrase, load it into an SSH agent. Then download and unpack the matching active release feed on your computer.
+
+```sh
+python3 scripts/release_feed.py download --router ROUTER_ADDRESS --output /path/to/existing-directory
+```
+
+The helper writes a `feed/` subdirectory. It matches the read-only firmware marker, board, target, architecture, full kernel APK version and installed public key. It checks the release and file digests. When an exact build is unavailable, use the original verified local feed. The older production installation uses its original [router archive](release-operations.md#installed-production-baseline).
+
+Serve the matching feed from a trusted local system or copy it to the router for offline use. APK verifies repository and package signatures using the installed key.
+
+```sh
+python3 -m http.server 8000 --bind BUILD_HOST_LAN_IP --directory /path/to/feed
+# On the router
+apk --repositories-file /dev/null -X http://BUILD_HOST_LAN_IP:8000/packages.adb add luci-app-sqm
+```
+
+For offline installation, use an extracted feed directory and `-X file:///mnt/usb/feed/packages.adb`. Keep the full kernel ABI for kernel-dependent packages. Architecture-independent and userspace packages can be compatible across builds when their dependencies and runtime behavior permit it.
+
+Select local packages as modules with `make menuconfig`, then run `make package PACKAGE=name` and `make package-index`. Serve the generated `openwrt/staging_dir/packages/qualcommbe/` directly so its APK links resolve. Use the configured tree, or a matching SDK for recipes that need the toolchain. Use the source and toolchain information from the build record and enable OpenWrt's `CONFIG_SDK` locally if needed. [OpenWrt build system and SDK](https://openwrt.org/docs/guide-developer/toolchain/start)
+
+The baseline `nicx-telemetry` and `luci-app-nicx-telemetry` recipes from the pinned external feed package scripts and LuCI resources. The verified artifacts have different APK architecture metadata: telemetry 1.0.0-r9 uses `aarch64_cortex-a53` and LuCI 1.0.0-r5 uses `noarch`. Neither APK declared a kernel dependency. Both still need compatible installed dependencies. The LuCI recipe needs the host minifier. For a prepared firmware build tree:
+
+```sh
+make package PACKAGE=nicx-telemetry
+make package PACKAGE=luci-app-nicx-telemetry
+make package-index
+```
+
+For independent publication, use a compatible OpenWrt packaging environment, the recipes' declared dependencies and the package publisher's signing key. An independently signed compatible update can be installed without reflashing after establishing trust. A full firmware SDK download is unnecessary for consumers installing built packages. Record the built APK architectures, dependency metadata and checksums and test on the supported firmware before distributing.
+
+External installers can use their local-feed option with the verified extracted directory. Automatic discovery requires support for the single `build` manifest and `-dev.N` prerelease tags. [Monitoring packages](https://github.com/NICxKMS/openwrt-router-monitor)
+
+The pinned Qt 5, Qt 6 and fwknop recipe groups produce recursive Kconfig dependencies. The firmware feed setup leaves those four local recipe links uninstalled. Their pinned source remains available, and the firmware configuration excludes their packages. Check those metadata cycles before enabling the recipes in a separate build tree.
+
+## Signing and trust
+
+Keep the firmware APK private key offline or in private maintainer storage outside the repository and scratch tree. Keep encrypted recovery backups and record the public SHA-256 fingerprint. The build embeds the public PEM, signs the package files and index, and records its exact file hash. The release workflow requires this fingerprint to match the configured trusted key. Reused key files must be the expected format and access-restricted. CI verifies signatures with public keys. APK signing authenticates the package distribution. Verify firmware images against the immutable release manifest.
+
+For a separately signed package feed, obtain the publisher's public PEM and its SHA-256 fingerprint through a separately verified publisher channel. Compare the exact downloaded bytes before installing the public key in `/etc/apk/keys/`. Verify the index and APKs with the router's APK tools before installation. Scope the feed used by the install command to the intended repositories. APK trust applies to signatures and grants a trusted publisher system-wide package authority. Repository choice aids dependency selection. [APK keys and package verification](https://github.com/alpinelinux/apk-tools/blob/master/doc/apk.8.scd) · [APK security model](https://github.com/alpinelinux/apk-tools/blob/master/SECURITY.md)
+
+Use distinct signing keys for independent publishers. For rotation, distribute and authenticate the replacement public key with trusted instructions before publishing packages that require it. Keep the previous public key and its signed recovery feed as needed for recovery. Remove a compromised key from the router trust store and switch to verified recovery artifacts or packages before resuming normal installs. The firmware signing key remains with the firmware maintainer.

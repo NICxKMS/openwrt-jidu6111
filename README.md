@@ -1,152 +1,50 @@
 # OpenWrt for the JioRouter AX6000 JIDU6111
 
-This workspace builds the community `qualcommbe/ipq95xx` profile for the JIDU6111 on Linux **6.18.65**. The editable OpenWrt checkout is `openwrt/`. The base image includes LuCI with HTTPS, routing, DHCP, DNS, firewall, Ethernet and USB controller drivers, and both ath11k radios with their firmware and JIDU board data.
+This community firmware targets the JIDU6111 on `qualcommbe/ipq95xx` with Linux 6.18.65. It includes LuCI over HTTPS, Ethernet and USB networking, Qualcomm ath11k, board calibration support and local diagnostic tools. Build with GCC using one [firmware configuration](config/jidu6111.diffconfig).
 
-## Install build tools and build
+## Downloads
 
-Run these in your Ubuntu or Debian terminal as your normal user. `make host-deps` uses `sudo` to install the system packages. `make source` applies the tracked patches and board data to the pinned OpenWrt checkout. You can reuse a checkout prepared with the same wrapper revision. When updating the wrapper, save any local changes and move the previous generated `openwrt/` checkout aside before running `make source` so the current overlays and feed pins are applied.
+Use GitHub **Latest** for the installed and verified Stable build. The **Development** prerelease contains the active build-verified candidate. Check the manifest for each image's actual hardware test status. The installed 6.18.60 baseline and its matching signed feed are available on the router artifact branch. [GitHub Releases](https://github.com/NICxKMS/openwrt-jidu6111/releases) · [Installed baseline](https://github.com/NICxKMS/openwrt-jidu6111/tree/5172b4331899c176ccc9f67ae6f410be91b7b787)
+
+| Variant | Sysupgrade image | Radio support |
+| --- | --- | --- |
+| Dual-band | `jidu6111-dual-band-sysupgrade.bin` | 2.4 GHz and 5 GHz |
+| WCSS-off | `jidu6111-wcss-off-sysupgrade.bin` | 5 GHz only, with the 43 MiB integrated-radio reservation disabled |
+
+Both images from one build use its matching `jidu6111-feed.tar.gz`. Each has a matching `jidu6111-<radio>-initramfs.itb` for temporary RAM boot. WCSS-off's actual available RAM depends on the router and workload.
+
+## Build locally
+
+On Ubuntu or Debian, use a Linux filesystem, including under WSL2. Run as a normal user. `make host-deps` uses sudo to install build tools.
 
 ```sh
 make host-deps
-make source
 make feeds
 make configure
 make build JOBS=4
 ```
 
-The first build downloads sources and compiles the cross-toolchain. You can run `make download JOBS=4` to fetch sources before compiling. The [feed pins](sources/feeds.conf) are copied into the OpenWrt checkout during setup. If a build fails, rerun it with `make build JOBS=1 V=s` to see the failing command.
+`make feeds` prepares the pinned OpenWrt checkout and feeds. Use `make configure BUILD_RADIO=dual-band` or `BUILD_RADIO=wcss-off` to build one radio variant. Use `make menuconfig` for local choices, `make download` to prefetch sources, and `make build JOBS=1 V=s` to diagnose a failure. Use `make configure CCACHE=1` if ccache is installed and space permits. Rebuilds reuse the existing local toolchain. If source inputs change, save local work and move the generated `openwrt/` directory aside before preparing a new checkout.
 
-The workspace `make` commands pass only absolute, whitespace-free `PATH` entries to OpenWrt. If you run native OpenWrt commands on WSL and see `find: The relative path ... is included in the PATH`, prefix the command with `PATH=/usr/local/bin:/usr/bin:/bin`.
+Images and local checksums are in `openwrt/bin/targets/qualcommbe/ipq95xx/`. Use `sha256sum -c sha256sums` in that directory to check local outputs. Review the [maintainer build and publication guide](docs/release-operations.md) for isolated release builds.
 
-### Choose a reflash build
+## Packages and resource use
 
-Try **Clang ThinLTO** first. Choose **GCC fallback** if you run into problems with the Clang build or need to build without LLVM. Both profiles include the same driver fixes, memory tuning, monitoring and GCC LTO for eligible packages. The choice changes how the kernel and its modules are built.
+The firmware includes monitoring packages from a [pinned external feed](sources/feeds.conf), plus AdGuard Home, vnStat, nlbwmon, collectd and zram. Keep usage databases when upgrading. Consider disabling unused services through LuCI after reviewing their functions and measuring idle memory. On a fresh setup, open AdGuard Home through an SSH tunnel using `ssh -L 3000:127.0.0.1:3000 root@ROUTER_ADDRESS`, then browse to `http://127.0.0.1:3000`. AdGuard Home and dnsmasq need distinct DNS ports when both provide DNS. Keep dnsmasq for DHCP. When using CAKE, shape the actual uplink and disable hardware flow offloading on the shaped traffic.
 
-```sh
-make host-deps
-make source
-make feeds
-make build-clang-thinlto JOBS=8
-```
+Optional packages include `luci-app-sqm`, `luci-app-adblock-fast`, `luci-app-https-dns-proxy`, `iperf3`, `ip-full`, `htop` and additional USB or filesystem drivers. Select packages as modules in `make menuconfig`, then run `make package PACKAGE=<name>` and `make package-index`. Use the [package guide](docs/packages.md) to select the feed for the exact installed build, install from a local feed, or establish trust in an independent package publisher.
 
-| Which to choose | Build command | Kernel and modules | Output root |
-| --- | --- | --- | --- |
-| **Try first** | `make build-clang-thinlto JOBS=8` | Clang with ThinLTO | `openwrt/bin-clang-thinlto/` |
-| **GCC fallback** | `make build-gcc-kernel JOBS=8` | GCC with kernel LTO off | `openwrt/bin-gcc-kernel/` |
+## Board support and drivers
 
-Each profile builds both radio variants, for **four sysupgrade images** across the two profiles. Pick the radio variant within your chosen profile.
-
-| Radio choice | Sysupgrade filename ending |
-| --- | --- |
-| **Dual-band** for 2.4 GHz and 5 GHz | `jidu6111-squashfs-sysupgrade.bin` |
-| **5 GHz only** to free the 43 MiB WCSS reservation | `jidu6111-wcss-off-squashfs-sysupgrade.bin` |
-
-The two profiles use the same filenames and JIDU6111 device ID. Each image must use the signed APK feed from its own build profile. In each output root, `targets/qualcommbe/ipq95xx/` holds the images, manifests and `sha256sums`, while `repository/` holds the signed APK feed. From the image directory, run `sha256sum -c sha256sums` before uploading.
-
-Edit `config/jidu6111-reflash.diffconfig` to persist package changes for both reflash profiles. `make save-config` saves changes from the standard profile.
-
-Clang ThinLTO requires LLVM 15 or newer and was tested with LLVM 21. Ubuntu 22.04 ships LLVM 14 by default. After `make host-deps`, install and select the LLVM 15 toolchain from the Ubuntu package repositories.
-
-```bash
-sudo apt-get install clang-15 llvm-15 lld-15
-make build-clang-thinlto KERNEL_LLVM=-15
-```
-
-For another versioned toolchain, pass its suffix (for example, `KERNEL_LLVM=-21`) or an absolute tool directory ending in `/`. Both profiles use smaller ath11k RX buffers and include AdGuard Home, Nicx Router Monitor, vnStat, nlbwmon, collectd and zram.
-
-#### CPU and memory monitoring
-
-- The Memory page compares RAM declared by the device tree with Linux-managed RAM and shows named firmware reservations separately. Within Linux-managed RAM it shows anonymous pages, shared memory and tmpfs, file cache, slab, page tables, stacks, and the signed difference between the measured categories and total. It also shows slab backing pages, kernel allocation sites when profiling is enabled, page-zone watermarks and free-block sizes, process PSS and swap, zram, socket memory and pressure stalls.
-- The CPU page shows aggregate and per-core time by state, including hardware and software IRQ time, the busiest tasks, scheduling and interrupt counters, CPU frequency where supported, and temperatures. Existing WAN and USB WAN collection, Wi-Fi, storage, connectivity and service health continue alongside it.
-- Both reflash kernels enable IRQ-time accounting, SLUB counters and pressure stalls. Linux and device firmware expose different views of RAM and some counters overlap. The dashboard shows the difference explicitly. Allocation-site profiling is optional. To enable it, add `CONFIG_KERNEL_MEM_ALLOC_PROFILING=y` and `CONFIG_KERNEL_MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT=y` to `config/jidu6111-reflash.diffconfig` before building. Its router memory and throughput costs still need measurement.
-
-The firmware installs the agent version pinned in the [package feed list](sources/feeds.conf). The [dashboard update](https://github.com/NICxKMS/openwrt-jidu6111/pull/7) uses the same enrollment and telemetry schema. Existing local monitoring databases remain part of the backup procedure below.
-
-**Migration from the old names.** `make build-optimized` and `openwrt/bin-optimized/` became `make build-gcc-kernel` and `openwrt/bin-gcc-kernel/`. `make build-thinlto` and `openwrt/bin-thinlto/` became `make build-clang-thinlto` and `openwrt/bin-clang-thinlto/`. For configuration only, use `make configure-gcc-kernel` or `make configure-clang-thinlto`.
-
-1. Connect by Ethernet. Save the current sysupgrade image, matching APKs, configuration backup and package list. Confirm the backup contains the telemetry keep files under `/etc/nicx-telemetry/` and `/etc/config/nicx-telemetry`. Keep that archive private.
-2. Back up the actual vnStat, nlbwmon and RRD database directories separately. Resolve their configured paths first, since a configuration backup can omit those directories. Back up existing AdGuard Home configuration and data if present.
-3. Confirm the board ID is `jiorouter,ax6000-jidu6111`. Verify the selected image checksum, upload the image and run `sysupgrade -T` on it. Flash only after the router accepts the image. Keep settings when flashing. Follow the migration guidance below for an older board ID.
-4. After reboot, verify Ethernet, WAN and USB WAN, DNS, 5 GHz and fresh telemetry under the same enrolled device. Verify 2.4 GHz on the dual-band image. For the WCSS-off image, check that the radio is absent and compare `MemTotal` under comparable boot conditions.
-5. Set up AdGuard Home on an alternate DNS port and test it before changing dnsmasq forwarding. Keep dnsmasq serving DHCP and local names. During cutover, point dnsmasq at AdGuard Home and give AdGuard Home independent upstream resolvers. Start with one filter list and leave DNS query logging off if you only need traffic totals. Disable the old DNS blocker after the new DNS path works. Verify webapp WAN and USB history against the local collectors before retiring any overlapping service.
-
-The standard `make build` writes firmware images, the build manifest, and checksums to `openwrt/bin/targets/qualcommbe/ipq95xx/`. Target APKs are under that target directory and feed APKs are in `openwrt/bin/packages/`.
-
-Downloads are reused from `openwrt/dl/`. The JIDU6111 profile enables compiler caching in `openwrt/.ccache/` and per-component logs in `openwrt/logs/`. `make cache-stats` reports compiler cache hits and size. Incremental builds reuse the existing toolchain and build files in `openwrt/staging_dir/` and `openwrt/build_dir/`. `make distclean` removes these build files, downloads, cache, and APK signing keys.
-
-## Add packages
-
-The profile builds the following features as signed APKs. Install the ones you need after the router is running the matching firmware.
-
-| Feature | Package to install |
-| --- | --- |
-| SQM with CAKE | `luci-app-sqm` |
-| AdGuard Home with LuCI | `luci-app-adguardhome` |
-| Lightweight DNS filtering and encrypted DNS | `luci-app-adblock-fast`, optionally `luci-app-https-dns-proxy` |
-| Usage and system graphs | `luci-app-nlbwmon`, `luci-app-statistics`, `collectd-mod-thermal`, `collectd-mod-ping` |
-| Compressed swap | `zram-swap` |
-| Optional WireGuard and TUN support | `luci-proto-wireguard`, `kmod-tun` |
-| Additional diagnostics | `iperf3`, `ip-full`, `htop` |
-| USB Ethernet adapters | `kmod-usb-net-rtl8152`, `kmod-usb-net-asix-ax88179` |
-| Additional disk support and tools | `kmod-fs-ntfs3`, `kmod-usb-storage-extras`, `blkid`, `fdisk`, `dosfstools` |
-
-Choose AdGuard Home or Adblock Fast as your DNS filtering service. If AdGuard Home and dnsmasq both provide DNS, give them separate listening ports and keep dnsmasq responsible for DHCP. For CAKE, set the actual uplink and measured speeds in LuCI and keep hardware flow offload disabled while shaping.
-
-### Compile a package later
-
-On the build computer, run `make menuconfig`, press `/`, and search for the package. Select `<M>` for a separate APK and save. Compile it with `make package PACKAGE=<name>` and update the local repository with `make package-index`. For the standard profile, use `make save-config` to keep the selection in `config/jidu6111.diffconfig`. For the reflash profiles, record the selection in `config/jidu6111-reflash.diffconfig`. For example, after selecting `htop`:
-
-```sh
-make package PACKAGE=htop
-make package-index
-```
-
-After a fresh checkout, perform a full build once to create the toolchain and signing keys. A userspace package can be added without a firmware rebuild if its dependencies work with the installed firmware. This profile already compiles the kernel modules needed by its APKs, including CAKE and IFB. A new feature that changes the kernel configuration can require a new firmware build and a matching set of kernel modules. Keep the source revisions, feed pins, and original signing keys for the installed image.
-
-You can also edit `config/jidu6111.diffconfig` directly and run `make configure` to apply it. This replaces `openwrt/.config` and saves the previous configuration as `openwrt/.config.old`. Select `<*>` or `=y` only for packages you want to include in the next firmware image.
-
-Put your own OpenWrt package recipe at `openwrt/package/local/<name>/Makefile`, then select it in `menuconfig`. Use the binary package name shown there with `make package PACKAGE=<name>`.
-
-### Install from the matching APK repository
-
-`make package-index` refreshes the signed repository for the active profile. The standard profile uses `openwrt/staging_dir/packages/qualcommbe/`. The Clang ThinLTO and GCC profiles use `openwrt/bin-clang-thinlto/repository/` and `openwrt/bin-gcc-kernel/repository/`, respectively. Serve the repository from the build tree so its links to the APK files resolve. Replace `BUILD_HOST_LAN_IP` with the address the router can reach. This example serves the Clang ThinLTO repository.
-
-```sh
-python3 -m http.server 8000 --bind BUILD_HOST_LAN_IP --directory openwrt/bin-clang-thinlto/repository
-```
-
-On the router, use that repository for the install. APK will resolve the dependencies and verify signatures with the key in the firmware.
-
-```sh
-apk --repositories-file /dev/null -X http://BUILD_HOST_LAN_IP:8000/packages.adb add luci-app-sqm
-```
-
-You can also copy a selected batch of APKs and their dependencies to the router and install the files locally. Compare the output of `apk --repositories-file /dev/null query --from installed --fields name,version kernel` on the router with the kernel package in the firmware manifest. Compatibility includes the identifier after the kernel version.
-
-The [`router` branch](https://github.com/NICxKMS/openwrt-jidu6111/tree/router) contains the JIDU6111 sysupgrade image and its full signed APK repository. Clone it and serve its package directory from a computer on your LAN.
-
-```sh
-git clone --single-branch --branch router https://github.com/NICxKMS/openwrt-jidu6111.git jidu6111-router
-cd jidu6111-router
-sha256sum -c sha256sums
-python3 -m http.server 8000 --bind BUILD_HOST_LAN_IP --directory packages
-```
-
-## Edit board support and drivers
-
-Work inside `openwrt/`. Normal OpenWrt build commands and Git work there. To keep an edit in this repository, save additions such as local driver patches under `sources/openwrt/` with the same paths. Refresh `sources/openwrt.patch` with `git -C openwrt diff --binary HEAD` when you edit tracked OpenWrt files.
-
-- `target/linux/qualcommbe/dts/` contains the JIDU6111 device tree and the shared JIDU6J11 `.dtsi`.
-- `target/linux/qualcommbe/image/ipq95xx.mk` defines the image and default driver packages for each SKU.
-- `target/linux/qualcommbe/patches-6.18/` and `config-6.18` hold the platform's kernel patches and configuration.
-- `package/kernel/mac80211/patches/ath11k/` holds the Wi-Fi driver patches. Edit those files to persist changes across builds.
-- `package/firmware/ipq-wifi/src/` holds the IPQ9574 and QCN9074 board files. Each contains a `JIDU6111` entry, selected by the device tree. Calibration unique to the router comes from its ART partition.
+Track OpenWrt changes in `sources/openwrt.patch` and additions in `sources/openwrt/` with their OpenWrt paths. The Qualcomm target contains the DTS and image definitions. The local ath11k series is under `package/kernel/mac80211/patches/ath11k/` inside the overlay. Both radios use JIDU6111 board data, with per-device calibration from ART. Use `make patch-report` and the [driver audit](sources/jidu6111-driver-audit.md) to inspect patch provenance and dependencies.
 
 ## Install on the router
 
-1. Check the label for **JIDU6111**. In the build output, choose the image ending in `jiorouter_ax6000-jidu6111-squashfs-sysupgrade.bin` and verify it against `sha256sums`. The `jiorouter_ax6000-jidu6111-initramfs-uImage.itb` image is for a temporary RAM boot.
-2. If the router already runs OpenWrt, save its configuration and check `ubus call system board`. Use the regular sysupgrade image for `jiorouter,ax6000-jidu6111`. For the older `jiorouter,ax6000-jidu6j11-6111` board ID, use the dated migration image under `migration/` and verify it against the checksum in that folder. Upload the selected image to `/tmp` on the router and run `sysupgrade -T /tmp/<image-name>.bin`. If validation succeeds, use LuCI's **Backup / Flash Firmware** screen or run `sysupgrade /tmp/<image-name>.bin`. Run the check again after uploading a newer image. Keep the downloaded configuration backup on your computer.
-3. For a first install from stock, follow the device maintainer's [UART/TFTP and RAM-boot instructions](https://github.com/openwrt/openwrt/pull/26498). The 6111 uses **3.3 V UART at 115200 8N1**. Back up `0:ART`, `MFG`, `0:BDF`, and the U-Boot environment before flashing. Check both Ethernet and Wi-Fi radios on the RAM boot before writing NAND.
+1. Check the case label for **JIDU6111**. Confirm the board using `ubus call system board`. Choose the matching sysupgrade image and compare its SHA-256 with the release manifest before uploading. Use the matching `initramfs.itb` for temporary RAM boot.
+2. Connect by Ethernet and back up the LuCI configuration, `apk info -v` package list, existing image and matching signed feed. Keep a private copy of `/etc/config/nicx-telemetry`, applicable files under `/etc/nicx-telemetry/`, and the actual configured vnStat, nlbwmon and collectd/RRD database paths. Save DNS filtering configuration and data where used.
+3. The regular image expects `jiorouter,ax6000-jidu6111`. For `jiorouter,ax6000-jidu6j11-6111`, the dated JIDU6111 board-ID transition image and its checksum are required. Use your verified local copy of the November 19, 2026 transition image. If you lack that image or its checksum, stop and obtain the matching recovery files. Run `sysupgrade -T /tmp/<image-name>.bin` before every flash. Proceed in LuCI or with `sysupgrade /tmp/<image-name>.bin` only after validation. Keep settings for a compatible upgrade. Boot the dual-band image first when moving from the installed baseline. Keep the original firmware, matching signed APK repository and backups available offline.
+4. After reboot, check the build identity, Ethernet, WAN, DNS, radios, package trust and any enabled local monitoring services. Check WAN6 and USB WAN where configured.
+5. For first installation from stock, use the device maintainer's UART/TFTP and RAM-boot procedure. The JIDU6111 uses **3.3 V UART at 115200 8N1**. Back up `0:ART`, `MFG`, `0:BDF` and the U-Boot environment before writing NAND. Verify Ethernet and both radios on the dual-band RAM boot. [JIDU6111 board support and installation](https://github.com/openwrt/openwrt/pull/26498)
 
 ### Connect behind an upstream router
 
@@ -157,33 +55,15 @@ If both routers perform NAT, outbound IPv4 traffic uses double NAT. Inbound port
 
 ### Recover without an internet connection
 
+For a booting system, roll back to the saved verified sysupgrade image after checking `sysupgrade -T`. Restore its matching configuration and signed feed. If a package operation fails or an APK has the wrong kernel ABI, return to the feed for the installed build. If Wi-Fi becomes unavailable, use wired LAN. If a kernel or memory regression prevents reliable boot, use the matching recovery FIT and reinstall the verified prior image.
+
 - The image includes `nano`, `tcpdump-mini`, `ethtool`, and `lsusb` for inspecting settings and diagnosing the uplink over local SSH. It can read USB storage formatted as ext4, FAT, or exFAT. Use `block info` to identify the backup drive.
 - Android USB tethering ships in the image. Create and test a DHCP uplink for your phone in LuCI before you need it. Give the backup interface a higher route metric than the primary WAN if you configure both. The backup takes over when the primary route goes away. Detecting an upstream outage while the Ethernet link stays up requires separate configuration.
 - Download a configuration backup from LuCI and keep a copy of the matching RAM-boot image and checksum on your computer. To recover from a configuration lockout, disconnect the upstream cable, plug your computer directly into LAN1, and enter [OpenWrt failsafe](https://openwrt.org/docs/guide-user/troubleshooting/failsafe_and_factory_reset). Set the computer to `192.168.1.10/24`, connect with `ssh root@192.168.1.1`, and use `mount_root` to access saved settings. If OpenWrt cannot boot, use the UART/TFTP recovery path above.
 
-## Source revisions
+## Development and limitations
 
-- The local collectd feed patch shares the RRD library lock between file creation and updates. It fixes startup graph errors such as “Not enough arguments” and publishes `collectd-mod-rrdtool` as `5.12.0-r60`. `make feeds` and the wrapper build checks apply this patch automatically.
-
-- The 26 November 2026 source pin merges [OpenWrt main `f76496253dfc`](https://github.com/openwrt/openwrt/commit/f76496253dfc6a987843a32c5f18b92f668dd3e0) with [JIDU6J11 support `727ed7916a1d`](https://github.com/openwrt/openwrt/commit/727ed7916a1df588a5a325119e837fec5483c062). The board update derives the label MAC from the WAN MAC and updates the U-Boot tools release. The pinned official package feeds include AdGuard Home 1.0.0. [Feed revisions](sources/feeds.conf)
-- [IPQ9574 and QCN9074 board data](https://github.com/openwrt/firmware_qca-wireless/commit/be12dccc79b79799192206514b7ef2dbc222d482) and [iwinfo IPQ9574 device ID](https://github.com/openwrt/iwinfo/commit/49e3d3fa4752971deefe3af9c0608fe461a32df9).
-- The build includes the OpenWrt ath11k fixes for suspend/resume interrupts, short management frames, and IRQ cleanup, plus the community per-ring RX memory, interrupt lifecycle, and ring sizing changes. The per-ring patch uses the OpenWrt recovery interrupt sequence. The firmware honors the configured Wi-Fi country.
-
-### Included upstream pull requests
-
-| Area | Pull requests used in these builds |
-| --- | --- |
-| Linux 6.18.65 | [kernel update #26893](https://github.com/openwrt/openwrt/pull/26893) |
-| Board, calibration and memory | [OpenWrt #26498](https://github.com/openwrt/openwrt/pull/26498) · [board data #193](https://github.com/openwrt/firmware_qca-wireless/pull/193) · [WCSS reservation #26847](https://github.com/openwrt/openwrt/pull/26847) · [iwinfo #51](https://github.com/openwrt/iwinfo/pull/51) |
-| Ethernet | [#25405](https://github.com/openwrt/openwrt/pull/25405) · [#25569](https://github.com/openwrt/openwrt/pull/25569) · [#26055](https://github.com/openwrt/openwrt/pull/26055) · [#26461](https://github.com/openwrt/openwrt/pull/26461) · [#26741](https://github.com/openwrt/openwrt/pull/26741) |
-| Shared network fixes | [#26122](https://github.com/openwrt/openwrt/pull/26122) · [#26492](https://github.com/openwrt/openwrt/pull/26492) |
-| Wi-Fi driver | [#25807](https://github.com/openwrt/openwrt/pull/25807) · [#25982](https://github.com/openwrt/openwrt/pull/25982) · [#26253](https://github.com/openwrt/openwrt/pull/26253) · [#26866](https://github.com/openwrt/openwrt/pull/26866) · [#25520](https://github.com/openwrt/openwrt/pull/25520) · [#26161](https://github.com/openwrt/openwrt/pull/26161) · [#25733](https://github.com/openwrt/openwrt/pull/25733) |
-| Wi-Fi control | [#26341](https://github.com/openwrt/openwrt/pull/26341) · [#26652](https://github.com/openwrt/openwrt/pull/26652) · [#26342](https://github.com/openwrt/openwrt/pull/26342) · [#26534](https://github.com/openwrt/openwrt/pull/26534) · [#26395](https://github.com/openwrt/openwrt/pull/26395) · [#26326](https://github.com/openwrt/openwrt/pull/26326) · [#26392](https://github.com/openwrt/openwrt/pull/26392) · [#26494](https://github.com/openwrt/openwrt/pull/26494) · [#26655](https://github.com/openwrt/openwrt/pull/26655) · [#26939](https://github.com/openwrt/openwrt/pull/26939) |
-| Wi-Fi recovery and compatibility | [#26875](https://github.com/openwrt/openwrt/pull/26875) · [#26709](https://github.com/openwrt/openwrt/pull/26709) · [#26613](https://github.com/openwrt/openwrt/pull/26613) · [#26057](https://github.com/openwrt/openwrt/pull/26057) |
-| WAN and Wi-Fi service recovery | [#25851](https://github.com/openwrt/openwrt/pull/25851) · [#26273](https://github.com/openwrt/openwrt/pull/26273) · [#26164](https://github.com/openwrt/openwrt/pull/26164) · [#26653](https://github.com/openwrt/openwrt/pull/26653) · [#26894](https://github.com/openwrt/openwrt/pull/26894) |
-| Existing driver backports | [RXDMA and interrupt handling #24254](https://github.com/openwrt/openwrt/pull/24254) · [receive coalescing #24658](https://github.com/openwrt/openwrt/pull/24658) |
-
-For #26893, #26122, #25807, #25982, #26253 and #26655, the build uses the changes that apply to this board and backports version. The [driver audit](sources/jidu6111-driver-audit.md) records those portions, fixes already covered by upstream code, and why other candidates were omitted.
+Open firmware changes against `main`, using a temporary development branch and a separate worktree. Run `make test-release` and `make patch-report` locally. The pinned board support is a community build. Hardware and performance results apply to the tested image and configuration. Full image builds require substantial local disk space. Follow the [release guide](docs/release-operations.md) and [contributor instructions](AGENTS.md).
 
 ## Credits
 
