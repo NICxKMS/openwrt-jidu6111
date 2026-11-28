@@ -98,7 +98,7 @@ ln -s -- "$key" "$openwrt/private-key.pem"
 
 mkdir -p -- "$openwrt/files/etc"
 printf 'source_commit=%s\nbuild_id=%s\n' "$commit" "$(openssl rand -hex 16)" > "$openwrt/files/etc/jidu6111-build"
-make -C "$source" configure BUILD_RADIO=both
+make -C "$source" configure BUILD_RADIO=both CCACHE=0
 for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKAGE=y; do
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"
 done

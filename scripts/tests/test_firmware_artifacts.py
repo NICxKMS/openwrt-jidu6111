@@ -124,7 +124,7 @@ class FirmwareArtifactTests(unittest.TestCase):
         import gzip
         import shutil
 
-        if not all(shutil.which(tool) for tool in ('dtc', 'fdtget', 'mkimage', 'dumpimage')):
+        if not all(shutil.which(tool) for tool in ('dtc', 'fdtget', 'fdtput', 'mkimage', 'dumpimage')):
             self.skipTest('Native FIT and device tree tools are not installed')
         from firmware_artifacts import inspect_fit
 
@@ -141,6 +141,9 @@ wcss@4ab00000 { status = "disabled"; reg = <0 0x4ab00000 0 0x2b00000>; };
 soc@0 {
 wifi@c000000 { status = "disabled"; };
 remoteproc@cd00000 { status = "disabled"; };
+pcie@10000000 { status = "okay"; pcie@0 {
+wifi@0,0 { compatible = "pci17cb,1104"; qcom,ath11k-calibration-variant = "JIDU6111"; };
+}; };
 };
 };
 ''')
@@ -176,6 +179,11 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
                 inspect_fit(image, directory, 'dual-band', '6.18.65')
             with self.assertRaisesRegex(ValueError, 'recovery identity differs'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', b'wrong build')
+            subprocess.run(['fdtput', '-t', 's', dtb, '/soc@0/pcie@10000000/pcie@0/wifi@0,0',
+                            'status', 'disabled'], check=True)
+            subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+            with self.assertRaisesRegex(ValueError, '5 GHz PCI radio is disabled'):
+                inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
 
     def test_feed_check_keeps_developer_configuration_and_rejects_wrong_pin(self):
         import shutil

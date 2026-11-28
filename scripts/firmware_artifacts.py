@@ -154,7 +154,7 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
             raise ValueError(f'Invalid boot {field} in {path.name}')
         payload = temp / field
         subprocess.run(['dumpimage', '-T', 'flat_dt', '-p', str(nodes.index(name)), '-o', payload, path],
-                       check=True, stdout=subprocess.DEVNULL)
+                       check=True, capture_output=True)
         hashes = command('fdtget', '-l', path, node, text=True).split()
         for child in hashes:
             hash_node = f'{node}/{child}'
@@ -170,6 +170,16 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     dtb = temp / 'fdt'
     if fit_property(dtb, '/', 'compatible').split() != [BOARD, 'qcom,ipq9574']:
         raise ValueError(f'Wrong embedded board in {path.name}')
+    pci = '/soc@0/pcie@10000000'
+    qcn = f'{pci}/pcie@0/wifi@0,0'
+    if (fit_property(dtb, pci, 'status') != 'okay'
+            or fit_property(dtb, qcn, 'compatible') != 'pci17cb,1104'
+            or fit_property(dtb, qcn, 'qcom,ath11k-calibration-variant') != 'JIDU6111'):
+        raise ValueError(f'5 GHz PCI radio or calibration differs in {path.name}')
+    for node in (f'{pci}/pcie@0', qcn):
+        properties = command('fdtget', '-p', dtb, node, text=True).split()
+        if 'status' in properties and fit_property(dtb, node, 'status') not in {'okay', 'ok'}:
+            raise ValueError(f'5 GHz PCI radio is disabled in {path.name}')
     status = 'okay' if radio == 'dual-band' else 'disabled'
     reservation = '/reserved-memory/wcss@4ab00000'
     for node in ('/soc@0/wifi@c000000', '/soc@0/remoteproc@cd00000', reservation):
@@ -412,7 +422,7 @@ def main():
     except (KeyError, OSError, RuntimeError, TypeError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f'{error}\n')
     except subprocess.CalledProcessError as error:
-        details = error.output or ''
+        details = error.stderr or error.output or ''
         if isinstance(details, bytes):
             details = details.decode('utf-8', errors='replace')
         details = details.strip()
