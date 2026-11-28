@@ -89,18 +89,5 @@ chat:
 knowledge_base:
   code_guidelines:
     enabled: true
-    filePatterns:
-      - files: ".coderabbit/instructions/ath11k.md"
-        applyTo: "sources/openwrt/package/kernel/mac80211/patches/ath11k/**, sources/openwrt.patch"
-      - files: ".coderabbit/instructions/build-system.md"
-        applyTo: "Makefile, config/**, scripts/**"
-      - files: ".coderabbit/instructions/ci-governance.md"
-        applyTo: ".github/**, .coderabbit.yaml, .coderabbit/**, README.md"
-      - files: ".coderabbit/instructions/firmware.md"
-        applyTo: "sources/openwrt.patch, sources/openwrt/**, sources/feeds/**, sources/feeds.conf, sources/openwrt.commit, sources/licenses/**"
-      - files: ".coderabbit/instructions/general.md"
-        applyTo: "**"
-      - files: ".coderabbit/instructions/release-integrity.md"
-        applyTo: "sources/feeds.conf, scripts/firmware_artifacts.py, scripts/promotion.py, scripts/release_*.py, scripts/release-operator.sh, **/sha256sums, **/*.manifest, README.md"
   pull_requests:
     scope: local

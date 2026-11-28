@@ -1,3 +1,13 @@
+---
+id: repo-ci-governance
+name: CI and repository governance
+paths:
+- .github/**
+- .coderabbit.yaml
+- .coderabbit/**
+- README.md
+---
+
 # CI and governance
 
 - Check GitHub Actions triggers, permissions, secret boundaries, untrusted PR execution, dependency pinning, caching, concurrency, artifacts and failure propagation. Prevent unauthorized firmware publication or privileged execution from untrusted contributions.

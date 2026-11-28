@@ -1,3 +1,21 @@
+---
+id: repo-release-integrity
+name: Firmware release integrity
+paths:
+- sources/feeds.conf
+- scripts/firmware_artifacts.py
+- scripts/promotion.py
+- scripts/release_*.py
+- scripts/release-operator.sh
+- '**/sha256sums'
+- '**/*.manifest'
+- '**/*.bin'
+- '**/*.apk'
+- '**/*.adb'
+- '**/*.itb'
+- README.md
+---
+
 # Release and artifact metadata
 
 - Review inspectable package metadata, target architecture, versions, full kernel ABI, required dependencies, signed repository consistency and provenance. Verify manifest and checksum naming, completeness, duplicates and consistency with release documentation.
