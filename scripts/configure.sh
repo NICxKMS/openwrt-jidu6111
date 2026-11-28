@@ -2,6 +2,7 @@
 set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+bash "$project/scripts/prepare-feeds.sh" --check
 cd "$project/openwrt"
 
 radio=${JIDU6111_RADIO:-both}

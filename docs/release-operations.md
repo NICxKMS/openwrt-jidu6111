@@ -54,6 +54,6 @@ The snapshot records image source `d2e7f9259b31074846f04d6de1970ac2b9600d1c` and
 
 ## Build storage and maintenance
 
-Use native Linux storage under WSL2. Local builds reuse the toolchain and package objects. For release builds use a private `JIDU6111_BUILD_ROOT` and output on the same filesystem. Use `KEEP_FAILED=1` to retain failed intermediates without the signing-key link. For a local Git copy of upstream, set `JIDU6111_OPENWRT_REFERENCE` to a complete checkout containing the first pinned parent.
+Use native Linux storage under WSL2. Local builds reuse the toolchain and package objects. Run concurrent changes in separate worktrees so their configurations and build outputs stay isolated. For release builds use a private `JIDU6111_BUILD_ROOT` and output on the same filesystem. Use `KEEP_FAILED=1` to retain failed intermediates without the signing-key link. For a local Git copy of upstream, set `JIDU6111_OPENWRT_REFERENCE` to a complete checkout containing the first pinned parent.
 
 Use `make storage-report` for workspace usage and `make cleanup` to preview abandoned scratch removal. Run cleanup with `APPLY=1` only after inspecting the list. It skips locked builds. Keep original keys and recovery files outside scratch. For package changes, use `make package` and test dependency resolution. For device changes, rebuild the affected image. For kernel or configuration changes, rebuild firmware and matching modules and recheck ABI. Use `make patch-report` for provenance and the scoped patch preparation job for kernel and networking changes.

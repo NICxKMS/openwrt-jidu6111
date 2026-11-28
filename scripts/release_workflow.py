@@ -300,6 +300,8 @@ def retirement_target(github, channel, tag, replacement):
     new = get_managed(entries, new_channel, replacement)
     if not new or not eligible(new, new_channel) or new != active_release(entries, new_channel):
         raise ValueError("Replacement must be the active verified immutable release")
+    if github.tag_commit(replacement) != new["target_commitish"]:
+        raise ValueError("Replacement release must resolve to its verified source commit")
     if new_channel == "stable" and github.api("releases/latest")["id"] != new["id"]:
         raise ValueError("Replacement Stable must be GitHub Latest")
     if channel == new_channel:
@@ -367,7 +369,7 @@ def main() -> int:
     try:
         if args.operation == "stage":
             notes = args.notes_file.read_text() if args.notes_file else (
-                "Firmware and matching signed APK feeds. See the manifest and repository documentation."
+                "Firmware and its matching signed APK feed. See the manifest and repository documentation."
             )
             stage(github, args.channel, args.tag, args.commit, args.directory, notes)
         elif args.operation == "fetch":

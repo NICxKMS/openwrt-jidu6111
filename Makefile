@@ -51,7 +51,7 @@ menuconfig: check
 	$(MAKE) -C openwrt menuconfig
 
 check: source
-	@cmp -s sources/feeds.conf openwrt/feeds.conf || { echo 'Run make feeds to prepare pinned feeds.' >&2; exit 1; }
+	@bash scripts/prepare-feeds.sh --check
 	@grep -Fqx -e '$(BOARD_CONFIG)=y' -e '$(BOARD_CONFIG)-wcss-off=y' openwrt/.config || { echo 'Run make configure to select JIDU6111.' >&2; exit 1; }
 
 download: check

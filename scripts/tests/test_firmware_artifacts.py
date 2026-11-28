@@ -176,3 +176,36 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
                 inspect_fit(image, directory, 'dual-band', '6.18.65')
             with self.assertRaisesRegex(ValueError, 'recovery identity differs'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', b'wrong build')
+
+    def test_feed_check_keeps_developer_configuration_and_rejects_wrong_pin(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            checker = scripts / 'prepare-feeds.sh'
+            shutil.copyfile(SCRIPTS / checker.name, checker)
+            feed = root / 'openwrt' / 'feeds' / 'nicx_monitor'
+            feed.mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q', str(feed)], check=True)
+            git = ['git', '-C', str(feed), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test']
+            subprocess.run([*git, 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'feed pin'], check=True)
+            pin = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            sources = root / 'sources'
+            sources.mkdir()
+            pinned = f'src-git nicx_monitor https://example.test/feed.git^{pin}\n'
+            (sources / 'feeds.conf').write_text(pinned)
+            local = root / 'openwrt' / 'feeds.conf'
+            local.write_text('# developer settings\n')
+            command = ['bash', checker, '--check']
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('differs from sources/feeds.conf', result.stderr)
+            self.assertEqual(local.read_text(), '# developer settings\n')
+            local.write_text(pinned)
+            subprocess.run(command, check=True)
+            subprocess.run([*git, 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'local change'], check=True)
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('differs from its pin', result.stderr)

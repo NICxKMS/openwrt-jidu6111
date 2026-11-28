@@ -18,7 +18,7 @@ python3 -m http.server 8000 --bind BUILD_HOST_LAN_IP --directory /path/to/feed
 apk --repositories-file /dev/null -X http://BUILD_HOST_LAN_IP:8000/packages.adb add luci-app-sqm
 ```
 
-For offline installation, use an extracted feed directory and `-X /mnt/usb/feed/packages.adb`. Keep the full kernel ABI for kernel-dependent packages. Architecture-independent and userspace packages can be compatible across builds when their dependencies and runtime behavior permit it.
+For offline installation, use an extracted feed directory and `-X file:///mnt/usb/feed/packages.adb`. Keep the full kernel ABI for kernel-dependent packages. Architecture-independent and userspace packages can be compatible across builds when their dependencies and runtime behavior permit it.
 
 Select local packages as modules with `make menuconfig`, then run `make package PACKAGE=name` and `make package-index`. Serve the generated `openwrt/staging_dir/packages/qualcommbe/` directly so its APK links resolve. Use the configured tree, or a matching SDK for recipes that need the toolchain. Use the source and toolchain information from the build record and enable OpenWrt's `CONFIG_SDK` locally if needed. [OpenWrt build system and SDK](https://openwrt.org/docs/guide-developer/toolchain/start)
 
@@ -38,7 +38,7 @@ The pinned Qt 5, Qt 6 and fwknop recipe groups produce recursive Kconfig depende
 
 ## Signing and trust
 
-Keep the firmware APK private key offline or in private maintainer storage outside the repository and scratch tree. Keep encrypted recovery backups and record the public SHA-256 fingerprint. The build embeds the public PEM, signs the package files and index, and records its exact file hash. The release workflow requires this fingerprint to match the configured trusted key. Reused key files must be the expected format and access-restricted. CI verifies signatures with public keys and has no signing key.
+Keep the firmware APK private key offline or in private maintainer storage outside the repository and scratch tree. Keep encrypted recovery backups and record the public SHA-256 fingerprint. The build embeds the public PEM, signs the package files and index, and records its exact file hash. The release workflow requires this fingerprint to match the configured trusted key. Reused key files must be the expected format and access-restricted. CI verifies signatures with public keys. APK signing authenticates the package distribution. Verify firmware images against the immutable release manifest.
 
 For a separately signed package feed, obtain the publisher's public PEM and its SHA-256 fingerprint through a separately verified publisher channel. Compare the exact downloaded bytes before installing the public key in `/etc/apk/keys/`. Verify the index and APKs with the router's APK tools before installation. Scope the feed used by the install command to the intended repositories. APK trust applies to signatures and grants a trusted publisher system-wide package authority. Repository choice aids dependency selection. [APK keys and package verification](https://github.com/alpinelinux/apk-tools/blob/master/doc/apk.8.scd) · [APK security model](https://github.com/alpinelinux/apk-tools/blob/master/SECURITY.md)
 

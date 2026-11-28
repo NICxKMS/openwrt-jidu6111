@@ -42,7 +42,7 @@ jobs:
             if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|build-firmware|configure|firmware_artifacts)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'feed=true' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^sources/(openwrt[.](commit|patch)|openwrt/.*[.]patch)$' "$changed"; then
+            if grep -Eq '^sources/(openwrt[.](commit|patch)|openwrt/.*[.](patch|dts|dtsi)|openwrt/package/firmware/ipq-wifi/.+)$' "$changed"; then
               echo 'patches=true' >> "$GITHUB_OUTPUT"
             fi
           fi
