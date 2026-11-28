@@ -1,12 +1,3 @@
----
-id: repo-build-system
-name: Firmware build and configuration
-paths:
-- Makefile
-- config/**
-- scripts/**
----
-
 # Build wrapper and configuration
 
 - Check pinned source preparation, feed application, patch idempotency, source revision checks, error propagation, incremental builds, dependencies, cache behavior, package index generation and signing.

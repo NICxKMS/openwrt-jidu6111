@@ -1,11 +1,3 @@
----
-id: repo-ath11k
-name: Qualcomm wireless driver review
-paths:
-- sources/openwrt/package/kernel/mac80211/patches/ath11k/**
-- sources/openwrt.patch
----
-
 # ath11k changes (where relevant)
 
 - Inspect IRQ control idempotency, locking, interrupt context, DMA map/unmap, buffer ownership, RXDMA page-fragment caches, monitor ring sizes, descriptors and allocation failure unwinding.

@@ -1,8 +1,3 @@
----
-id: repo-general
-name: Independent engineering review
----
-
 # Review standards
 
 - Prioritize correctness, security, data integrity, regressions, reliability, compatibility, resource use and user experience over style. Evaluate AI-generated contributions by the same standards as other code.

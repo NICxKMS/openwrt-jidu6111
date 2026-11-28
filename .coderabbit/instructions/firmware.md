@@ -1,15 +1,3 @@
----
-id: repo-firmware
-name: OpenWrt board support and patches
-paths:
-- sources/openwrt.patch
-- sources/openwrt/**
-- sources/feeds/**
-- sources/feeds.conf
-- sources/openwrt.commit
-- sources/licenses/**
----
-
 # Firmware source and integration
 
 - Review against the pinned OpenWrt and feed revisions and targeted kernel, currently documented as Linux 6.18.60. Verify patch application, ordering, upstream/backport semantics and compatibility after revision changes.
