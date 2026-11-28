@@ -1,42 +1,41 @@
-# Hardware verification
+# JIDU6111 hardware verification
 
-Use an authorized JIDU6111, wired management, local rollback files and [installation precautions](../README.md#install-on-the-router). Record the exact image checksum, firmware source, compiler and radio. Before upgrading, run `make verify-router ROUTER=ADDRESS` to record the installed build, kernel APK and both monitoring APK versions. It uses read-only SSH with a known host key. Save the full package list using the installation instructions.
+Record the release tag, source commit, radio, exact sysupgrade SHA-256, booted image build ID and full installed kernel package version. Package or image verification on a build host establishes build verification. Record boot, functional, stability and confirmed production results only for the images actually observed. Use an authorized, read-only `make verify-router ROUTER=<address>` to collect firmware identity before and after testing.
 
-| Check key | Observations |
+| Area | Checks |
 | --- | --- |
-| `boot` | Device and board, build identity, kernel log, filesystems, configuration preservation, core service startup |
-| `reboot` | Repeat boot, inspect warnings and confirm settings and services persist |
-| `memory` | MemTotal, MemAvailable, device-tree reservations, slab and unreclaimable slab, process memory, PSI, zram and OOM events |
-| `wifi` | 5 GHz association and traffic, 2.4 GHz on dual-band and disabled on WCSS-off, retries, packet loss, throughput and ath11k errors |
-| `network` | Ethernet and WAN, WAN6, DHCP, DNS, firewall, configured VLANs, IRQ and packet steering, flow offload, SQM/CAKE, USB WAN and reconnects where configured |
-| `packages` | Trusted signed index and APK install, actual kernel ABI and dependency checks, optional service startup and preserved configuration |
-| `local_monitoring` | Bundled packages and local service start, LuCI or local telemetry functionality, configuration and data after upgrade. Record installed APK versions separately from the baseline. |
-| `recovery` | Previous image, signed feed and backups available offline. Verify image validation and local access. Exercise applicable failsafe or RAM boot under separate hardware authorization. |
+| Boot and recovery | Run `sysupgrade -T` before authorized flashing. Check board identity, filesystems, settings, services, repeated boot, Ethernet management and the saved rollback path. Test RAM boot or failsafe when recovery changes. |
+| Radios | Check both radios on dual-band and 5 GHz on WCSS-off. Check association, throughput, retries, loss and ath11k or remoteproc errors. |
+| Network | Exercise Ethernet, WAN/WAN6, DHCP, DNS, firewall, VLANs and USB WAN when configured. Check reconnects, IRQs and steering. Measure SQM/CAKE and hardware offload in the appropriate separate configurations. |
+| Memory and stability | Capture MemTotal, MemAvailable, pressure, slab, zram/swap and process usage at idle and under representative load. Record OOM events, crashes, service restarts, connectivity failures and memory growth. |
+| Packages | Verify matching signed index and APK install, dependency resolution and full kernel ABI. Exercise local monitoring, settings and statistics where installed. |
 
-Capture results at the beginning and end of the 72-hour observation window and during representative load. Record crashes, OOM, driver warnings, WAN reconnects, service restarts and memory trends. For before-and-after measurements keep clients, channel, traffic direction, link speed, offload and SQM settings, sampling time and workload comparable. Include idle and load RAM, CPU and softirq split, Ethernet and Wi-Fi throughput, loss and retries, SQM throughput and latency, plus WAN6 failures. Combine local observations with sanitized measurements as needed.
+Choose observation time by risk. Changes to kernel, driver, device tree or memory warrant extended representative load and repeated reconnects. Use a 72-hour observation where relevant to intermittent failures or memory growth. Keep the clients, Wi-Fi settings, traffic, time and configuration comparable for before-and-after measurements. Report actual outcomes and describe any configured features omitted.
 
-For Stable, provide a JSON report with `source_commit` and `variants`. Each of the four entries uses the following format. Replace every example value with observed evidence. The timestamp window must be at least 72 hours.
+For Stable, record the one confirmed production installation and disclose the untested alternate. Use only sanitized observations. The approval confirms the exact recorded image and its use as production.
 
 ```json
 {
-  "source_commit": "FULL_FIRMWARE_SOURCE_SHA",
-  "variants": [
-    {
-      "compiler": "gcc-kernel",
-      "radio": "dual-band",
-      "image_sha256": "EXACT_IMAGE_SHA256",
-      "started_at": "2026-11-20T09:00:00Z",
-      "ended_at": "2026-11-23T09:00:00Z",
-      "configuration": "Summarize topology and optional services exercised.",
-      "workload": "Describe clients, traffic and observation schedule.",
-      "observations": "Summarize test outcomes and cite any sanitized measurements.",
-      "checks": {
-        "boot": "pass", "reboot": "pass", "memory": "pass", "wifi": "pass",
-        "network": "pass", "packages": "pass", "local_monitoring": "pass", "recovery": "pass"
-      }
+  "source_commit": "<firmware source SHA>",
+  "production": {
+    "radio": "dual-band",
+    "installed_radio": "<radio reported from the booted device tree>",
+    "image_sha256": "<installed sysupgrade SHA-256>",
+    "build_id": "<build ID read from /rom/etc/jidu6111-build>",
+    "installed_kernel": "<full kernel APK version>",
+    "confirmed_installed": true,
+    "level": "stability-tested",
+    "started_at": "2026-12-01T08:00:00Z",
+    "ended_at": "2026-12-04T08:00:00Z",
+    "configuration": "<sanitized configuration>",
+    "workload": "<clients and representative load>",
+    "observations": "<measured results and scope>",
+    "checks": {
+      "boot": "pass", "reboot": "pass", "memory": "pass", "wifi": "pass",
+      "network": "pass", "packages": "pass", "recovery": "pass"
     }
-  ]
+  }
 }
 ```
 
-Optionally include an `installed_monitoring_packages` object reporting the observed package versions. Keep this report public-safe. A missing variant, shorter observation or failed required check keeps the candidate in Beta. Read the optional interfaces and workload notes when judging the scope of the pass. A fresh read-only inventory helps confirm identity. Physical testing establishes the recorded functional and stability results.
+Use `functionally-tested` when the production image has functional evidence. Reserve `stability-tested` for a suitable completed observation. Keep reports with the exact retained artifacts.

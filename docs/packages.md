@@ -2,9 +2,25 @@
 
 ## Build and install
 
-Use the signed APK feed linked to the image in the release manifest. For a kernel module or a userspace package with a kernel dependency, verify the complete installed kernel APK version, including its ABI hash. The board, target, architecture, profile and signing key also identify the matching feed. For an architecture-independent or compatible userspace package without a kernel dependency, APK checks declared dependencies and signatures. Runtime functionality still needs testing.
+Use the feed for the exact installed build. With authorized SSH access to the router, download and unpack the matching active release feed on your computer.
 
-On a prepared OpenWrt tree, select the package as a module with `make menuconfig`. Run `make package PACKAGE=name` and `make package-index`. Reuse the same profile's configured tree and toolchain. For a cold environment use a compatible OpenWrt SDK when the recipe or compiled dependencies need the toolchain. Use source, configuration, toolchain and feed pins from build information. Build a local SDK with OpenWrt's `CONFIG_SDK` option when needed. Verify SDK source and checksum before use. [OpenWrt build system and SDK](https://openwrt.org/docs/guide-developer/toolchain/start)
+```sh
+python3 scripts/release_feed.py download --router ROUTER_ADDRESS --output /path/to/existing-directory
+```
+
+The helper writes a `feed/` subdirectory. It matches the read-only firmware marker, board, target, architecture, full kernel APK version and installed public key. It checks the release and file digests. When an exact build is unavailable, use the original verified local feed. The older production installation uses its original [router archive](release-operations.md#installed-production-baseline).
+
+Serve the matching feed from a trusted local system or copy it to the router for offline use. APK verifies repository and package signatures using the installed key.
+
+```sh
+python3 -m http.server 8000 --bind BUILD_HOST_LAN_IP --directory /path/to/feed
+# On the router
+apk --repositories-file /dev/null -X http://BUILD_HOST_LAN_IP:8000/packages.adb add luci-app-sqm
+```
+
+For offline installation, use an extracted feed directory and `-X /mnt/usb/feed/packages.adb`. Keep the full kernel ABI for kernel-dependent packages. Architecture-independent and userspace packages can be compatible across builds when their dependencies and runtime behavior permit it.
+
+Select local packages as modules with `make menuconfig`, then run `make package PACKAGE=name` and `make package-index`. Serve the generated `openwrt/staging_dir/packages/qualcommbe/` directly so its APK links resolve. Use the configured tree, or a matching SDK for recipes that need the toolchain. Use the source and toolchain information from the build record and enable OpenWrt's `CONFIG_SDK` locally if needed. [OpenWrt build system and SDK](https://openwrt.org/docs/guide-developer/toolchain/start)
 
 The baseline `nicx-telemetry` and `luci-app-nicx-telemetry` recipes from the pinned external feed package scripts and LuCI resources. The verified artifacts have different APK architecture metadata: telemetry 1.0.0-r9 uses `aarch64_cortex-a53` and LuCI 1.0.0-r5 uses `noarch`. Neither APK declared a kernel dependency. Both still need compatible installed dependencies. The LuCI recipe needs the host minifier. For a prepared firmware build tree:
 
@@ -16,9 +32,9 @@ make package-index
 
 For independent publication, use a compatible OpenWrt packaging environment, the recipes' declared dependencies and the package publisher's signing key. An independently signed compatible update can be installed without reflashing after establishing trust. A full firmware SDK download is unnecessary for consumers installing built packages. Record the built APK architectures, dependency metadata and checksums and test on the supported firmware before distributing.
 
-The current external package installer can use Stable manifests or the extracted directory of a compatible Beta feed through its local feed option. Automatic discovery of the Beta tag format depends on the external installer supporting it. [Monitoring packages](https://github.com/NICxKMS/openwrt-router-monitor)
+External installers can use their local-feed option with the verified extracted directory. Automatic discovery requires support for the single `build` manifest and `-dev.N` prerelease tags. [Monitoring packages](https://github.com/NICxKMS/openwrt-router-monitor)
 
-The pinned Qt 5, Qt 6 and fwknop recipe groups produce recursive Kconfig dependencies. The firmware feed setup leaves those four local recipe links uninstalled. Their pinned source remains available, and neither firmware profile selects their packages. Check those metadata cycles before enabling the recipes in a separate build tree.
+The pinned Qt 5, Qt 6 and fwknop recipe groups produce recursive Kconfig dependencies. The firmware feed setup leaves those four local recipe links uninstalled. Their pinned source remains available, and the firmware configuration excludes their packages. Check those metadata cycles before enabling the recipes in a separate build tree.
 
 ## Signing and trust
 

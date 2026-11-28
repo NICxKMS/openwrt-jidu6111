@@ -18,7 +18,7 @@ COMMIT = "a" * 40
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         self.github = Mock()
-        self.tag = "v1.1.0-beta.2"
+        self.tag = "v1.1.0-dev.2"
         self.draft = {
             "tag_name": self.tag, "id": 2, "target_commitish": COMMIT,
             "draft": True, "prerelease": True,
@@ -26,7 +26,7 @@ class PublicationTests(unittest.TestCase):
                         "digest": "sha256:" + "b" * 64, "id": 47}],
             "body": f"{release.MANAGED}\n{release.PENDING}",
         }
-        self.old = {**self.draft, "id": 1, "tag_name": "v1.1.0-beta.1", "draft": False,
+        self.old = {**self.draft, "id": 1, "tag_name": "v1.1.0-dev.1", "draft": False,
                     "body": release.MANAGED, "immutable": True}
         self.receipt = release.asset_receipt(self.draft)
         self.github.releases.return_value = [self.draft, self.old]
@@ -38,18 +38,18 @@ class PublicationTests(unittest.TestCase):
     def test_asset_replaced_after_verification_blocks_publication(self):
         self.draft["assets"][0]["id"] = 51
         with self.assertRaisesRegex(ValueError, "changed after"):
-            release.publish(self.github, "beta", self.tag, COMMIT, self.receipt)
+            release.publish(self.github, "development", self.tag, COMMIT, self.receipt)
         self.github.patch.assert_not_called()
 
     def test_keeps_previous_and_delays_eligibility_until_public_download(self):
         self.github.verify_public.side_effect = ValueError("download failed")
         with self.assertRaisesRegex(ValueError, "download failed"):
-            release.publish(self.github, "beta", self.tag, COMMIT, self.receipt)
+            release.publish(self.github, "development", self.tag, COMMIT, self.receipt)
         self.github.patch.assert_called_once_with(self.draft, draft=False, make_latest="false", body=self.draft["body"])
         self.github.delete.assert_not_called()
 
-    def test_success_makes_new_beta_eligible_and_preserves_previous(self):
-        release.publish(self.github, "beta", self.tag, COMMIT, self.receipt)
+    def test_success_makes_new_development_eligible_and_preserves_previous(self):
+        release.publish(self.github, "development", self.tag, COMMIT, self.receipt)
         self.assertEqual(self.github.patch.call_args.kwargs, {"body": release.MANAGED, "make_latest": "false"})
         self.github.delete.assert_not_called()
 
@@ -57,10 +57,59 @@ class PublicationTests(unittest.TestCase):
         self.draft["body"] = f"{release.MANAGED}\n\nUpdated notes"
         self.github.verify_public.side_effect = ValueError("download failed")
         with self.assertRaisesRegex(ValueError, "download failed"):
-            release.publish(self.github, "beta", self.tag, COMMIT, self.receipt)
+            release.publish(self.github, "development", self.tag, COMMIT, self.receipt)
         self.github.verify_public.assert_called_once()
         self.github.patch.assert_called_once_with(self.draft, draft=False, make_latest="false",
                                                  body=f"{release.PENDING}\n{self.draft['body']}")
+
+    def test_retirement_preserves_failed_backup_and_is_safe_to_retry(self):
+        new = {**self.draft, "draft": False, "immutable": True, "body": release.MANAGED}
+        self.github.releases.return_value = [new, self.old]
+        with tempfile.TemporaryDirectory() as temporary:
+            backup = pathlib.Path(temporary)
+            def check_backup(entry, directory, manifest):
+                self.assertEqual(entry["id"], self.old["id"])
+                self.assertEqual(directory, backup)
+                return release.asset_receipt(entry)
+
+            with patch.object(release, "verify_local", side_effect=ValueError("corrupt")):
+                with self.assertRaisesRegex(ValueError, "corrupt"):
+                    release.retire(self.github, "development", self.old["tag_name"], self.tag,
+                                   directory=backup, apply=True)
+            self.github.api.assert_not_called()
+            with patch.object(release, "verify_local"), patch.object(release, "match_download", side_effect=check_backup):
+                release.retire(self.github, "development", self.old["tag_name"], self.tag, directory=backup)
+                self.github.api.assert_not_called()
+                release.retire(self.github, "development", self.old["tag_name"], self.tag, directory=backup, apply=True)
+                self.github.api.assert_called_once_with("releases/1", method="DELETE")
+                self.github.releases.return_value = [new]
+                release.retire(self.github, "development", self.old["tag_name"], self.tag, directory=backup, apply=True)
+                self.github.api.assert_called_once()
+
+    def test_retirement_refuses_a_pending_replacement(self):
+        with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(ValueError, "active verified"):
+            release.retire(self.github, "development", self.old["tag_name"], self.tag,
+                           directory=pathlib.Path(temporary), apply=True)
+        self.github.api.assert_not_called()
+
+    def test_interrupted_upload_only_removes_the_incomplete_starter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = pathlib.Path(temporary)
+            manifest = directory / release.MANIFEST
+            manifest.write_bytes(b"manifest")
+            good = directory / "good.bin"
+            good.write_bytes(b"preserve")
+            self.draft["assets"] = [
+                {"name": release.MANIFEST, "state": "starter", "size": 0, "id": 31},
+                {"name": good.name, "state": "uploaded", "size": good.stat().st_size, "id": 32,
+                 "digest": f"sha256:{release.digest(good)}"},
+            ]
+            self.github.api.return_value = {"enabled": True}
+            with patch.object(release, "verify_local", return_value={"assets": {good.name: {}}}):
+                release.stage(self.github, "development", self.tag, COMMIT, directory, "candidate")
+            self.github.api.assert_called_with("releases/assets/31", method="DELETE")
+            self.github.upload.assert_called_once_with(self.tag, manifest)
+
 
 class ManifestTests(unittest.TestCase):
     def setUp(self):
@@ -79,12 +128,12 @@ class ManifestTests(unittest.TestCase):
         self.apk.unlink()
         self.manifest = {
             "schema": 1, "source_commit": COMMIT,
-            "profiles": [{
-                "id": "legacy", "board": "jiorouter,ax6000-jidu6111",
-                "architecture": "aarch64_cortex-a53", "kernel": "6.18.60~abi-r1",
+            "build": {
+                "board": "jiorouter,ax6000-jidu6111",
+                "architecture": "aarch64_cortex-a53", "kernel": "6.18.60~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-r1",
                 "key_sha256": "f" * 64, "feed": "feed.tar.gz",
                 "images": [{"radio": "dual-band", "file": "image.bin"}],
-            }],
+            },
             "assets": {
                 path.name: {"size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
                 for path in self.directory.iterdir()
@@ -110,7 +159,7 @@ class ManifestTests(unittest.TestCase):
         for field, value in (("schema", True), ("kernel", None)):
             with self.subTest(field=field):
                 invalid = json.loads(json.dumps(self.manifest))
-                destination = invalid if field == "schema" else invalid["profiles"][0]
+                destination = invalid if field == "schema" else invalid["build"]
                 destination[field] = value
                 path.write_text(json.dumps(invalid))
                 with self.assertRaises(ValueError):
@@ -118,6 +167,17 @@ class ManifestTests(unittest.TestCase):
 
 
 class GitHubTests(unittest.TestCase):
+    def test_resolves_lightweight_and_annotated_release_tags(self):
+        github = release.GitHub(release.REPO)
+        tag = "v1.0.0"
+        commit = {"object": {"type": "commit", "sha": COMMIT}}
+        with patch.object(github, "api", return_value=commit) as api:
+            self.assertEqual(github.tag_commit(tag), COMMIT)
+            api.assert_called_once_with(f"git/ref/tags/{tag}")
+        with patch.object(github, "api", side_effect=[{"object": {"type": "tag", "sha": "b" * 40}}, commit]) as api:
+            self.assertEqual(github.tag_commit(tag), COMMIT)
+            self.assertEqual(api.call_args.args, (f"git/tags/{'b'*40}",))
+
     def test_reads_concatenated_paginated_json_from_older_gh(self):
         self.assertEqual(release.json_pages('  [{"id":1}] [{"id":2}]\n'), [[{"id": 1}], [{"id": 2}]])
 

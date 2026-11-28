@@ -16,7 +16,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from release_feed import extract_feed
+from release_feed import DOWNLOAD_LIMIT, extract_feed
 from release_workflow import verify_local
 
 BOARD = 'jiorouter,ax6000-jidu6111'
@@ -140,7 +140,7 @@ def fit_property(path, node, field, kind='s'):
     return command('fdtget', '-t', kind, path, node, field, text=True).strip()
 
 
-def inspect_fit(path, temp, radio, linux):
+def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     configuration = fit_property(path, '/configurations', 'default')
     if configuration != 'config@1':
         raise ValueError(f'Unexpected FIT boot configuration in {path.name}')
@@ -179,14 +179,22 @@ def inspect_fit(path, temp, radio, linux):
         raise ValueError(f'Wrong WCSS reservation in {path.name}')
     # OpenWrt wraps the ARM64 Image in gzip. Inspect the compiled banner, independently of FIT text.
     with gzip.open(temp / 'kernel', 'rb') as payload:
-        banner = f'Linux version {linux} '.encode()
+        needles = [f'Linux version {linux} '.encode()]
+        if recovery_marker is not None:
+            needles.append(b'etc/jidu6111-build\0')
+            needles.append(recovery_marker)
+        overlap = max(map(len, needles))
         tail = b''
-        found = False
+        total = 0
         for block in iter(lambda: payload.read(1024 * 1024), b''):
-            found |= banner in tail + block
-            tail = block[-len(banner):]
-        if not found:
-            raise ValueError(f'Compiled kernel version differs in {path.name}')
+            total += len(block)
+            if total > 128 * 1024 * 1024:
+                raise ValueError(f'FIT kernel exceeds size limit in {path.name}')
+            window = tail + block
+            needles = [needle for needle in needles if needle not in window]
+            tail = window[-overlap:]
+        if needles:
+            raise ValueError(f'Compiled kernel or recovery identity differs in {path.name}')
     return result
 
 
@@ -217,8 +225,9 @@ def inspect_image(path, temp, variant, recovery):
     key = read_image('etc/apk/keys/public-key.pem')
     release = read_image('etc/openwrt_release').decode()
     revision = re.search(r"^DISTRIB_REVISION='([^']+)'$", release, flags=re.MULTILINE)
+    build_marker = read_image('etc/jidu6111-build')
     marker = re.fullmatch(r'source_commit=([0-9a-f]{40})\nbuild_id=([0-9a-f]{32})\n',
-                          read_image('etc/jidu6111-build').decode())
+                          build_marker.decode())
     if (architecture != ARCHITECTURE or not key or packages['kernel'][1] != architecture or not revision
             or f"DISTRIB_TARGET='{TARGET}'" not in release.splitlines() or not marker):
         raise ValueError(f'Wrong image identity in {path.name}')
@@ -228,7 +237,7 @@ def inspect_image(path, temp, variant, recovery):
         raise ValueError(f'Sysupgrade metadata does not match {path.name}')
     linux = packages['kernel'][0].split('~')[0]
     sysupgrade = inspect_fit(fit, temp, variant, linux)
-    ramboot = inspect_fit(recovery, temp, variant, linux)
+    ramboot = inspect_fit(recovery, temp, variant, linux, build_marker)
     if sysupgrade['fdt'] != ramboot['fdt'] or sysupgrade['kernel'] == ramboot['kernel']:
         raise ValueError(f'Recovery FIT does not match {path.name}')
     identity = {'architecture': architecture, 'kernel': packages['kernel'][0], 'firmware_revision': revision[1],
@@ -260,7 +269,10 @@ def check_build(apk, folder, images, archive, commit):
         key_directory.mkdir(parents=True)
         (key_directory / 'public-key.pem').write_bytes(key)
         feed_directory = staging / 'feed'
-        extract_feed(safe_file(folder, archive), feed_directory)
+        feed = safe_file(folder, archive)
+        if feed.stat().st_size > DOWNLOAD_LIMIT:
+            raise ValueError('Signed feed exceeds the supported download limit')
+        extract_feed(feed, feed_directory)
         apk_paths = sorted(feed_directory.glob('*.apk'))
         index = feed_directory / 'packages.adb'
         apk_verify = (apk, '--quiet', '--root', staging, '--keys-dir', 'etc/apk/keys')

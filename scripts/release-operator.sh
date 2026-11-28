@@ -6,7 +6,6 @@ repo=NICxKMS/openwrt-jidu6111
 tag=${JIDU_OP_TAG:?Set TAG to a new firmware version}
 commit=${JIDU_OP_COMMIT:?Set COMMIT to the exact firmware source revision}
 output=${JIDU_OP_OUTPUT:?Set OUTPUT to the verified release asset directory}
-manifest="$output/release-manifest.json"
 
 default_branch=$(gh api "repos/$repo" --jq .default_branch)
 [[ $default_branch == main ]] || { echo 'Release publication requires main as the default branch.' >&2; exit 1; }
@@ -20,18 +19,18 @@ git merge-base --is-ancestor "$commit" "$main" || {
     exit 1
 }
 case "$operation" in
-    beta) channel=beta ;;
+    development) channel=development ;;
     stable)
         channel=stable
-        python3 -B scripts/promotion.py prepare --commit "$commit" --tag "$tag" \
-            --beta "${JIDU_OP_BETA:?Set BETA to the verified Beta tag}" \
-            --evidence "${JIDU_OP_EVIDENCE:?Set EVIDENCE to the hardware report}" --directory "$output"
+        output=$(python3 -B scripts/promotion.py prepare --commit "$commit" --tag "$tag" \
+            --dev "${JIDU_OP_DEV:?Set DEV to the verified Development tag}" \
+            --evidence "${JIDU_OP_EVIDENCE:?Set EVIDENCE to the hardware report}" --directory "$output")
         ;;
-    *) printf '%s\n' 'Choose beta or stable.' >&2; exit 2 ;;
+    *) printf '%s\n' 'Choose development or stable.' >&2; exit 2 ;;
 esac
 
 python3 -B scripts/release_workflow.py stage --channel "$channel" --tag "$tag" --commit "$commit" \
     --directory "$output" ${JIDU_OP_NOTES:+--notes-file "$JIDU_OP_NOTES"}
-digest=$(sha256sum "$manifest" | cut -d ' ' -f1)
+digest=$(sha256sum "$output/release-manifest.json" | cut -d ' ' -f1)
 gh workflow run firmware-release.yml --repo "$repo" --ref main \
     -f "channel=$channel" -f "source_commit=$commit" -f "tag=$tag" -f "manifest_sha=$digest"

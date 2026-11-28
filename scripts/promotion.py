@@ -1,19 +1,22 @@
 import argparse
 import hashlib
-from datetime import datetime, timedelta, timezone
 import json
 import os
-from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from firmware_artifacts import BUILD_PROFILES, RADIOS, TARGET, output_json
-from release_workflow import REPO, GitHub, HEX40, HEX64, MANIFEST, TAGS, asset_receipt, digest, eligible, get_managed, verify_local
+from firmware_artifacts import RADIOS, TARGET, output_json
+from release_workflow import (
+    REPO, GitHub, HEX40, HEX64, MANIFEST, TAGS, asset_receipt, digest, eligible, get_managed, verify_local,
+)
 
 EVIDENCE = "hardware-evidence.json"
-FUNCTIONS = {"boot", "reboot", "memory", "wifi", "network", "packages", "local_monitoring", "recovery"}
+FUNCTIONS = {"boot", "reboot", "memory", "wifi", "network", "packages", "recovery"}
 
 
 def git_file(commit: str, path: str) -> str:
@@ -33,45 +36,43 @@ def verify_candidate(directory: Path, manifest: dict, key_fingerprint: str) -> N
     openwrt = subprocess.check_output(
         ["git", "hash-object", "-t", "commit", "--stdin"],
         input=git_file(commit, "sources/openwrt.commit"), text=True).strip()
-    if (set(manifest) - {"schema", "source_commit", "profiles", "assets", "promotion"}
-            or {p["id"] for p in manifest["profiles"]} != set(BUILD_PROFILES)
-            or not HEX64.fullmatch(key_fingerprint)):
-        raise ValueError("Expected both firmware profiles and a configured trusted signing fingerprint")
-    referenced = {EVIDENCE} if "promotion" in manifest else set()
+    build = manifest["build"]
+    if (set(manifest) - {"schema", "source_commit", "build", "assets", "promotion"}
+            or not HEX64.fullmatch(key_fingerprint) or build["key_sha256"] != key_fingerprint):
+        raise ValueError("Unexpected release fields or untrusted firmware package signing key")
+    if (build["buildinfo"] != "jidu6111-buildinfo.json" or build["feed"] != "jidu6111-feed.tar.gz"
+            or not re.fullmatch(r"[a-f0-9]{32}", build["build_id"])):
+        raise ValueError("Unexpected firmware build ID or feed filenames")
+    files = {build["buildinfo"], build["feed"]}
+    images = build["images"]
+    if len(images) != len(RADIOS) or {image["radio"] for image in images} != set(RADIOS):
+        raise ValueError("Both radio variants are required")
+    for image in images:
+        radio = image["radio"]
+        if (image["file"] != f"jidu6111-{radio}-sysupgrade.bin" or image["type"] != "sysupgrade"
+                or image["recovery_file"] != f"jidu6111-{radio}-initramfs.itb"):
+            raise ValueError("Firmware filenames must identify the radio and image type")
+        files.update((image["file"], image["recovery_file"]))
+    if "promotion" in manifest:
+        files.add(EVIDENCE)
+    if files != manifest["assets"].keys():
+        raise ValueError("Unexpected or missing release assets")
+    info = json.loads((directory / build["buildinfo"]).read_text())
+    config_hash = hashlib.sha256(info["resolved_config"].encode()).hexdigest()
+    abi = build["kernel"].split("~")[1].rsplit("-r", 1)[0]
     source_paths = subprocess.check_output(
-        ["git", "ls-tree", "-r", "--name-only", commit, "--", "sources"], text=True
+        ["git", "ls-tree", "-r", "--name-only", commit, "--", "config", "sources"], text=True
     ).splitlines()
-    patches = {path: hashlib.sha256(subprocess.check_output(["git", "show", f"{commit}:{path}"])).hexdigest()
-               for path in source_paths if path.endswith(".patch")}
-    for profile in manifest["profiles"]:
-        if {image["radio"] for image in profile["images"]} != set(RADIOS):
-            raise ValueError("Both radio variants are required for each release profile")
-        if profile["key_sha256"] != key_fingerprint:
-            raise ValueError("Firmware package key differs from the approved release key")
-        for image in profile["images"]:
-            radio = image["radio"]
-            if (image["file"] != f"jidu6111-{profile['id']}-{radio}-sysupgrade.bin"
-                    or image["type"] != "sysupgrade"):
-                raise ValueError("Firmware asset name must identify its compiler, radio and image type")
-        buildinfo = profile["buildinfo"]
-        files = {buildinfo, profile["feed"], *(image["file"] for image in profile["images"])}
-        if len(files) != 4 or files & referenced or not files <= manifest["assets"].keys():
-            raise ValueError("Each profile requires distinct declared images, feed and build information")
-        referenced.update(files)
-        info = json.loads((directory / buildinfo).read_text())
-        config_hash = hashlib.sha256(info["resolved_config"].encode()).hexdigest()
-        abi = profile["kernel"].split("~")[1].rsplit("-r", 1)[0]
-        if (profile["target"] != TARGET or profile["config_sha256"] != config_hash or profile["kernel_abi"] != abi
-                or not HEX64.fullmatch(info["kernel_source_sha256"]) or info["kernel"]["vermagic"] != abi
-                or info["kernel"]["version"] != profile["kernel"].split("~")[0]
-                or info["patch_sha256"] != patches or not info["resolved_kernel_config"]
-                or not info["tool_versions"] or not info["build_host"]):
-            raise ValueError("Incomplete firmware compiler, configuration or patch provenance")
-        if (info["source_commit"] != commit or info["openwrt_commit"] != openwrt
-                or info["feed_revisions"] != feeds or profile["monitoring"]["commit"] != feeds["nicx_monitor"]):
-            raise ValueError("Build information does not match the pinned firmware source")
-    if referenced != manifest["assets"].keys():
-        raise ValueError("Release contains unreferenced assets")
+    inputs = {path: hashlib.sha256(subprocess.check_output(["git", "show", f"{commit}:{path}"])).hexdigest()
+              for path in source_paths}
+    if (build["target"] != TARGET or build["config_sha256"] != config_hash or build["kernel_abi"] != abi
+            or not HEX64.fullmatch(info["kernel_source_sha256"]) or info["kernel"]["vermagic"] != abi
+            or info["kernel"]["version"] != build["kernel"].split("~")[0]
+            or info["source_inputs_sha256"] != inputs or not info["resolved_kernel_config"]
+            or not info["tool_versions"] or not info["build_host"]):
+        raise ValueError("Invalid firmware configuration, kernel or source provenance")
+    if info["source_commit"] != commit or info["openwrt_commit"] != openwrt or info["feed_revisions"] != feeds:
+        raise ValueError("Build information does not match the pinned firmware source")
 
 
 def timestamp(value: str) -> datetime:
@@ -81,63 +82,94 @@ def timestamp(value: str) -> datetime:
     return moment
 
 
-def verify_hardware(evidence: dict, manifest: dict, minimum: timedelta) -> None:
-    images = {
-        (profile["id"], image["radio"]): manifest["assets"][image["file"]]["sha256"]
-        for profile in manifest["profiles"] for image in profile["images"]
-    }
-    if evidence["source_commit"] != manifest["source_commit"]:
-        raise ValueError("Hardware evidence must name the exact firmware source")
-    seen = set()
-    for record in evidence["variants"]:
-        variant = (record["compiler"], record["radio"])
-        start, end = timestamp(record["started_at"]), timestamp(record["ended_at"])
-        if (variant in seen or variant not in images or record["image_sha256"] != images[variant]
-                or not start < end <= datetime.now(timezone.utc) or end - start < minimum
-                or set(record["checks"]) != FUNCTIONS or any(value != "pass" for value in record["checks"].values())
-                or not all(record.get(field, "").strip() for field in ("configuration", "workload", "observations"))):
-            raise ValueError(f"Incomplete hardware evidence for {variant[0]} / {variant[1]}")
-        seen.add(variant)
-    if seen != images.keys():
-        raise ValueError("Stable hardware evidence must cover every published variant")
+def verify_hardware(evidence: dict, manifest: dict) -> dict:
+    build = manifest["build"]
+    production = evidence["production"]
+    radio = production["radio"]
+    images = {image["radio"]: image["file"] for image in build["images"]}
+    start, end = timestamp(production["started_at"]), timestamp(production["ended_at"])
+    if (evidence["source_commit"] != manifest["source_commit"] or production.get("confirmed_installed") is not True
+            or production["build_id"] != build["build_id"] or production["installed_kernel"] != build["kernel"]
+            or radio not in images or production["installed_radio"] != radio
+            or production["image_sha256"] != manifest["assets"][images[radio]]["sha256"]
+            or production["level"] not in {"functionally-tested", "stability-tested"}
+            or not start < end <= datetime.now(timezone.utc)
+            or set(production["checks"]) != FUNCTIONS or set(production["checks"].values()) != {"pass"}
+            or not all(production.get(key, "").strip() for key in ("configuration", "workload", "observations"))):
+        raise ValueError("Incomplete production hardware evidence for this exact installed build and radio")
+    return production
 
 
-def beta_manifest(github: GitHub, directory: Path, tag: str, commit: str) -> dict:
-    if not TAGS["beta"].fullmatch(tag):
-        raise ValueError("Promotion requires a versioned Beta tag")
-    release = get_managed(github.releases(), "beta", tag)
-    if release is None or not eligible(release, "beta") or github.tag_commit(tag) != commit:
-        raise ValueError("Promotion requires a verified immutable Beta at the exact source commit")
+def development_manifest(github: GitHub, directory: Path, tag: str, commit: str) -> dict:
+    if not TAGS["development"].fullmatch(tag):
+        raise ValueError("Promotion requires a versioned Development tag")
+    release = get_managed(github.releases(), "development", tag)
+    if release is None or not eligible(release, "development") or github.tag_commit(tag) != commit:
+        raise ValueError("Promotion requires a verified immutable Development at the exact source commit")
     asset_receipt(release)
     github.download(release, directory, MANIFEST)
     path = directory / MANIFEST
     digests = [asset["digest"] for asset in release["assets"] if asset["name"] == MANIFEST]
     if digests != [f"sha256:{digest(path)}"]:
-        raise ValueError("Beta manifest does not match its published checksum")
+        raise ValueError("Development manifest does not match its published checksum")
     manifest = json.loads(path.read_text())
     published = {asset["name"]: {"sha256": asset["digest"][7:], "size": asset["size"]}
                  for asset in release["assets"] if asset["name"] != MANIFEST}
     if manifest["assets"] != published:
-        raise ValueError("Published Beta assets differ from its verified manifest")
+        raise ValueError("Published Development assets differ from its verified manifest")
     return manifest
 
 
-def verify_promotion(directory: Path, manifest: dict, beta: dict) -> None:
-    if manifest["promotion"]["beta_tag"].split("-beta.")[0] != manifest["promotion"]["stable_tag"]:
-        raise ValueError("Stable must use the same base version as its Beta")
+def verify_promotion(directory: Path, manifest: dict, candidate: dict) -> None:
+    promotion = manifest["promotion"]
+    if promotion["development_tag"].split("-dev.")[0] != promotion["stable_tag"]:
+        raise ValueError("Stable must use the same base version as its Development candidate")
+    production = verify_hardware(json.loads((directory / EVIDENCE).read_text()), manifest)
+    if promotion["production_radio"] != production["radio"]:
+        raise ValueError("Production radio differs from the hardware evidence")
     original = {key: value for key, value in manifest.items() if key != "promotion"}
-    original["assets"] = {name: meta for name, meta in manifest["assets"].items() if name != EVIDENCE}
-    for profile in manifest["profiles"]:
-        if any(image.get("hardware_verification") != "stability-tested" for image in profile["images"]):
-            raise ValueError("Stable variants must declare stability-tested hardware status")
-    original["profiles"] = [
-        {**profile, "images": [{**image, "hardware_verification": "not-tested"} for image in profile["images"]]}
-        for profile in manifest["profiles"]
-    ]
-    if original != beta:
-        raise ValueError("Stable firmware, signed feeds and build provenance must match Beta exactly")
-    evidence = json.loads((directory / EVIDENCE).read_text())
-    verify_hardware(evidence, manifest, timedelta(hours=72))
+    original["assets"] = {key: value for key, value in manifest["assets"].items() if key != EVIDENCE}
+    images = []
+    for image in manifest["build"]["images"]:
+        status = production["level"] if image["radio"] == production["radio"] else "not-tested"
+        if image["hardware_verification"] != status:
+            raise ValueError("Published hardware status differs from the observed production radio")
+        images.append({**image, "hardware_verification": "not-tested"})
+    original["build"] = {**manifest["build"], "images": images}
+    if original != candidate:
+        raise ValueError("Stable firmware, signed feed and build provenance must match Development exactly")
+
+
+def prepare(directory, manifest, tag, dev, evidence_path):
+    if not TAGS["stable"].fullmatch(tag) or not TAGS["development"].fullmatch(dev) or dev.split("-dev.")[0] != tag:
+        raise ValueError("Choose the Stable tag corresponding to the Development candidate")
+    if "promotion" in manifest or EVIDENCE in manifest["assets"]:
+        raise ValueError("Provide the original Development asset directory")
+    evidence = evidence_path.read_bytes()
+    production = verify_hardware(json.loads(evidence), manifest)
+    promotion = {"development_tag": dev, "stable_tag": tag, "production_radio": production["radio"]}
+    stable = {**manifest, "promotion": promotion, "assets": {**manifest["assets"], EVIDENCE: {
+        "size": len(evidence), "sha256": hashlib.sha256(evidence).hexdigest(),
+    }}}
+    stable["build"] = {**manifest["build"], "images": [
+        {**image, "hardware_verification": production["level"] if image["radio"] == production["radio"] else "not-tested"}
+        for image in manifest["build"]["images"]
+    ]}
+    output = directory.resolve().with_name(f"{directory.resolve().name}-{tag}")
+    if output.exists():
+        if verify_local(output, manifest["source_commit"]) != stable:
+            raise ValueError("Existing Stable staging directory differs from the requested promotion")
+        return output
+    with TemporaryDirectory(dir=output.parent, prefix=".jidu-promotion-") as temporary:
+        stage = Path(temporary) / tag
+        stage.mkdir()
+        for name in manifest["assets"]:
+            shutil.copyfile(directory / name, stage / name)
+        (stage / EVIDENCE).write_bytes(evidence)
+        output_json(stage / MANIFEST, stable)
+        verify_local(stage, manifest["source_commit"])
+        stage.rename(output)
+    return output
 
 
 def main() -> int:
@@ -146,7 +178,7 @@ def main() -> int:
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--beta")
+    parser.add_argument("--dev")
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     if not HEX40.fullmatch(args.commit):
@@ -154,39 +186,23 @@ def main() -> int:
     try:
         manifest = verify_local(args.directory, args.commit)
         if args.operation == "prepare":
-            if not TAGS["stable"].fullmatch(args.tag) or not args.beta or not args.evidence:
-                parser.error("Prepare requires a Stable tag, Beta tag and local hardware evidence")
-            evidence = args.evidence.read_bytes()
-            report_asset = {"sha256": hashlib.sha256(evidence).hexdigest(), "size": len(evidence)}
-            promotion = {"beta_tag": args.beta, "stable_tag": args.tag}
-            if args.beta.split("-beta.")[0] != args.tag or not TAGS["beta"].fullmatch(args.beta):
-                raise ValueError("Stable must use the same base version as its Beta")
-            verify_hardware(json.loads(evidence), manifest, timedelta(hours=72))
-            if "promotion" in manifest or EVIDENCE in manifest["assets"]:
-                if manifest.get("promotion") == promotion and manifest["assets"].get(EVIDENCE) == report_asset:
-                    return 0
-                raise ValueError("Prepared directory differs from the requested Beta or evidence; use fresh Beta assets")
-            manifest["promotion"] = promotion
-            manifest["assets"][EVIDENCE] = report_asset
-            for profile in manifest["profiles"]:
-                for image in profile["images"]:
-                    image["hardware_verification"] = "stability-tested"
-            (args.directory / EVIDENCE).write_bytes(evidence)
-            output_json(args.directory / MANIFEST, manifest)
+            if not args.dev or not args.evidence:
+                parser.error("Prepare requires --dev and --evidence")
+            print(prepare(args.directory, manifest, args.tag, args.dev, args.evidence))
             return 0
 
         verify_candidate(args.directory, manifest, os.environ.get("FIRMWARE_KEY_SHA256", ""))
-        if TAGS["beta"].fullmatch(args.tag) and "promotion" not in manifest:
+        if TAGS["development"].fullmatch(args.tag) and "promotion" not in manifest:
             if any(image.get("hardware_verification") != "not-tested"
-                   for profile in manifest["profiles"] for image in profile["images"]):
-                raise ValueError("Attribute Beta hardware observations in the release notes")
+                   for image in manifest["build"]["images"]):
+                raise ValueError("Attribute Development hardware observations in the release notes")
             return 0
         if not TAGS["stable"].fullmatch(args.tag) or manifest["promotion"]["stable_tag"] != args.tag:
             raise ValueError("Release tag and promotion metadata differ")
-        with TemporaryDirectory(prefix="jidu6111-beta-") as temporary:
-            beta = beta_manifest(GitHub(os.environ.get("GITHUB_REPOSITORY", REPO)), Path(temporary),
-                                 manifest["promotion"]["beta_tag"], args.commit)
-        verify_promotion(args.directory, manifest, beta)
+        with TemporaryDirectory(prefix="jidu6111-dev-") as temporary:
+            candidate = development_manifest(GitHub(os.environ.get("GITHUB_REPOSITORY", REPO)), Path(temporary),
+                                 manifest["promotion"]["development_tag"], args.commit)
+        verify_promotion(args.directory, manifest, candidate)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         print(getattr(error, "stderr", None) or str(error), file=sys.stderr)
         return 1

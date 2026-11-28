@@ -7,5 +7,7 @@
 !/scripts/
 !/sources/
 !/.github/
+!/.coderabbit/
+!/.coderabbit.yaml
 **/__pycache__/
 !/docs/

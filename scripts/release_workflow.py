@@ -5,10 +5,8 @@ import hashlib
 import json
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import urllib.request
@@ -21,12 +19,11 @@ BOARD = "jiorouter,ax6000-jidu6111"
 HEX40 = re.compile(r"[a-f0-9]{40}")
 HEX64 = re.compile(r"[a-f0-9]{64}")
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
-APK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~@-]*[.]apk")
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = rf"v{NUMBER}\.{NUMBER}\.{NUMBER}"
 TAGS = {
     "stable": re.compile(VERSION),
-    "beta": re.compile(rf"{VERSION}-beta\.[1-9][0-9]*"),
+    "development": re.compile(rf"{VERSION}-dev\.[1-9][0-9]*"),
 }
 
 
@@ -44,20 +41,7 @@ def checked_file(name):
     return name
 
 
-def verify_feed_layout(path):
-    names = set()
-    with tarfile.open(path, "r:gz") as archive:
-        for member in archive:
-            name = member.name
-            if (name in names or not member.isfile() or member.size < 1
-                    or not (name == "packages.adb" or APK_NAME.fullmatch(name))):
-                raise ValueError(f"Unexpected feed member: {name}")
-            names.add(name)
-    if "packages.adb" not in names or len(names) < 2:
-        raise ValueError("A feed requires a signed index and package files")
-
-
-def verify_local(directory, commit, *, check_feeds=True):
+def verify_local(directory, commit):
     manifest_file = directory / MANIFEST
     if manifest_file.is_symlink() or manifest_file.stat().st_size > 1024 * 1024:
         raise ValueError("Invalid release manifest file")
@@ -65,9 +49,9 @@ def verify_local(directory, commit, *, check_feeds=True):
     if (not isinstance(manifest, dict) or type(manifest.get("schema")) is not int
             or manifest["schema"] != 1 or manifest.get("source_commit") != commit):
         raise ValueError("Release manifest has the wrong schema or source commit")
-    assets, profiles = manifest.get("assets"), manifest.get("profiles")
-    if not isinstance(assets, dict) or not assets or not isinstance(profiles, list) or not profiles:
-        raise ValueError("Release manifest requires profiles and assets")
+    assets, build = manifest.get("assets"), manifest.get("build")
+    if not isinstance(assets, dict) or not assets or not isinstance(build, dict):
+        raise ValueError("Release manifest requires build information and assets")
     for name, expected in assets.items():
         path = directory / checked_file(name)
         if name == MANIFEST or path.is_symlink() or not path.is_file():
@@ -77,35 +61,16 @@ def verify_local(directory, commit, *, check_feeds=True):
             raise ValueError(f"Asset size or checksum mismatch: {name}")
     if {path.name for path in directory.iterdir()} != {MANIFEST, *assets}:
         raise ValueError("Staging directory must contain only manifest assets")
-    ids = set()
-    for profile in profiles:
-        if (not isinstance(profile, dict) or not isinstance(profile.get("id"), str) or not NAME.fullmatch(profile["id"])
-                or profile["id"] in ids or profile.get("board") != BOARD
-                or profile.get("architecture") != "aarch64_cortex-a53"
-                or not isinstance(profile.get("kernel"), str)
-                or not NAME.fullmatch(profile["kernel"].replace("~", "-"))
-                or not HEX64.fullmatch(str(profile.get("key_sha256", "")))):
-            raise ValueError("Invalid firmware compatibility profile")
-        ids.add(profile["id"])
-        feed = checked_file(profile.get("feed"))
-        images = profile.get("images")
-        if feed not in assets or not feed.endswith(".tar.gz") or not isinstance(images, list) or not images:
-            raise ValueError("Profile requires a declared feed bundle and images")
-        radios = set()
-        for image in images:
-            if (not isinstance(image, dict) or image.get("radio") not in {"dual-band", "wcss-off"}
-                    or image["radio"] in radios or checked_file(image.get("file")) not in assets
-                    or not image["file"].endswith(".bin")):
-                raise ValueError("Profile has an undeclared image or invalid radio")
-            radios.add(image["radio"])
-        if check_feeds:
-            verify_feed_layout(directory / feed)
+    if (build.get("board") != BOARD or build.get("architecture") != "aarch64_cortex-a53"
+            or not re.fullmatch(r"[0-9][0-9.]+~[0-9a-f]{32}-r[0-9]+", str(build.get("kernel")))
+            or not HEX64.fullmatch(str(build.get("key_sha256", "")))):
+        raise ValueError("Invalid firmware compatibility information")
     return manifest
 
 
 def channel_of(entry):
     body = (entry.get("body") or "").splitlines()
-    channel = "beta" if entry.get("prerelease") else "stable"
+    channel = "development" if entry.get("prerelease") else "stable"
     if MANAGED in body and TAGS[channel].fullmatch(entry.get("tag_name", "")):
         return channel
     return None
@@ -123,10 +88,9 @@ def eligible(entry, channel: str) -> bool:
     return channel_of(entry) == channel and entry.get("immutable") is True and not is_pending(entry)
 
 
-def should_mark_latest(entries, channel: str, tag: str) -> bool:
-    return channel == "stable" and all(
-        version_key(entry["tag_name"]) <= version_key(tag) for entry in entries if eligible(entry, "stable")
-    )
+def active_release(entries, channel):
+    return max((entry for entry in entries if eligible(entry, channel)),
+               key=lambda entry: version_key(entry["tag_name"]), default=None)
 
 
 def json_pages(output):
@@ -181,15 +145,15 @@ class GitHub:
 
     def create(self, channel, tag, commit, notes):
         body = f"{MANAGED}\n{PENDING}\n\n{notes.strip()}"
-        label = "Beta" if channel == "beta" else "Stable"
+        label = "Development" if channel == "development" else "Stable"
         return self.api("releases", method="POST", data={
             "tag_name": tag, "target_commitish": commit, "draft": True,
-            "prerelease": channel == "beta", "name": f"JIDU6111 {label} {tag}",
+            "prerelease": channel == "development", "name": f"JIDU6111 {label} {tag}",
             "body": body, "make_latest": "false",
         })
 
     def upload(self, tag, path):
-        subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", self.repo], check=True)
+        subprocess.run(["gh", "release", "upload", tag, path.name, "--repo", self.repo], cwd=path.parent, check=True)
 
     def download(self, entry, directory, pattern="*"):
         subprocess.run(["gh", "release", "download", entry["tag_name"], "--repo", self.repo,
@@ -206,7 +170,12 @@ class GitHub:
                     try:
                         request = urllib.request.Request(url, headers=headers)
                         with urllib.request.urlopen(request, timeout=120) as remote, path.open("wb") as output:
-                            shutil.copyfileobj(remote, output)
+                            remaining = expected["size"]
+                            while block := remote.read(min(1024 * 1024, remaining + 1)):
+                                remaining -= len(block)
+                                if remaining < 0:
+                                    raise ValueError(f"Public asset exceeds declared size: {name}")
+                                output.write(block)
                         break
                     except OSError:
                         if retry == 2:
@@ -229,7 +198,11 @@ def stage(github, channel: str, tag: str, commit: str, directory: pathlib.Path, 
     manifest = verify_local(directory, commit)
     if github.api("immutable-releases").get("enabled") is not True:
         raise ValueError("Enable immutable GitHub releases before staging")
-    entry = get_managed(github.releases(), channel, tag)
+    releases = github.releases()
+    entry = get_managed(releases, channel, tag)
+    current = active_release(releases, channel)
+    if current and version_key(current["tag_name"]) > version_key(tag):
+        raise ValueError(f"{tag} has already been superseded by {current['tag_name']}")
     if entry and (not entry["draft"] or entry["target_commitish"] != commit):
         raise ValueError("Choose a new tag for different or published content")
     tagged_commit = github.tag_commit(tag, missing_ok=True)
@@ -243,9 +216,14 @@ def stage(github, channel: str, tag: str, commit: str, directory: pathlib.Path, 
         raise ValueError("The draft already contains undeclared assets")
     for name in names:
         path = directory / name
-        if name not in uploaded:
+        asset = uploaded.get(name)
+        if asset and asset["state"] == "starter" and asset["size"] == 0:
+            github.api(f"releases/assets/{asset['id']}", method="DELETE")
+            asset = None
+        if asset is None:
             github.upload(tag, path)
-        elif uploaded[name].get("digest") != f"sha256:{digest(path)}":
+        elif (asset["state"] != "uploaded" or asset["size"] != path.stat().st_size
+              or asset.get("digest") != f"sha256:{digest(path)}"):
             raise ValueError(f"Draft asset differs from the candidate: {name}")
     tagged_commit = github.tag_commit(tag, missing_ok=True)
     if tagged_commit is None:
@@ -286,6 +264,9 @@ def publish(github, channel: str, tag: str, commit: str, receipt: str) -> None:
         raise ValueError("Release changed after independent artifact verification")
     if github.tag_commit(tag, missing_ok=True) != commit:
         raise ValueError("Release tag differs from the verified source")
+    current = active_release(entries, channel)
+    if current and version_key(current["tag_name"]) > version_key(tag):
+        raise ValueError(f"{tag} has already been superseded by {current['tag_name']}")
     if target["draft"]:
         body = target.get("body") or ""
         if PENDING not in body.splitlines():
@@ -295,34 +276,93 @@ def publish(github, channel: str, tag: str, commit: str, receipt: str) -> None:
         raise ValueError("Published assets differ from the independently verified draft")
     if target.get("immutable") is not True or github.tag_commit(tag) != commit:
         raise ValueError("GitHub release is not immutable at the verified commit")
-    if not is_pending(target):
+    if is_pending(target):
+        assets = remote_assets(target)
+        github.verify_public(target, assets)
+        body = "\n".join(line for line in (target.get("body") or "").splitlines() if line != PENDING)
+        target = github.patch(target, body=body, make_latest="true" if channel == "stable" else "false")
+    if not eligible(target, channel) or (channel == "stable" and github.api("releases/latest")["id"] != target["id"]):
+        raise ValueError("Published release has not become active; check GitHub before retiring any recovery copy")
+    for entry in entries:
+        if eligible(entry, channel) and entry["id"] != target["id"]:
+            print(f"Retained superseded {entry['tag_name']} until its local recovery copy is verified.", file=sys.stderr)
+
+
+def remote_assets(entry):
+    asset_receipt(entry)
+    return {asset["name"]: {"size": asset["size"], "sha256": asset["digest"][7:]} for asset in entry["assets"]}
+
+
+def retirement_target(github, channel, tag, replacement):
+    entries = github.releases()
+    old = get_managed(entries, channel, tag)
+    new_channel = "development" if TAGS["development"].fullmatch(replacement) else "stable"
+    new = get_managed(entries, new_channel, replacement)
+    if not new or not eligible(new, new_channel) or new != active_release(entries, new_channel):
+        raise ValueError("Replacement must be the active verified immutable release")
+    if new_channel == "stable" and github.api("releases/latest")["id"] != new["id"]:
+        raise ValueError("Replacement Stable must be GitHub Latest")
+    if channel == new_channel:
+        if version_key(tag) >= version_key(replacement):
+            raise ValueError("Retirement requires a newer replacement")
+    elif channel != "development" or new_channel != "stable":
+        raise ValueError("Only a promoted candidate may be retired against another channel")
+    elif old is not None:
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = pathlib.Path(temporary)
+            github.download(new, folder, MANIFEST)
+            if (digest(folder / MANIFEST) != remote_assets(new)[MANIFEST]["sha256"]
+                    or json.loads((folder / MANIFEST).read_text())["promotion"]["development_tag"] != tag):
+                raise ValueError("Stable does not name this promoted Development release")
+    if old is not None and (not eligible(old, channel) or github.tag_commit(tag) != old["target_commitish"]):
+        raise ValueError("Only an eligible managed release at its original source may be retired")
+    return old, new
+
+
+def retire(github, channel, tag, replacement, *, directory, apply=False):
+    old, new = retirement_target(github, channel, tag, replacement)
+    if old is None:
+        print(f"{tag} already retired")
         return
-    assets = {asset["name"]: {"size": asset["size"], "sha256": asset["digest"][7:]} for asset in target["assets"]}
-    github.verify_public(target, assets)
-    body = "\n".join(line for line in (target.get("body") or "").splitlines() if line != PENDING)
-    github.patch(target, body=body, make_latest="true" if should_mark_latest(entries, channel, tag) else "false")
+    expected = asset_receipt(old)
+    backup_receipt = match_download(old, directory, verify_local(directory, old["target_commitish"]))
+    if expected != backup_receipt:
+        raise ValueError("Retirement requires a verified local copy of the exact superseded release")
+    github.verify_public(new, remote_assets(new))
+    if apply:
+        old_now, new_now = retirement_target(github, channel, tag, replacement)
+        if old_now is None:
+            return
+        if new_now["id"] != new["id"] or asset_receipt(old_now) != expected:
+            raise ValueError("Release identity changed during retirement")
+        github.api(f"releases/{old_now['id']}", method="DELETE")
+    print(f"{'Retired' if apply else 'Would retire'} {tag} (release {old['id']}); source tag retained")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=REPO)
-    parser.add_argument("operation", choices=("stage", "fetch", "publish"))
+    parser.add_argument("operation", choices=("stage", "fetch", "publish", "retire"))
     parser.add_argument("--channel", choices=TAGS, required=True)
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--commit", required=True)
+    parser.add_argument("--commit")
     parser.add_argument("--directory", type=pathlib.Path)
     parser.add_argument("--receipt")
     parser.add_argument("--notes-file", type=pathlib.Path)
+    parser.add_argument("--replacement")
+    parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
         parser.error("Repository must be owner/name")
-    if not TAGS[args.channel].fullmatch(args.tag) or not HEX40.fullmatch(args.commit):
-        parser.error("Use an exact source SHA and a versioned Stable or Beta tag")
-    if args.operation in {"stage", "fetch"} and args.directory is None:
+    if not TAGS[args.channel].fullmatch(args.tag) or (args.operation in {"stage", "fetch", "publish"} and not HEX40.fullmatch(args.commit or "")):
+        parser.error("Use an exact source SHA and a versioned Stable or Development tag")
+    if args.operation in {"stage", "fetch", "retire"} and args.directory is None:
         parser.error("--directory is required")
     if args.operation == "publish" and not HEX64.fullmatch(args.receipt or ""):
         parser.error("Publication requires the receipt from independent verification")
 
+    if args.operation == "retire" and not any(pattern.fullmatch(args.replacement or "") for pattern in TAGS.values()):
+        parser.error("Retirement requires an exact versioned --replacement tag")
     github = GitHub(args.repo)
     try:
         if args.operation == "stage":
@@ -336,12 +376,14 @@ def main() -> int:
                 raise ValueError("No managed release for the requested commit")
             github.download(entry, args.directory)
             print(match_download(entry, args.directory, verify_local(args.directory, args.commit)))
+        elif args.operation == "retire":
+            retire(github, args.channel, args.tag, args.replacement, directory=args.directory, apply=args.apply)
         else:
             publish(github, args.channel, args.tag, args.commit, args.receipt)
     except subprocess.CalledProcessError as error:
         print(error.stderr or str(error), file=sys.stderr)
         return 1
-    except (ValueError, OSError, KeyError, TypeError, tarfile.TarError) as error:
+    except (ValueError, OSError, KeyError, TypeError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

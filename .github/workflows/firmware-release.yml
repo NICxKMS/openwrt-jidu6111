@@ -5,7 +5,7 @@ on:
       channel:
         description: Firmware release channel
         type: choice
-        options: [beta, stable]
+        options: [development, stable]
         required: true
       source_commit:
         description: Exact firmware source commit reachable from main
@@ -24,7 +24,7 @@ permissions:
   contents: read
 concurrency:
   group: jidu6111-release-publish
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
@@ -73,7 +73,7 @@ jobs:
           python3 -B scripts/promotion.py verify --directory "$assets" --tag "$TAG" --commit "$SOURCE"
           docker run --rm --security-opt=no-new-privileges -v "$PWD/scripts:/scripts:ro" -v "$assets:/assets:ro" \
             alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 \
-            sh -ec 'apk add --no-cache python3=3.12.16-r0 squashfs-tools=4.7.4-r0; python3 -B /scripts/firmware_artifacts.py verify --directory /assets --apk /sbin/apk'
+            sh -ec 'apk add --no-cache python3=3.12.16-r0 squashfs-tools=4.7.4-r0 dtc=1.7.2-r0 u-boot-tools=2025.10-r5; python3 -B /scripts/firmware_artifacts.py verify --directory /assets --apk /sbin/apk'
           printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
 
       - name: Publish the approved draft

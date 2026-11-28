@@ -12,16 +12,19 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from release_workflow import PENDING
-from release_feed import RouterIdentity, SelectedFeed, download_feed, extract_feed, releases_by_version, select_feed
+from release_feed import RouterIdentity, SelectedFeed, download_feed, extract_feed, release_manifest, select_feed
 
 
 BOARD = "jiorouter,ax6000-jidu6111"
 KEY = "a" * 64
 KERNEL = "6.18.60~matching-r1"
 ARCH = "aarch64_cortex-a53"
+TARGET = "qualcommbe/ipq95xx"
+SOURCE = "b" * 40
+BUILD = "d" * 32
 MANIFEST = "release-manifest.json"
 STABLE = "v1.0.0"
-BETA = "v1.0.1-beta.4"
+DEVELOPMENT = "v1.0.1-dev.4"
 
 
 def release(tag, *, prerelease=False, managed=True):
@@ -31,90 +34,89 @@ def release(tag, *, prerelease=False, managed=True):
         "prerelease": prerelease, "immutable": True,
         "published_at": "2026-11-27T00:00:00Z",
         "body": "<!-- jidu6111-managed -->" if managed else "",
-        "assets": [{"name": MANIFEST}, {"name": "feed.tar.gz"}],
+        "assets": [{"name": MANIFEST, "digest": "sha256:" + "f" * 64},
+                   {"name": "feed.tar.gz", "digest": "sha256:" + "c" * 64, "size": 10}],
     }
 
 
-def manifest(**profile_changes):
+def manifest(**build_changes):
     return {
         "schema": 1,
-        "source_commit": "b" * 40,
-        "profiles": [{
-            "id": "gcc-kernel",
-            "board": BOARD,
-            "architecture": ARCH,
-            "kernel": KERNEL,
-            "key_sha256": KEY,
-            "feed": "feed.tar.gz",
-            "images": [],
-        } | profile_changes],
+        "source_commit": SOURCE,
+        "build": {
+            "build_id": BUILD, "board": BOARD, "target": TARGET, "architecture": ARCH,
+            "kernel": KERNEL, "key_sha256": KEY, "feed": "feed.tar.gz",
+        } | build_changes,
         "assets": {"feed.tar.gz": {"sha256": "c" * 64, "size": 10}},
     }
 
 
 class SelectionTests(unittest.TestCase):
     def setUp(self):
-        self.router = RouterIdentity(BOARD, ARCH, KERNEL, frozenset({KEY}))
+        self.router = RouterIdentity(BOARD, TARGET, ARCH, KERNEL, frozenset({KEY}), SOURCE, BUILD)
 
+    @patch("release_feed.release_manifest")
     @patch("release_feed.read_json")
-    def test_beta_skips_pending_and_unmanaged_releases(self, read):
-        newest = release("v1.0.1-beta.5", prerelease=True)
-        newest["published_at"] = "2026-11-27T01:00:00Z"
-        newest["body"] += "\n" + PENDING
-        unmanaged = release("v1.0.1-beta.6", prerelease=True, managed=False)
-        read.return_value = [newest, unmanaged, release("v1.0.1-beta.3", prerelease=True), release(BETA, prerelease=True)]
-        self.assertEqual([entry["tag_name"] for entry in releases_by_version()], [BETA, "v1.0.1-beta.3"])
+    def test_development_skips_pending_unmanaged_and_superseded_releases(self, read, verify):
+        pending = release("v1.0.1-dev.5", prerelease=True)
+        pending["body"] += "\n" + PENDING
+        candidates = [
+            pending, release("v1.0.1-dev.6", prerelease=True, managed=False),
+            release("v1.0.1-dev.3", prerelease=True), release(DEVELOPMENT, prerelease=True),
+        ]
+        read.side_effect = [None, candidates]
+        verify.return_value = manifest()
+        self.assertEqual(select_feed(self.router, "development").tag, DEVELOPMENT)
+        verify.assert_called_once_with(candidates[-1])
 
     @patch("release_feed.release_manifest")
-    @patch("release_feed.releases_by_version")
-    def test_auto_prefers_stable_and_does_not_fetch_beta_manifest(self, channel, read):
-        channel.return_value = [release(BETA, prerelease=True), release(STABLE)]
-        read.return_value = manifest()
-        result = select_feed(self.router)
-        self.assertEqual((result.channel, result.tag, result.profile), ("stable", STABLE, "gcc-kernel"))
-        self.assertEqual(channel.call_count, 1)
-        self.assertEqual(read.call_count, 1)
-
-    @patch("release_feed.release_manifest")
-    @patch("release_feed.releases_by_version")
-    def test_auto_uses_beta_only_when_stable_does_not_match(self, channel, read):
-        channel.return_value = [release(BETA, prerelease=True), release(STABLE)]
-        read.side_effect = [manifest(kernel="6.18.60~different-r1"), manifest()]
-        result = select_feed(self.router)
-        self.assertEqual(result.channel, "beta")
-
-    @patch("release_feed.release_manifest")
-    @patch("release_feed.releases_by_version")
-    def test_auto_uses_older_matching_stable_before_beta(self, channel, read):
-        channel.return_value = [release("v2.0.0"), release(BETA, prerelease=True), release(STABLE)]
-        read.side_effect = [manifest(kernel="6.18.60~different-r1"), manifest()]
+    @patch("release_feed.active_releases")
+    def test_same_build_uses_stable_after_promotion(self, active, verify):
+        active.return_value = {"development": release(DEVELOPMENT, prerelease=True), "stable": release(STABLE)}
+        verify.return_value = manifest()
         self.assertEqual(select_feed(self.router).tag, STABLE)
-        self.assertEqual([call.args[0]["tag_name"] for call in read.call_args_list], ["v2.0.0", STABLE])
+        verify.assert_called_once_with(active.return_value["stable"])
 
     @patch("release_feed.release_manifest")
-    @patch("release_feed.releases_by_version")
-    def test_requires_every_router_compatibility_field(self, channel, read):
-        channel.return_value = [release(STABLE)]
+    @patch("release_feed.active_releases")
+    def test_uses_development_when_stable_shares_abi_but_is_a_different_build(self, active, verify):
+        active.return_value = {"development": release(DEVELOPMENT, prerelease=True), "stable": release(STABLE)}
+        verify.side_effect = [manifest(build_id="e" * 32), manifest()]
+        self.assertEqual(select_feed(self.router).tag, DEVELOPMENT)
+
+    @patch("release_feed.release_manifest")
+    @patch("release_feed.active_releases")
+    def test_requires_exact_source_and_all_compatibility_fields(self, active, verify):
+        active.return_value = {"stable": release(STABLE)}
         for changed in (
-            {"board": "other"}, {"architecture": "aarch64_generic"},
-            {"key_sha256": "e" * 64}, {"kernel": "6.18.60~wrong-r1"},
+            {"board": "other"}, {"architecture": "aarch64_generic"}, {"build_id": "e" * 32},
+            {"key_sha256": "e" * 64}, {"kernel": "6.18.60~wrong-r1"}, {"target": "other/target"},
         ):
             with self.subTest(changed=changed):
-                read.return_value = manifest(**changed)
-                with self.assertRaisesRegex(RuntimeError, "No compatible"):
-                    select_feed(self.router, "stable")
+                verify.return_value = manifest(**changed)
+                with self.assertRaisesRegex(RuntimeError, "No exact"):
+                    select_feed(self.router)
+        verify.return_value = manifest() | {"source_commit": "a" * 40}
+        with self.assertRaisesRegex(RuntimeError, "No exact"):
+            select_feed(self.router)
+
+    @patch("release_feed.read_json")
+    def test_manifest_needs_a_github_digest(self, read):
+        candidate = release(STABLE)
+        del candidate["assets"][0]["digest"]
+        with self.assertRaisesRegex(RuntimeError, "manifest digest"):
+            release_manifest(candidate)
+        read.assert_not_called()
 
     @patch("release_feed.release_manifest")
-    @patch("release_feed.releases_by_version")
-    def test_unverified_or_missing_asset_cannot_be_selected(self, channel, read):
-        channel.return_value = [release(STABLE)]
-        read.return_value = manifest(feed="missing.tar.gz")
-        with self.assertRaisesRegex(RuntimeError, "asset"):
-            select_feed(self.router, "stable")
-        read.return_value = manifest()
-        read.return_value["assets"]["feed.tar.gz"]["sha256"] = "not-a-checksum"
-        with self.assertRaisesRegex(RuntimeError, "inconsistent package feed asset metadata"):
-            select_feed(self.router, "stable")
+    @patch("release_feed.active_releases")
+    def test_feed_needs_matching_github_digest(self, active, verify):
+        candidate = release(STABLE)
+        del candidate["assets"][1]["digest"]
+        active.return_value = {"stable": candidate}
+        verify.return_value = manifest()
+        with self.assertRaisesRegex(RuntimeError, "inconsistent package feed"):
+            select_feed(self.router)
 
 
 class ArchiveTests(unittest.TestCase):
@@ -145,14 +147,16 @@ class ArchiveTests(unittest.TestCase):
 
     def test_rejects_traversal_links_and_duplicate_names(self):
         for index, entries in enumerate((
-            [("../escape.apk", b"bad", tarfile.REGTYPE)],
+            [("packages.adb", b"index", tarfile.REGTYPE), ("htop.apk", b"apk", tarfile.REGTYPE),
+             ("../escape.apk", b"bad", tarfile.REGTYPE)],
             [("link.apk", b"", tarfile.SYMTYPE)],
             [("packages.adb", b"one", tarfile.REGTYPE), ("./packages.adb", b"two", tarfile.REGTYPE)],
         )):
             with self.subTest(entries=entries):
                 self.write_archive(entries)
-                with self.assertRaises(RuntimeError):
+                with self.assertRaisesRegex(RuntimeError, "invalid entry"):
                     extract_feed(self.archive, self.root / f"attempt-{index}")
+                self.assertFalse((self.root / "escape.apk").exists())
 
     @patch("release_feed.urlopen")
     def test_download_pins_release_and_removes_the_archive_after_verification(self, request):
@@ -164,7 +168,7 @@ class ArchiveTests(unittest.TestCase):
         self.archive.unlink()
         request.return_value = io.BytesIO(blob)
         selection = SelectedFeed(
-            "stable", STABLE, "gcc-kernel", "feed.tar.gz", len(blob), hashlib.sha256(blob).hexdigest()
+            "stable", STABLE, "feed.tar.gz", len(blob), hashlib.sha256(blob).hexdigest()
         )
         feed = download_feed(selection, self.root)
         self.assertIn("/releases/download/v1.0.0/feed.tar.gz", request.call_args.args[0].full_url)
@@ -174,7 +178,7 @@ class ArchiveTests(unittest.TestCase):
     @patch("release_feed.urlopen")
     def test_download_rejects_same_size_with_wrong_hash(self, request):
         request.return_value = io.BytesIO(b"wrong")
-        selection = SelectedFeed("stable", STABLE, "gcc-kernel", "feed.tar.gz", 5, hashlib.sha256(b"right").hexdigest())
+        selection = SelectedFeed("stable", STABLE, "feed.tar.gz", 5, hashlib.sha256(b"right").hexdigest())
         with self.assertRaisesRegex(RuntimeError, "checksum"):
             download_feed(selection, self.root)
         self.assertEqual(list(self.root.iterdir()), [])
