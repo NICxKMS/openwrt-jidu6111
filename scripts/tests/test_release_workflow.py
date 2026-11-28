@@ -154,6 +154,12 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only manifest assets"):
             release.verify_local(self.directory, COMMIT)
 
+    def test_rejects_oversized_manifest_before_json_parsing(self):
+        path = self.directory / release.MANIFEST
+        path.write_bytes(b"x" * (release.MANIFEST_LIMIT + 1))
+        with self.assertRaisesRegex(ValueError, "exceeds the size limit"):
+            release.verify_local(self.directory)
+
     def test_invalid_schema_and_kernel_are_rejected_before_staging(self):
         path = self.directory / "release-manifest.json"
         for field, value in (("schema", True), ("kernel", None)):

@@ -91,6 +91,7 @@ class FirmwareArtifactTests(unittest.TestCase):
             builds = parent / 'builds'
             env = {**os.environ, 'PATH': f'{tools}:./relative-bin:/path with spaces:{os.environ["PATH"]}',
                    'JIDU6111_BUILD_ROOT': str(builds), 'CANDIDATE_COMMIT': commit}
+            env.pop('FIRMWARE_KEY_SHA256', None)
             result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
                                      '--output', str(output),
                                      '--signing-key', str(signing_key)], env=env, text=True, capture_output=True)
@@ -149,8 +150,11 @@ wifi@0,0 { compatible = "pci17cb,1104"; qcom,ath11k-calibration-variant = "JIDU6
 ''')
             subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', dtb, dts], check=True)
             marker = b'test-build-marker\n'
-            (directory / 'linux.gz').write_bytes(gzip.compress(b'Linux version 6.18.65 (test)\0'
-                                                               b'etc/jidu6111-build\0' + marker))
+            path = b'etc/jidu6111-build\0'
+            fields = (1, 0o100644, 0, 0, 1, 0, len(marker), 0, 0, 0, 0, len(path), 0)
+            header = b'070701' + b''.join(f'{field:08x}'.encode() for field in fields)
+            entry = header + path + bytes(-(len(header) + len(path)) % 4) + marker
+            (directory / 'linux.gz').write_bytes(gzip.compress(b'Linux version 6.18.65 (test)\0' + entry))
             its = directory / 'image.its'
             its.write_text('''/dts-v1/;
 / {
@@ -179,6 +183,13 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
                 inspect_fit(image, directory, 'dual-band', '6.18.65')
             with self.assertRaisesRegex(ValueError, 'recovery identity differs'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', b'wrong build')
+            fit = its.read_text()
+            its.write_text(fit.replace('compression = "gzip"', 'compression = "none"'))
+            subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+            with self.assertRaisesRegex(ValueError, 'Invalid boot kernel'):
+                inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+            its.write_text(fit)
+
             subprocess.run(['fdtput', '-t', 's', dtb, '/soc@0/pcie@10000000/pcie@0/wifi@0,0',
                             'status', 'disabled'], check=True)
             subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)

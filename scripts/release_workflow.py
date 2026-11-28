@@ -13,6 +13,7 @@ import urllib.request
 
 REPO = "NICxKMS/openwrt-jidu6111"
 MANIFEST = "release-manifest.json"
+MANIFEST_LIMIT = 1024 * 1024
 MANAGED = "<!-- jidu6111-managed -->"
 PENDING = "<!-- jidu6111-publication-pending -->"
 BOARD = "jiorouter,ax6000-jidu6111"
@@ -41,13 +42,19 @@ def checked_file(name):
     return name
 
 
-def verify_local(directory, commit):
+def verify_local(directory, commit=None):
     manifest_file = directory / MANIFEST
-    if manifest_file.is_symlink() or manifest_file.stat().st_size > 1024 * 1024:
+    if manifest_file.is_symlink() or not manifest_file.is_file():
         raise ValueError("Invalid release manifest file")
-    manifest = json.loads(manifest_file.read_text())
+    with manifest_file.open("rb") as source:
+        data = source.read(MANIFEST_LIMIT + 1)
+    if len(data) > MANIFEST_LIMIT:
+        raise ValueError("Release manifest exceeds the size limit")
+    manifest = json.loads(data)
     if (not isinstance(manifest, dict) or type(manifest.get("schema")) is not int
-            or manifest["schema"] != 1 or manifest.get("source_commit") != commit):
+            or manifest["schema"] != 1 or not isinstance(manifest.get("source_commit"), str)
+            or not HEX40.fullmatch(manifest["source_commit"])
+            or (commit is not None and manifest["source_commit"] != commit)):
         raise ValueError("Release manifest has the wrong schema or source commit")
     assets, build = manifest.get("assets"), manifest.get("build")
     if not isinstance(assets, dict) or not assets or not isinstance(build, dict):

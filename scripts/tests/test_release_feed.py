@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
@@ -12,12 +13,15 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from release_workflow import PENDING
-from release_feed import RouterIdentity, SelectedFeed, download_feed, extract_feed, release_manifest, select_feed
+from release_feed import (
+    ROUTER_REPORT, ROUTER_SEPARATOR, RouterIdentity, SelectedFeed, download_feed, extract_feed,
+    parse_router_report, release_manifest, select_feed,
+)
 
 
 BOARD = "jiorouter,ax6000-jidu6111"
 KEY = "a" * 64
-KERNEL = "6.18.60~matching-r1"
+KERNEL = "6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1"
 ARCH = "aarch64_cortex-a53"
 TARGET = "qualcommbe/ipq95xx"
 SOURCE = "b" * 40
@@ -117,6 +121,18 @@ class SelectionTests(unittest.TestCase):
         verify.return_value = manifest()
         with self.assertRaisesRegex(RuntimeError, "inconsistent package feed"):
             select_feed(self.router)
+
+
+class RouterReportTests(unittest.TestCase):
+    def test_reports_exact_installed_apk_identity_and_live_radio(self):
+        report = f"\n{ROUTER_SEPARATOR}\n".join((
+            json.dumps({"board_name": BOARD, "release": {"target": TARGET}}),
+            ARCH, f"kernel-{KERNEL}\n", f"{KEY}  /etc/apk/keys/public-key.pem",
+            f"source_commit={SOURCE}\nbuild_id={BUILD}\n", "disabled",
+        ))
+        self.assertIn("info -e -v kernel", ROUTER_REPORT)
+        self.assertEqual(parse_router_report(report),
+                         RouterIdentity(BOARD, TARGET, ARCH, KERNEL, frozenset({KEY}), SOURCE, BUILD, "wcss-off"))
 
 
 class ArchiveTests(unittest.TestCase):

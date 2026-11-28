@@ -231,7 +231,7 @@ ubus call system board
 printf '\n{ROUTER_SEPARATOR}\n'
 cat /etc/apk/arch
 printf '\n{ROUTER_SEPARATOR}\n'
-apk --repositories-file /dev/null info -v kernel
+apk --repositories-file /dev/null info -e -v kernel
 printf '\n{ROUTER_SEPARATOR}\n'
 sha256sum /etc/apk/keys/*.pem
 printf '\n{ROUTER_SEPARATOR}\n'

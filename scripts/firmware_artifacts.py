@@ -26,7 +26,8 @@ DEVICE = 'jiorouter_ax6000-jidu6111'
 RADIOS = {'dual-band': DEVICE, 'wcss-off': f'{DEVICE}-wcss-off'}
 WCSS_SIZE = 43 * 1024 * 1024
 FILE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+~-]*\Z')
-COMMIT = re.compile(r'[a-f0-9]{40}\Z')
+BUILD_MARKER_PATH = b'etc/jidu6111-build\0'
+BUILD_MARKER_CPIO = re.compile(rb'070701([0-9a-fA-F]{104})' + BUILD_MARKER_PATH)
 
 
 def command(*args, **kwargs):
@@ -140,6 +141,20 @@ def fit_property(path, node, field, kind='s'):
     return command('fdtget', '-t', kind, path, node, field, text=True).strip()
 
 
+def has_recovery_marker(data, marker):
+    # Linux embeds the canonical uncompressed newc archive in the RAM-boot Image.
+    for entry in BUILD_MARKER_CPIO.finditer(data):
+        fields = entry[1]
+        mode = int(fields[8:16], 16)
+        size = int(fields[48:56], 16)
+        path_length = int(fields[88:96], 16)
+        start = entry.end() + (-(110 + len(BUILD_MARKER_PATH)) % 4)
+        if (mode & 0o170000 == 0o100000 and size == len(marker) and path_length == len(BUILD_MARKER_PATH)
+                and data[start:start + size] == marker):
+            return True
+    return False
+
+
 def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     configuration = fit_property(path, '/configurations', 'default')
     if configuration != 'config@1':
@@ -147,10 +162,11 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     config = f'/configurations/{configuration}'
     nodes = command('fdtget', '-l', path, '/images', text=True).split()
     result = {}
-    for field, expected_type in (('fdt', 'flat_dt'), ('kernel', 'kernel')):
+    for field, expected_type, compression in (('fdt', 'flat_dt', 'none'), ('kernel', 'kernel', 'gzip')):
         name = fit_property(path, config, field)
         node = f'/images/{name}'
-        if nodes.count(name) != 1 or fit_property(path, node, 'type') != expected_type:
+        if (nodes.count(name) != 1 or fit_property(path, node, 'type') != expected_type
+                or fit_property(path, node, 'compression') != compression):
             raise ValueError(f'Invalid boot {field} in {path.name}')
         payload = temp / field
         subprocess.run(['dumpimage', '-T', 'flat_dt', '-p', str(nodes.index(name)), '-o', payload, path],
@@ -189,11 +205,10 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
         raise ValueError(f'Wrong WCSS reservation in {path.name}')
     # OpenWrt wraps the ARM64 Image in gzip. Inspect the compiled banner, independently of FIT text.
     with gzip.open(temp / 'kernel', 'rb') as payload:
-        needles = [f'Linux version {linux} '.encode()]
-        if recovery_marker is not None:
-            needles.append(b'etc/jidu6111-build\0')
-            needles.append(recovery_marker)
-        overlap = max(map(len, needles))
+        banner = f'Linux version {linux} '.encode()
+        found_banner = False
+        found_marker = recovery_marker is None
+        overlap = max(len(banner), 114 + len(BUILD_MARKER_PATH) + len(recovery_marker or b''))
         tail = b''
         total = 0
         for block in iter(lambda: payload.read(1024 * 1024), b''):
@@ -201,9 +216,11 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
             if total > 128 * 1024 * 1024:
                 raise ValueError(f'FIT kernel exceeds size limit in {path.name}')
             window = tail + block
-            needles = [needle for needle in needles if needle not in window]
+            found_banner = found_banner or banner in window
+            if not found_marker:
+                found_marker = has_recovery_marker(window, recovery_marker)
             tail = window[-overlap:]
-        if needles:
+        if not (found_banner and found_marker):
             raise ValueError(f'Compiled kernel or recovery identity differs in {path.name}')
     return result
 
@@ -390,11 +407,8 @@ def collect(args):
 
 
 def verify(args):
-    raw = json.loads(safe_file(args.directory, 'release-manifest.json').read_text())
-    commit = raw['source_commit']
-    if not COMMIT.fullmatch(commit):
-        raise ValueError('Invalid release source commit')
-    document = verify_local(args.directory, commit)
+    document = verify_local(args.directory)
+    commit = document['source_commit']
     build = document['build']
     identity, installed = check_build(args.apk, args.directory, build['images'], build['feed'], commit)
     if any(build.get(field) != value for field, value in identity.items()):

@@ -40,5 +40,8 @@ while IFS= read -r setting; do
     fi
 done < <(grep -E '^(CONFIG_.+=.+|# CONFIG_.+ is not set)$' "$seed")
 
-if [[ -f .config ]]; then cp -p .config .config.old; fi
-mv "$resolved" .config
+if [[ -f .config ]]; then
+    cp -p -- .config "$seed"
+    mv -fT -- "$seed" .config.old
+fi
+mv -fT -- "$resolved" .config

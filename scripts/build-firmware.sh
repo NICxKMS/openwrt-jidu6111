@@ -94,10 +94,14 @@ openwrt="$source/openwrt"
 make -C "$source" source feeds
 ln -s -- "$workspace/downloads" "$openwrt/dl"
 openssl pkey -in "$key" -passin pass: -pubout -out "$openwrt/public-key.pem"
+[[ $(sha256sum "$openwrt/public-key.pem" | cut -d' ' -f1) == "$fingerprint" ]] \
+    || fail 'The APK signing key changed during source preparation.'
 ln -s -- "$key" "$openwrt/private-key.pem"
 
 mkdir -p -- "$openwrt/files/etc"
-printf 'source_commit=%s\nbuild_id=%s\n' "$commit" "$(openssl rand -hex 16)" > "$openwrt/files/etc/jidu6111-build"
+build_id=$(openssl rand -hex 16)
+[[ $build_id =~ ^[0-9a-f]{32}$ ]] || fail 'Could not generate a build identity.'
+printf 'source_commit=%s\nbuild_id=%s\n' "$commit" "$build_id" > "$openwrt/files/etc/jidu6111-build"
 make -C "$source" configure BUILD_RADIO=both CCACHE=0
 for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKAGE=y; do
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"

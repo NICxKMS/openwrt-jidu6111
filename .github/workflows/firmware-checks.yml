@@ -70,10 +70,16 @@ jobs:
           grep -Fx "${board}-wcss-off=y" openwrt/.config
           make configure BUILD_RADIO=dual-band
           grep -Fx "${board}=y" openwrt/.config
-          ! grep -Fx "${board}-wcss-off=y" openwrt/.config
+          if grep -Fx "${board}-wcss-off=y" openwrt/.config; then
+            echo 'WCSS-off still enabled in the dual-band build' >&2
+            exit 1
+          fi
           make configure BUILD_RADIO=wcss-off
           grep -Fx "${board}-wcss-off=y" openwrt/.config
-          ! grep -Fx "${board}=y" openwrt/.config
+          if grep -Fx "${board}=y" openwrt/.config; then
+            echo 'Dual-band still enabled in the WCSS-off build' >&2
+            exit 1
+          fi
           make configure
           grep -Fqx 'Package: nicx-telemetry' openwrt/feeds/nicx_monitor.index
           grep -Fqx 'Package: luci-app-nicx-telemetry' openwrt/feeds/nicx_monitor.index
