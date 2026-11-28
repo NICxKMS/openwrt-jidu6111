@@ -39,6 +39,8 @@ output_parent=$(realpath -e -- "$(dirname -- "$output")")
 output="$output_parent/$(basename -- "$output")"
 [[ -f $key ]] || fail 'Select an existing APK signing private key.'
 key=$(realpath -e -- "$key")
+key_mode=$(stat -c %a -- "$key")
+(( (8#$key_mode & 8#077) == 0 )) || fail 'APK signing key must be private (chmod 600).'
 [[ $(git -C "$project" rev-parse --verify "$commit^{commit}") == "$commit" ]] || fail 'Select an exact local Git commit.'
 
 for tool in awk dumpimage fdtget flock git make openssl python3 unsquashfs; do

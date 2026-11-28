@@ -64,6 +64,19 @@ class FirmwareArtifactTests(unittest.TestCase):
             self.assertIn('already exists', result.stderr)
             self.assertEqual(marker.read_text(), 'keep this')
 
+    def test_rejects_signing_key_readable_by_others(self):
+        commit = subprocess.check_output(['git', '-C', str(SCRIPTS.parent), 'rev-parse', 'HEAD'], text=True).strip()
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            key = parent / 'key.pem'
+            key.write_text('fixture')
+            key.chmod(0o644)
+            result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
+                                     '--output', str(parent / 'release'), '--signing-key', str(key)],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('signing key must be private', result.stderr)
+
     def test_failed_source_preparation_cleans_its_workspace(self):
         commit = subprocess.check_output(['git', '-C', str(SCRIPTS.parent), 'rev-parse', 'HEAD'], text=True).strip()
         with tempfile.TemporaryDirectory() as temporary:
