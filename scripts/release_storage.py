@@ -33,6 +33,19 @@ def cleanup(root, *, apply):
         os.close(root_fd)
 
 
+def remove_workspace(root_fd, name, fd):
+    for entry in sorted(os.listdir(fd)):
+        if entry == ".jidu6111-owned":
+            continue
+        info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            shutil.rmtree(Path(f"/proc/self/fd/{fd}") / entry)
+        else:
+            os.unlink(entry, dir_fd=fd)
+    os.unlink(".jidu6111-owned", dir_fd=fd)
+    os.rmdir(name, dir_fd=root_fd)
+
+
 def clean_private_root(root, root_fd, *, apply):
     candidates = []
     for name in sorted(os.listdir(root_fd)):
@@ -53,7 +66,7 @@ def clean_private_root(root, root_fd, *, apply):
             if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.getuid():
                 continue
             if apply:
-                shutil.rmtree(Path(f"/proc/self/fd/{root_fd}") / name)
+                remove_workspace(root_fd, name, fd)
             candidates.append(root / name)
         except (BlockingIOError, FileNotFoundError):
             continue

@@ -2,7 +2,7 @@
 
 ## Build and install
 
-Use the feed for the exact installed build. With authorized SSH access to the router, download and unpack the matching active release feed on your computer.
+Use the feed for the exact installed build. Before running the helper, verify the router’s SSH host key through a trusted channel and add it to your known hosts. Set up authorized SSH key authentication for `root`. If your key has a passphrase, load it into an SSH agent. Then download and unpack the matching active release feed on your computer.
 
 ```sh
 python3 scripts/release_feed.py download --router ROUTER_ADDRESS --output /path/to/existing-directory

@@ -56,3 +56,26 @@ class ScratchCleanupTests(unittest.TestCase):
                 self.assertFalse(abandoned.exists())
             finally:
                 os.close(fd)
+
+    def test_partial_cleanup_keeps_marker_and_can_be_retried(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "build.abcd1234"
+            workspace.mkdir()
+            marker = workspace / ".jidu6111-owned"
+            marker.touch()
+            (workspace / "a-output").touch()
+            blocked = workspace / "b-source"
+            blocked.mkdir()
+            (blocked / "object.o").touch()
+
+            with patch("release_storage.shutil.rmtree", side_effect=PermissionError("interrupted deletion")):
+                with self.assertRaisesRegex(PermissionError, "interrupted deletion"):
+                    cleanup(root, apply=True)
+
+            self.assertFalse((workspace / "a-output").exists())
+            self.assertTrue(marker.is_file())
+            self.assertTrue((blocked / "object.o").is_file())
+            self.assertEqual(cleanup(root, apply=False), [workspace])
+            self.assertEqual(cleanup(root, apply=True), [workspace])
+            self.assertFalse(workspace.exists())

@@ -90,7 +90,7 @@ class FirmwareArtifactTests(unittest.TestCase):
             output = parent / 'release'
             builds = parent / 'builds'
             env = {**os.environ, 'PATH': f'{tools}:./relative-bin:/path with spaces:{os.environ["PATH"]}',
-                   'JIDU6111_BUILD_ROOT': str(builds), 'CANDIDATE_COMMIT': commit}
+                   'JIDU6111_BUILD_ROOT': str(builds), 'CANDIDATE_COMMIT': commit, 'KEEP_FAILED': '0'}
             env.pop('FIRMWARE_KEY_SHA256', None)
             result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
                                      '--output', str(output),
