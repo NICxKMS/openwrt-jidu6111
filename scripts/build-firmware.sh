@@ -87,7 +87,8 @@ export MAKEFLAGS= MFLAGS=
 source="$workspace/source"
 git clone --quiet --shared --no-checkout "$project" "$source"
 git -C "$source" switch --quiet --detach "$commit"
-[[ -z $(git -C "$source" status --porcelain) ]] || fail 'The selected source checkout is dirty.'
+checkout_status=$(git -C "$source" status --porcelain) || fail 'Could not verify the isolated source checkout.'
+[[ -z $checkout_status ]] || fail 'The isolated source changed during checkout.'
 
 collector="$source/scripts/firmware_artifacts.py"
 openwrt="$source/openwrt"
