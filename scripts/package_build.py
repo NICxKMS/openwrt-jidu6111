@@ -265,7 +265,8 @@ def compile_package(args):
             check_sdk(sdk, expected)
             archive_bytes = sum((sdk / name).stat().st_size for name in ("sdk.tar.zst", "recipes.tar.zst"))
             if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
-                raise ValueError("Insufficient free space to unpack the SDK and compile packages; run make storage-report")
+                print("Space advisory: SDK extraction may require additional disk space; live reserve protection remains active.",
+                      file=sys.stderr)
             build_supplement(args, sdk, staging, tag, expected, feed, key, public)
 
 
@@ -276,7 +277,9 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     recipes.mkdir()
     for name, directory, options in (("sdk.tar.zst", source, ["--strip-components=1"]),
                                      ("recipes.tar.zst", recipes, [])):
-        subprocess.run(["tar", "--zstd", "-xf", sdk / name, "-C", directory, *options], check=True)
+        subprocess.run(["python3", "-B", Path(__file__).with_name("build-space.py"),
+                        "--path", directory, "--", "tar", "--zstd", "-xf", sdk / name,
+                        "-C", directory, *options], check=True)
     # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
     for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
         shutil.move(builtin, source / builtin.relative_to(recipes))
@@ -320,7 +323,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
         raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
     recipe = package_recipe(source, args.package)
-    run("flock", "-n", cache, "make", f"-j{args.jobs}", f"{recipe}/compile")
+    run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
+        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", f"{recipe}/compile")
     files = sorted((source / "bin").rglob("*.apk"))
     if not files:
         raise ValueError("The package build did not produce any APKs")

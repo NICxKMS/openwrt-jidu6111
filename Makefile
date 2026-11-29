@@ -12,6 +12,7 @@ export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
 # Mutating operations on the local checkout serialize on its directory inode.
 LOCAL_LOCK := flock -n .
 DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
+SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --
 
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
 COMMIT ?= $(shell git rev-parse HEAD)
@@ -92,7 +93,7 @@ download:
 
 local-download: local-check
 	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
-	+$(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
+	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
 
 build:
 	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-build
@@ -100,7 +101,7 @@ build:
 local-build: local-check
 	@bash scripts/local-space.sh openwrt
 	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
-	+$(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
+	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
 ifdef CHANNEL
@@ -128,7 +129,7 @@ local-package: local-check
 	    printf 'No unique recipe for %s. Refresh the package metadata with make menuconfig.\n' "$$name" >&2; exit 2; \
 	  fi; \
 	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
-	  $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
 endif
 
 package-index:

@@ -20,7 +20,8 @@ class LocalBuilderTests(unittest.TestCase):
             scripts.mkdir()
             for name in ("bootstrap-source.sh", "prepare-feeds.sh"):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
-            shutil.copyfile(SCRIPTS / "local-space.sh", scripts / "local-space.sh")
+            for name in ("local-space.sh", "build-space.py"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
             tree = project / "openwrt"
             tree.mkdir()
             kernel = tree / "build_dir/target-fixture/linux-qualcommbe_ipq95xx/linux-6.18.65"

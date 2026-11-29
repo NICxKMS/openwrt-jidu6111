@@ -38,7 +38,7 @@ jobs:
           else
             changed="$RUNNER_TEMP/changed-files"
             git diff --name-only "$BASE" HEAD -- . ':(exclude)*.md' > "$changed"
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|source_transition|build-firmware|package_build|configure|firmware_artifacts|local-space|release_storage)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|source_transition|build-firmware|package_build|configure|firmware_artifacts|local-space|build-space|release_storage)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'feed=true' >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq '^(Makefile$|config/|sources/|scripts/(firmware_artifacts|build-firmware|promotion|release_workflow|release_storage|release_feed|package_build)[.]|scripts/tests/test_(firmware_artifacts|firmware_channels|hardware_evidence|release_workflow)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then

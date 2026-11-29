@@ -198,6 +198,7 @@ if [[ -z ${JIDU6111_OPENWRT_REFERENCE:-} && -d $project/openwrt/.git ]] &&
     export JIDU6111_OPENWRT_REFERENCE="$project/openwrt"
 fi
 
+guard=(python3 -B "$project/scripts/build-space.py" --path "$workspace" --path "$downloads" --)
 source="$workspace/source"
 if [[ ! -d $source ]]; then
     [[ $refresh == 0 ]] || fail 'Configuration refresh requires the original prepared source.'
@@ -227,9 +228,9 @@ fi
 # Current tooling can also build the already published Development source.
 collector="$project/scripts/firmware_artifacts.py"
 openwrt="$source/openwrt"
-make -C "$source" source
+"${guard[@]}" make -C "$source" source
 if [[ ! -f $workspace/prepared ]]; then
-    make -C "$source" feeds
+    "${guard[@]}" make -C "$source" feeds
     prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt")
     printf '%s\n' "$prepared" > "$workspace/prepared.tmp"
     mv -T -- "$workspace/prepared.tmp" "$workspace/prepared"
@@ -286,7 +287,7 @@ else
     if [[ -n $package_metadata ]]; then
         python3 -B "$project/scripts/package_build.py" configure "$package_metadata" "$openwrt"
     else
-        make -C "$source" configure BUILD_RADIO=both CCACHE=0
+        "${guard[@]}" make -C "$source" configure BUILD_RADIO=both CCACHE=0
     fi
     sha256sum < "$openwrt/.config" | cut -d' ' -f1 > "$workspace/config.sha256.tmp"
     mv -T -- "$workspace/config.sha256.tmp" "$workspace/config.sha256"
@@ -297,15 +298,15 @@ done
 bash "$project/scripts/local-space.sh" "$openwrt" "$operation"
 if [[ -n $package_metadata ]]; then
     # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
-    /usr/bin/time -v make -C "$openwrt" -j"$jobs" prepare
-    make -C "$openwrt" -j"$jobs" package/system/apk/host/compile
-    make -C "$openwrt" -j"$jobs" package/kernel/linux/compile
-    python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
+    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" prepare
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" package/system/apk/host/compile
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" package/kernel/linux/compile
+    "${guard[@]}" python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
 else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
-/usr/bin/time -v make -C "$openwrt" -j"$jobs" JIDU6111_NO_ROOTFS_CACHE=1
+"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" JIDU6111_NO_ROOTFS_CACHE=1
 [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'
 
@@ -317,9 +318,9 @@ for tool in gcc ld "${cross_tools[@]}"; do
     version=$("$tool" --version)
     tool_args+=(--tool-version "${tool##*/}" "${version%%$'\n'*}")
 done
-PATH="$openwrt/staging_dir/host/bin:$PATH" python3 -B "$collector" collect \
+PATH="$openwrt/staging_dir/host/bin:$PATH" "${guard[@]}" python3 -B "$collector" collect \
     --openwrt "$openwrt" --output "$artifacts" --commit "$commit" "${tool_args[@]}"
-python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$artifacts/release-manifest.json" "$scratch/sdk"
+"${guard[@]}" python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$artifacts/release-manifest.json" "$scratch/sdk"
 printf '%s\n' "$build_id" > "$workspace/completed-build.tmp"
 mv -T -- "$workspace/completed-build.tmp" "$workspace/completed-build"
 fi
