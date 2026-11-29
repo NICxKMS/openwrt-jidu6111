@@ -110,6 +110,65 @@ class PackageBuildTests(unittest.TestCase):
         self.assertIn("--recursive", command.call_args.args)
         self.assertIn("--no-network", command.call_args.args)
 
+    def test_luci_versions_preserve_native_values_without_git_history(self):
+        import shutil
+        import subprocess
+        from package_build import capture_luci_versions, restore_luci_versions
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = root / "openwrt"
+            feed = tree / "feeds/luci"
+            recipe = feed / "applications/luci-app-demo"
+            recipe.mkdir(parents=True)
+            (tree / "package").mkdir()
+            (recipe / "Makefile").write_text("include ../../luci.mk\n")
+            (feed / "luci.mk").write_text(
+                "PKG_SRC_VERSION?=$(shell git log -1 --format=%h --abbrev=7)\n"
+                "PKG_PO_VERSION?=26.100.12345~abcdef0\n"
+                "PKG_GITBRANCH?=LuCI (no branch) branch\n"
+            )
+            for repo in (tree, feed):
+                subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", feed, "add", "."], check=True)
+            subprocess.run(["git", "-C", feed, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", "test"], check=True)
+            # Git output is a native package version here, not a timestamp.
+            metadata = root / "luci-versions.json"
+            capture_luci_versions(tree, metadata)
+            records = json.loads(metadata.read_text())
+            relative = "feeds/luci/applications/luci-app-demo/Makefile"
+            expected = records[relative]
+            self.assertRegex(expected["source"], r"^[a-f0-9]{7}$")
+            scratch = root / "recipes"
+            shutil.copytree(tree, scratch, ignore=shutil.ignore_patterns(".git"))
+            shutil.copyfile(metadata, scratch / metadata.name)
+            restore_luci_versions(scratch)
+            probe = root / "probe.mk"
+            probe.write_text("show:\n\t@printf '%s\\n' '$(PKG_SRC_VERSION)' '$(PKG_PO_VERSION)' '$(PKG_GITBRANCH)'\n")
+            command = ["make", "-s", "--no-print-directory", "-C", str(scratch / Path(relative).parent),
+                       "-f", "Makefile", "-f", str(probe), "show"]
+            self.assertEqual(subprocess.check_output(command, text=True).splitlines(),
+                             [expected[k] for k in ("source", "translations", "branch")])
+            self.assertEqual(subprocess.check_output(command + ["DUMP=1"], text=True).splitlines(), ["x"] * 3)
+            self.assertEqual((recipe / "Makefile").read_text(), "include ../../luci.mk\n")
+
+    def test_local_luci_recipe_requires_new_explicit_version(self):
+        from package_build import set_luci_versions
+        with tempfile.TemporaryDirectory() as directory:
+            makefile = Path(directory) / "Makefile"
+            makefile.write_text("include ../../luci.mk\n")
+            with self.assertRaisesRegex(ValueError, "explicit PKG_VERSION"):
+                set_luci_versions(makefile)
+            makefile.write_text("PKG_VERSION:=2.0\ninclude ../../luci.mk\n")
+            set_luci_versions(makefile)
+            self.assertIn("PKG_SRC_VERSION?=$(if $(DUMP),x,$(if $(PKG_RELEASE),$(PKG_VERSION)-r$(PKG_RELEASE),$(PKG_VERSION)))", makefile.read_text())
+
+    def test_older_sdk_without_version_record_fails_closed(self):
+        from package_build import restore_luci_versions
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "lacks exact LuCI versions"):
+                restore_luci_versions(Path(directory))
+
     def test_sdk_binds_exact_release_and_archive_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

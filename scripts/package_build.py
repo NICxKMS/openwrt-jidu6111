@@ -90,6 +90,101 @@ def archive(openwrt, metadata, root):
         archive_locked(openwrt, expected, root)
 
 
+LUCI_INCLUDE = re.compile(r"^include[ \t]+[^\n]*luci\.mk[ \t]*(?:#.*)?$", re.MULTILINE)
+LUCI_VERSION_RECORD = "luci-versions.json"
+
+
+def capture_luci_versions(openwrt, output):
+    """Capture native LuCI version variables without archiving Git history."""
+    records = {}
+    roots = [openwrt, *(p for p in (openwrt / "feeds").iterdir() if (p / ".git").exists())]
+    env = native_environment()
+    for key in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "DUMP",
+                "PKG_SRC_VERSION", "PKG_PO_VERSION", "PKG_GITBRANCH"):
+        env.pop(key, None)
+    with tempfile.TemporaryDirectory(prefix="luci-version-", dir=output.parent) as temp:
+        probe = Path(temp) / "probe.mk"
+        probe.write_text(
+            ".PHONY: jidu-sdk-versions\njidu-sdk-versions:\n"
+            "\t$(info JIDU_source=$(PKG_SRC_VERSION))\n"
+            "\t$(info JIDU_translations=$(PKG_PO_VERSION))\n"
+            "\t$(info JIDU_branch=$(PKG_GITBRANCH))\n\t@:\n"
+        )
+        for root in roots:
+            scope = ("package",) if root == openwrt else (".",)
+            paths = command("git", "-C", root, "ls-files", "-z", "--cached",
+                            "--others", "--exclude-standard", "--", *scope)
+            for raw in sorted(set(paths.split(b"\0"))):
+                if not raw or Path(os.fsdecode(raw)).name != "Makefile":
+                    continue
+                path = root / os.fsdecode(raw)
+                if not path.is_file() or path.is_symlink() or not LUCI_INCLUDE.search(path.read_text(errors="replace")):
+                    continue
+                native = command("make", "-s", "--no-print-directory", "-C", path.parent,
+                                 f"TOPDIR={openwrt}", "-f", "Makefile", "-f", probe,
+                                 "jidu-sdk-versions", env=env, text=True)
+                values = dict(re.findall(r"^JIDU_(source|translations|branch)=(.*)$", native, re.MULTILINE))
+                if values.keys() != {"source", "translations", "branch"}:
+                    raise ValueError(f"Cannot capture native LuCI versions from {path}")
+                validate_luci_versions(values)
+                records[path.relative_to(openwrt).as_posix()] = values
+    if not records:
+        raise ValueError("No pinned LuCI recipes found for SDK version metadata")
+    output_json(output, records)
+
+
+def validate_luci_versions(record):
+    for version in (record["source"], record["translations"]):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~-]*", version):
+            raise ValueError("Invalid frozen LuCI version")
+    if not re.fullmatch(r"LuCI(?: [A-Za-z0-9_./+@() -]+)?", record["branch"]):
+        raise ValueError("Invalid frozen LuCI branch")
+
+
+def set_luci_versions(makefile, record=None):
+    text = makefile.read_text()
+    matches = list(LUCI_INCLUDE.finditer(text))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one LuCI include in {makefile}")
+    if record is None:
+        # A changed recipe cannot use the pinned Git version. An explicit
+        # version is necessary because the caller may have uncommitted edits.
+        if not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]", text, re.MULTILINE):
+            raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
+        source = translations = "$(if $(PKG_RELEASE),$(PKG_VERSION)-r$(PKG_RELEASE),$(PKG_VERSION))"
+        branch = "LuCI local recipe"
+    else:
+        source, translations, branch = (record[k] for k in ("source", "translations", "branch"))
+        validate_luci_versions(record)
+    # Only fill variables which the recipe itself did not specify. Preserve
+    # upstream DUMP behavior so metadata discovery doesn't expand versions.
+    prefix = (f"PKG_SRC_VERSION?=$(if $(DUMP),x,{source})\n"
+              f"PKG_PO_VERSION?=$(if $(DUMP),x,{translations})\n"
+              f"PKG_GITBRANCH?=$(if $(DUMP),x,{branch})\n")
+    pos = matches[0].start()
+    makefile.write_text(text[:pos] + prefix + text[pos:])
+
+
+def restore_luci_versions(recipes):
+    metadata = recipes / LUCI_VERSION_RECORD
+    if not metadata.is_file():
+        raise ValueError("SDK recipe archive lacks exact LuCI versions; move this old SDK aside and reconstruct from the pinned release")
+    records = json.loads(metadata.read_text())
+    actual = {path.relative_to(recipes).as_posix()
+              for folder in ("package", "feeds")
+              for path in (recipes / folder).rglob("Makefile")
+              if path.is_file() and not path.is_symlink()
+              and LUCI_INCLUDE.search(path.read_text(errors="replace"))}
+    if not actual or set(records) != actual:
+        raise ValueError("Frozen LuCI version metadata does not cover the archived recipes")
+    for name, record in records.items():
+        path = recipes / name
+        if (not path.resolve().is_relative_to(recipes.resolve())
+                or path.is_symlink() or path.name != "Makefile" or not path.is_file()):
+            raise ValueError("Invalid frozen LuCI recipe path")
+        set_luci_versions(path, record)
+
+
 def archive_locked(openwrt, expected, root):
     # All archive writers serialize on the directory inode. Reap only staging
     # from interrupted operations that this builder explicitly marked.
@@ -117,8 +212,10 @@ def archive_locked(openwrt, expected, root):
             builtin = kernel_dir.with_name("modules.builtin.modinfo").relative_to(openwrt)
             feeds = [f"feeds/{line.split()[1]}" for line in (openwrt / "feeds.conf").read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith("#")]
+            capture_luci_versions(openwrt, Path(scratch) / LUCI_VERSION_RECORD)
             subprocess.run(["tar", "-C", openwrt, "--exclude=.git", "--exclude=package/feeds",
-                            "-I", "zstd -T2 -3", "-cf", staging / "recipes.tar.zst", "package", builtin, *feeds], check=True)
+                            "-I", "zstd -T2 -3", "-cf", staging / "recipes.tar.zst", "package", builtin, *feeds,
+                            "-C", scratch, LUCI_VERSION_RECORD], check=True)
             artifacts = {name: digest(staging / name) for name in ("sdk.tar.zst", "recipes.tar.zst")}
             output_json(staging / "identity.json", {"build": expected, "artifacts": artifacts})
             staging.rename(destination)
@@ -308,6 +405,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
         subprocess.run(["python3", "-B", Path(__file__).with_name("build-space.py"),
                         "--path", directory, "--", "tar", "--zstd", "-xf", sdk / name,
                         "-C", directory, *options], check=True)
+    restore_luci_versions(recipes)
     # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
     for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
         shutil.move(builtin, source / builtin.relative_to(recipes))
@@ -395,9 +493,15 @@ def replace_recipe(source, recipes, name, replacement):
         raise ValueError("Recipe destination is outside the disposable SDK")
     if destination == replacement or replacement.is_relative_to(destination) or destination.is_relative_to(replacement):
         raise ValueError("RECIPE overlaps the disposable SDK")
+    local_luci = LUCI_INCLUDE.search((replacement / "Makefile").read_text())
+    if local_luci and not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]",
+                                    (replacement / "Makefile").read_text(), re.MULTILINE):
+        raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
     if existing:
         shutil.rmtree(destination)
     shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    if local_luci:
+        set_luci_versions(destination / "Makefile")
     # Native metadata scanning checks recipe timestamps. A copied recipe may
     # have an older timestamp than the cached index.
     (destination / "Makefile").touch()
@@ -418,7 +522,7 @@ def simulate_install(apk, architecture, baseline, supplement, package, *, initia
 def resolved_packages(apk, architecture, baseline, supplement, package):
     # Ask the same native solver which concrete APK versions it needs.
     # Avoid distributing unrelated rebuilt dependencies, including older
-    # LuCI versions derived from archive timestamps rather than Git history.
+    # packages which the existing canonical feed already satisfies.
     entries = json.loads(command(
         *apk, "--arch", architecture, "--repositories-file", "/dev/null",
         "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
