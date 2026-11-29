@@ -28,6 +28,7 @@ class LocalBuilderTests(unittest.TestCase):
             for name in ("bootstrap-source.sh", "prepare-feeds.sh"):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
             (scripts / "local-space.sh").write_text("exit 0\n")
+            shutil.copyfile(SCRIPTS / "prebuilt.py", scripts / "prebuilt.py")
             (scripts / "build-space.py").write_text(
                 "import os, sys\nargs=sys.argv[sys.argv.index('--')+1:]\nos.execvp(args[0], args)\n")
 

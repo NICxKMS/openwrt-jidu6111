@@ -74,7 +74,7 @@ for program in gcc ld make; do
 done
 build_inputs=$(
     printf '%s\n' "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
-    git -C "$project" ls-tree "$commit" -- Makefile sources/feeds.conf sources/feeds scripts/bootstrap-source.sh scripts/source_transition.py scripts/prepare-feeds.sh scripts/configure.sh .gitignore .gitattributes
+    git -C "$project" ls-tree "$commit" -- Makefile sources/feeds.conf sources/feeds scripts/bootstrap-source.sh scripts/source_transition.py scripts/prepare-feeds.sh scripts/configure.sh scripts/prebuilt.py sources/prebuilt.json .gitignore .gitattributes
     if [[ -n $package_metadata ]]; then sha256sum < "$package_metadata"; fi
     sha256sum /etc/os-release
     for program in gcc ld make; do "$program" --version; done
@@ -297,6 +297,9 @@ for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKA
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"
 done
 bash "$project/scripts/local-space.sh" "$openwrt" "$operation"
+if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$openwrt/.config"; then
+    "${guard[@]}" python3 -B "$source/scripts/prebuilt.py" "$openwrt" "$downloads" "$source/sources/prebuilt.json"
+fi
 if [[ -n $package_metadata ]]; then
     # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
     "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" prepare
@@ -312,7 +315,11 @@ fi
     fail 'OpenWrt changed the resolved configuration during the build.'
 
 shopt -s nullglob
-cross_tools=("$openwrt"/staging_dir/toolchain-*/bin/aarch64-openwrt-linux-musl-{gcc,ld})
+if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$openwrt/.config"; then
+    cross_tools=("$openwrt"/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-{gcc,ld})
+else
+    cross_tools=("$openwrt"/staging_dir/toolchain-*/bin/aarch64-openwrt-linux-musl-{gcc,ld})
+fi
 [[ ${#cross_tools[@]} -eq 2 ]] || fail 'Could not identify the OpenWrt cross-compiler and linker.'
 tool_args=()
 for tool in gcc ld "${cross_tools[@]}"; do

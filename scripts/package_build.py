@@ -185,6 +185,57 @@ def restore_luci_versions(recipes):
         set_luci_versions(path, record)
 
 
+EXTERNAL_TOOLCHAIN_RECORD = "external-toolchain.json"
+
+
+def external_toolchain_archive(openwrt, scratch):
+    config = (openwrt / ".config").read_text()
+    if "CONFIG_EXTERNAL_TOOLCHAIN=y" not in config.splitlines():
+        return []
+    match = re.search(r'^CONFIG_TOOLCHAIN_ROOT="(/[^"\n]+)"$', config, re.MULTILINE)
+    if not match:
+        raise ValueError("External toolchain root is missing")
+    root = Path(match[1])
+    if (not re.fullmatch(r"[A-Za-z0-9_.+-]+", root.name)
+            or not (root / "info.mk").is_file()
+            or not (root / "bin/aarch64-openwrt-linux-musl-gcc").is_file()):
+        raise ValueError("Unexpected external OpenWrt toolchain")
+    output_json(scratch / EXTERNAL_TOOLCHAIN_RECORD, {"root": str(root), "name": root.name})
+    return ["-C", scratch, EXTERNAL_TOOLCHAIN_RECORD, "-C", root.parent, root.name]
+
+
+def restore_external_toolchain(source, recipes):
+    config = source / "Config-build.in"
+    text = config.read_text()
+    metadata = recipes / EXTERNAL_TOOLCHAIN_RECORD
+    if not metadata.exists():
+        if re.search(r'config EXTERNAL_TOOLCHAIN\n\s*bool\n\s*default y\b', text):
+            raise ValueError("External-toolchain SDK lacks its compiler")
+        return
+    record = json.loads(metadata.read_text())
+    name, old = record["name"], record["root"]
+    if (not re.fullmatch(r"[A-Za-z0-9_.+-]+", name) or name in {".", ".."}
+            or not re.fullmatch(r"/[A-Za-z0-9_./+-]+", old)
+            or Path(old).name != name or old not in text):
+        raise ValueError("Invalid external-toolchain SDK metadata")
+    original = recipes / name
+    target = source / "staging_dir" / "jidu6111-external-toolchain"
+    if original.is_symlink() or not original.is_dir() or target.exists():
+        raise ValueError("Missing or unexpected archived external compiler")
+    shutil.move(original, target)
+    config.write_text(text.replace(old, str(target)))
+    # Native ext-toolchain wrappers embed their compiler and include paths.
+    for wrapper in source.glob("staging_dir/toolchain-*/bin/*"):
+        if wrapper.is_file() and not wrapper.is_symlink():
+            with wrapper.open("rb") as file:
+                if file.read(2) != b"#!":
+                    continue
+            wrapper.write_text(wrapper.read_text().replace(old, str(target)))
+    compiler = target / "bin/aarch64-openwrt-linux-musl-gcc"
+    if not compiler.is_file() or command(compiler, "-dumpmachine", text=True).strip() != "aarch64-openwrt-linux-musl":
+        raise ValueError("Archived external compiler is not usable")
+
+
 def archive_locked(openwrt, expected, root):
     # All archive writers serialize on the directory inode. Reap only staging
     # from interrupted operations that this builder explicitly marked.
@@ -213,9 +264,10 @@ def archive_locked(openwrt, expected, root):
             feeds = [f"feeds/{line.split()[1]}" for line in (openwrt / "feeds.conf").read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith("#")]
             capture_luci_versions(openwrt, Path(scratch) / LUCI_VERSION_RECORD)
+            external = external_toolchain_archive(openwrt, Path(scratch))
             subprocess.run(["tar", "-C", openwrt, "--exclude=.git", "--exclude=package/feeds",
                             "-I", "zstd -T2 -3", "-cf", staging / "recipes.tar.zst", "package", builtin, *feeds,
-                            "-C", scratch, LUCI_VERSION_RECORD], check=True)
+                            "-C", scratch, LUCI_VERSION_RECORD, *external], check=True)
             artifacts = {name: digest(staging / name) for name in ("sdk.tar.zst", "recipes.tar.zst")}
             output_json(staging / "identity.json", {"build": expected, "artifacts": artifacts})
             staging.rename(destination)
@@ -406,6 +458,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
                         "--path", directory, "--", "tar", "--zstd", "-xf", sdk / name,
                         "-C", directory, *options], check=True)
     restore_luci_versions(recipes)
+    restore_external_toolchain(source, recipes)
     # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
     for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
         shutil.move(builtin, source / builtin.relative_to(recipes))

@@ -34,6 +34,46 @@ class PackageBuildTests(unittest.TestCase):
         self.dev = {**self.stable, "build_id": "a" * 32}
         self.package = {"name": "new-package", "version": "1.0-r1", "arch": "aarch64_cortex-a53"}
 
+    def test_external_sdk_compiler_is_relocated_without_original_tree(self):
+        from package_build import external_toolchain_archive, restore_external_toolchain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "old" / "compiler"
+            (old / "bin").mkdir(parents=True)
+            (old / "info.mk").write_text("GCC_VERSION=15.3.0\n")
+            gcc = old / "bin/aarch64-openwrt-linux-musl-gcc"
+            gcc.write_text("#!/bin/sh\necho aarch64-openwrt-linux-musl\n")
+            gcc.chmod(0o755)
+            tree = root / "build"
+            tree.mkdir()
+            (tree / ".config").write_text(f'CONFIG_EXTERNAL_TOOLCHAIN=y\nCONFIG_TOOLCHAIN_ROOT="{old}"\n')
+            recipes = root / "recipes"
+            recipes.mkdir()
+            external_toolchain_archive(tree, recipes)
+            old.rename(recipes / old.name)
+            source = root / "sdk"
+            wrappers = source / "staging_dir/toolchain-fixture/bin"
+            wrappers.mkdir(parents=True)
+            wrapper = wrappers / "aarch64-openwrt-linux-musl-gcc"
+            wrapper.write_text(f'#!/bin/sh\nexec "{old}/bin/aarch64-openwrt-linux-musl-gcc" "$@"\n')
+            config = source / "Config-build.in"
+            config.write_text(f'config TOOLCHAIN_ROOT\n string\n default "{old}"\n')
+            restore_external_toolchain(source, recipes)
+            new = source / "staging_dir/jidu6111-external-toolchain"
+            self.assertFalse(old.exists())
+            self.assertTrue((new / "bin/aarch64-openwrt-linux-musl-gcc").is_file())
+            self.assertIn(str(new), config.read_text())
+            self.assertNotIn(str(old), wrapper.read_text())
+            self.assertIn(str(new), wrapper.read_text())
+
+    def test_external_sdk_missing_compiler_fails_closed(self):
+        from package_build import restore_external_toolchain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Config-build.in").write_text("config EXTERNAL_TOOLCHAIN\n bool\n default y\n")
+            with self.assertRaisesRegex(ValueError, "lacks its compiler"):
+                restore_external_toolchain(root, root)
+
     def test_rejects_an_incompatible_kernel_abi_even_for_userspace(self):
         mismatched = {**self.package, "depends": ["kernel=6.18.60~bad-r1"]}
         with self.assertRaisesRegex(ValueError, "kernel dependency does not match"):

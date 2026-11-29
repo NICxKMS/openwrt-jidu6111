@@ -41,7 +41,9 @@ seed=$(mktemp tmp/.config-seed.XXXXXX)
 resolved=$(mktemp tmp/.config.XXXXXX)
 trap 'rm -f "$seed" "$resolved" "$resolved.old"' EXIT
 
-awk -F= -v excluded="$excluded" '$1 != excluded || excluded == ""' "$seed_source" > "$seed"
+awk -F= -v excluded="$excluded" -v root="$PWD" '
+    $1 != excluded || excluded == "" { gsub(/@OPENWRT_DIR@/, root); print }
+' "$seed_source" > "$seed"
 if [[ ${JIDU6111_CCACHE:-0} == 1 ]]; then
     sed -i 's/^# CONFIG_CCACHE is not set$/CONFIG_CCACHE=y/' "$seed"
 fi

@@ -64,9 +64,22 @@ CONFIG_PACKAGE_zram-swap=y
 CONFIG_PACKAGE_luci-proto-wireguard=m
 CONFIG_PACKAGE_kmod-tun=m
 
-# Use GCC 14 and enable LTO in packages that support it.
-CONFIG_TOOLCHAINOPTS=y
-CONFIG_GCC_USE_VERSION_14=y
+# Use pinned official OpenWrt GCC/musl and host tools (no Docker).
+# The resolved external root is relative to each prepared source checkout.
+CONFIG_AUTOREMOVE=y
+CONFIG_EXTERNAL_TOOLCHAIN=y
+CONFIG_EXTERNAL_TOOLCHAIN_SDK=y
+CONFIG_EXTERNAL_TOOLCHAIN_LIBC_USE_MUSL=y
+CONFIG_EXTERNAL_GCC_VERSION="15.3.0"
+CONFIG_TARGET_NAME="aarch64-openwrt-linux-musl"
+CONFIG_TOOLCHAIN_PREFIX="aarch64-openwrt-linux-musl-"
+CONFIG_TOOLCHAIN_ROOT="@OPENWRT_DIR@/staging_dir/jidu6111-external-toolchain"
+CONFIG_LIBC_FILE_SPEC="./aarch64-openwrt-linux-musl/lib/ld-musl-aarch64.so.1 ./aarch64-openwrt-linux-musl/lib/libc.so"
+CONFIG_LIBGCC_FILE_SPEC="./aarch64-openwrt-linux-musl/lib/libgcc_s.so ./aarch64-openwrt-linux-musl/lib/libgcc_s.so.1"
+CONFIG_LIBATOMIC_FILE_SPEC="./aarch64-openwrt-linux-musl/lib/libatomic.so ./aarch64-openwrt-linux-musl/lib/libatomic.so.1 ./aarch64-openwrt-linux-musl/lib/libatomic.so.1.2.0"
+# musl integrates pthread and rt; the compatibility APKs contain no shared objects.
+CONFIG_LIBPTHREAD_FILE_SPEC=""
+CONFIG_LIBRT_FILE_SPEC=""
 CONFIG_USE_LTO=y
 
 # Enable pressure stalls, IRQ accounting, process PSS and slab counters.

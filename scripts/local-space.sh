@@ -10,10 +10,16 @@ available=$(df -PB1 -- "$anchor" | awk 'NR==2 { print $4 }')
 estimate=25
 [[ $operation != prepare ]] || estimate=16
 shopt -s nullglob
-compilers=("$tree"/staging_dir/toolchain-*/bin/aarch64-openwrt-linux-musl-gcc)
+if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$tree/.config" 2>/dev/null; then
+    estimate=10
+    [[ $operation != prepare ]] || estimate=6
+    compilers=("$tree"/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc)
+else
+    compilers=("$tree"/staging_dir/toolchain-*/bin/aarch64-openwrt-linux-musl-gcc)
+fi
 kernels=("$tree"/build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/vmlinux)
 if [[ ${#compilers[@]} == 1 && -x ${compilers[0]} ]]; then
-    estimate=16
+    (( estimate <= 16 )) || estimate=16
     if [[ ${#kernels[@]} == 1 && -f ${kernels[0]} ]] &&
        [[ $operation == prepare || -f $tree/bin/targets/qualcommbe/ipq95xx/profiles.json ]]; then
         estimate=2
