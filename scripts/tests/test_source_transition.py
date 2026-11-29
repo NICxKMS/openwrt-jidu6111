@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -54,9 +55,11 @@ class TransitionTests(unittest.TestCase):
         self.write(self.project, "config/jidu6111.diffconfig", "CONFIG_TEST=y\n")
         self.commit(self.project)
         self.tree = self.project / "openwrt"
-        self.command = ["bash", str(SCRIPTS / "bootstrap-source.sh")]
-        self.env = dict(os.environ, JIDU6111_OPENWRT_PROJECT=str(self.project),
-                        JIDU6111_OPENWRT_REFERENCE=str(self.upstream))
+        (self.project / "scripts").mkdir()
+        for name in ("bootstrap-source.sh", "source_transition.py"):
+            shutil.copyfile(SCRIPTS / name, self.project / "scripts" / name)
+        self.command = ["bash", str(self.project / "scripts/bootstrap-source.sh")]
+        self.env = dict(os.environ, JIDU6111_OPENWRT_REFERENCE=str(self.upstream))
         self.run_source()
 
     def git(self, repo, *args):
@@ -246,6 +249,29 @@ class TransitionTests(unittest.TestCase):
         self.assertIn("native cleanup: dirclean", result.stdout)
         self.assertFalse((self.tree / "staging_dir").exists())
         self.assertTrue((self.tree / "dl/sentinel").exists())
+
+    def test_missing_config_refuses_preflight_without_marker_and_is_retryable(self):
+        self.generated()
+        self.update_pin({"package/libs/demo/Makefile": "new recipe\n"})
+        (self.tree / ".config").unlink()
+        commit = self.git(self.project, "rev-parse", "HEAD").decode().strip()
+        for args in (("--check-refresh", commit), ()):
+            result = self.run_source(*args, success=False)
+            self.assertIn("Missing configuration for native cleanup", result.stderr)
+            self.assertFalse((self.tree / ".git/jidu6111-refreshing").exists())
+            self.assertTrue((self.tree / "build_dir/target-test/sentinel").exists())
+        (self.tree / ".config").touch()
+        self.run_source("--check-refresh", commit)
+        self.run_source()
+        self.assertFalse((self.tree / "build_dir/target-test/sentinel").exists())
+
+    def test_project_environment_cannot_redirect_bootstrap(self):
+        # A different project must never be modified under this checkout's lock.
+        other = self.root / "other"
+        other.mkdir()
+        self.env["JIDU6111_OPENWRT_PROJECT"] = str(other)
+        self.run_source()
+        self.assertFalse((other / "openwrt").exists())
 
     def test_dirty_source_blocks_new_pin_before_cleanup(self):
         self.generated()

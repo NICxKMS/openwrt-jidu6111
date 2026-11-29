@@ -181,10 +181,12 @@ class LocalBuilderTests(unittest.TestCase):
             (reference / "base").write_text("patched\n")
             (sources / "openwrt.patch").write_bytes(git(reference, "diff"))
             (project / ".gitignore").write_text("/openwrt/\n")
+            (project / "scripts").mkdir()
+            for name in ("bootstrap-source.sh", "source_transition.py"):
+                shutil.copyfile(SCRIPTS / name, project / "scripts" / name)
             commit(project)
-            env = dict(os.environ, JIDU6111_OPENWRT_PROJECT=str(project),
-                       JIDU6111_OPENWRT_REFERENCE=str(reference))
-            command = ["bash", str(SCRIPTS / "bootstrap-source.sh")]
+            env = dict(os.environ, JIDU6111_OPENWRT_REFERENCE=str(reference))
+            command = ["bash", str(project / "scripts/bootstrap-source.sh")]
 
             def run():
                 return subprocess.run(command, env=env, capture_output=True, text=True)
@@ -288,9 +290,11 @@ class LocalBuilderTests(unittest.TestCase):
                 "diff --git a/base b/base\n--- a/base\n+++ b/base\n@@ -1 +1 @@\n-old\n+new\n"
             )
             (sources / "openwrt/overlay").write_text("overlay\n")
-            env = dict(os.environ, JIDU6111_OPENWRT_PROJECT=str(project),
-                       JIDU6111_OPENWRT_REFERENCE=str(reference))
-            command = ["bash", str(SCRIPTS / "bootstrap-source.sh")]
+            (project / "scripts").mkdir()
+            for name in ("bootstrap-source.sh", "source_transition.py"):
+                shutil.copyfile(SCRIPTS / name, project / "scripts" / name)
+            env = dict(os.environ, JIDU6111_OPENWRT_REFERENCE=str(reference))
+            command = ["bash", str(project / "scripts/bootstrap-source.sh")]
             result = subprocess.run(command, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             tree = project / "openwrt"

@@ -7,6 +7,7 @@ import os
 import posixpath
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -195,9 +196,13 @@ def transition(project, destination, commit, *, check=False):
         # Extract only committed source inputs, never generated build outputs.
         archive = git(project, "archive", commit, "sources/openwrt.commit", "sources/openwrt.patch", "sources/openwrt")
         subprocess.run(["tar", "-xf", "-", "-C", candidate], input=archive, check=True)
-        env = dict(os.environ, JIDU6111_OPENWRT_PROJECT=str(candidate),
-                   JIDU6111_OPENWRT_REFERENCE=str(destination))
-        subprocess.run(["bash", script], env=env, check=True)
+        # Bootstrap is always rooted at its own project, including here.
+        # Do not redirect a locked live checkout through an environment override.
+        (candidate / "scripts").mkdir()
+        candidate_script = candidate / "scripts/bootstrap-source.sh"
+        shutil.copyfile(script, candidate_script)
+        env = dict(os.environ, JIDU6111_OPENWRT_REFERENCE=str(destination))
+        subprocess.run(["bash", candidate_script], env=env, check=True)
         new = candidate / "openwrt"
         old_tree = effective_tree(destination, temporary)
         new_tree = effective_tree(new, temporary)
@@ -241,11 +246,11 @@ def transition(project, destination, commit, *, check=False):
         if seal() != expected_seal:
             raise ValueError("Prepared source changed during transition preparation")
         print(f"Effective source changes: {len(changed)} paths; native cleanup: {mode}", flush=True)
-        if check:
-            return
         generated = any((destination / name).exists() for name in ("build_dir", "staging_dir", "bin"))
         if mode != "none" and generated and not (destination / ".config").is_file():
             raise ValueError("Missing configuration for native cleanup")
+        if check:
+            return
         # Once mutation begins, a hard interruption must fail closed.
         atomic_text(metadata / "jidu6111-refreshing", f"{old}\n{commit}\n")
         if mode != "none" and generated:

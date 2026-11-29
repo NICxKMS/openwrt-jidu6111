@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "${JIDU6111_OPENWRT_PROJECT:-$(dirname -- "${BASH_SOURCE[0]}")/..}" && pwd)
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 destination="$project/openwrt"
 sources="$project/sources"
 
