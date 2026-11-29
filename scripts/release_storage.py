@@ -103,10 +103,26 @@ def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
     return candidates
 
 
+def verify_source_history(source, project=None):
+    project = project or Path(__file__).resolve().parents[1]
+    revisions = subprocess.check_output(["git", "-C", source, "for-each-ref",
+                                         "--format=%(objectname)", "refs/heads", "refs/tags"], text=True).splitlines()
+    revisions.append(subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip())
+    for revision in set(revisions):
+        if subprocess.run(["git", "-C", project, "cat-file", "-e", f"{revision}^{{commit}}"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            raise ValueError("Primary source has local-only Git history. Preserve it before refreshing or cleaning.")
+        refs = subprocess.check_output(["git", "-C", project, "for-each-ref", "--contains", revision,
+                                        "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"], text=True)
+        if not refs.strip():
+            raise ValueError("Primary source has local-only Git history. Preserve it before refreshing or cleaning.")
+
+
 def verify_primary(workspace, *, check_config=True):
     source = workspace / "source"
     if not source.exists():
         return
+    verify_source_history(source)
     openwrt = source / "openwrt"
     status = subprocess.check_output(["git", "-C", source, "status", "--porcelain", "--untracked-files=all"])
     if status or not (workspace / "prepared").is_file():
@@ -179,6 +195,50 @@ def package_config_metadata(text):
             kernel_packages.add(package)
     return packages, kernel_packages
 
+def verify_completed_sdk(workspace):
+    # The previous successful build must still have its exact SDK before
+    # target outputs can be discarded or updated to another build.
+    completed = workspace / "completed-build"
+    if completed.is_file():
+        from package_build import check_sdk
+        build_id = completed.read_text().strip()
+        if not re.fullmatch(r"[0-9a-f]{32}", build_id):
+            raise ValueError("Invalid previous completed build identity")
+        sdk = workspace.parent / "sdk" / build_id
+        from firmware_artifacts import safe_file
+        record = json.loads(safe_file(sdk, "identity.json").read_text())
+        if record["build"]["build_id"] != build_id:
+            raise ValueError("Previous build SDK identity differs")
+        check_sdk(sdk, record["build"])
+
+
+def refresh_overlay(workspace, commit, identity):
+    verify_primary(workspace)
+    verify_completed_sdk(workspace)
+    source = workspace / "source"
+    openwrt = source / "openwrt"
+    current = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
+    if subprocess.run(["git", "-C", source, "diff", "--quiet", current, commit, "--",
+                       "config/jidu6111.diffconfig", "sources/openwrt.commit", "sources/openwrt.patch",
+                       "sources/feeds.conf", "sources/feeds"], check=False).returncode:
+        raise ValueError("Overlay refresh requires unchanged config, upstream pins and feed inputs")
+    # The same native source refresh is used by interactive and release builds.
+    # A hard interruption leaves the marker so the builder fails closed.
+    if subprocess.run(["bash", source / "scripts/bootstrap-source.sh", "--check-refresh", commit]).returncode:
+        raise ValueError("Source change is outside the supported in-place refresh or contains local edits; use a fresh build workspace")
+    marker = workspace / "source-refresh"
+    atomic_text(marker, current + "\n" + commit + "\n")
+    subprocess.run(["git", "-C", source, "switch", "--quiet", "--detach", "--no-overwrite-ignore", commit], check=True)
+    subprocess.run(["bash", source / "scripts/bootstrap-source.sh"], check=True)
+    snapshot = subprocess.check_output(["bash", Path(__file__).with_name("prepare-feeds.sh"),
+                                        "--snapshot", openwrt], text=True).strip()
+    if digest(openwrt / ".config") != (workspace / "config.sha256").read_text().strip():
+        raise ValueError("Source refresh changed the resolved configuration")
+    atomic_text(workspace / "prepared", snapshot + "\n")
+    atomic_text(workspace / "inputs", identity + "\n")
+    marker.unlink()
+
+
 def refresh_configuration(workspace, commit, identity):
     """Advance a sealed workspace only when source and build tooling are unchanged.
 
@@ -208,20 +268,7 @@ def refresh_configuration(workspace, commit, identity):
             raise ValueError("Saved resolved configuration changed")
     else:
         verify_primary(workspace)
-        # The previous successful build must still have its exact SDK before
-        # target outputs can be discarded or updated to another build.
-        completed = workspace / "completed-build"
-        if completed.is_file():
-            from package_build import check_sdk
-            build_id = completed.read_text().strip()
-            if not re.fullmatch(r"[0-9a-f]{32}", build_id):
-                raise ValueError("Invalid previous completed build identity")
-            sdk = workspace.parent / "sdk" / build_id
-            from firmware_artifacts import safe_file
-            record = json.loads(safe_file(sdk, "identity.json").read_text())
-            if record["build"]["build_id"] != build_id:
-                raise ValueError("Previous build SDK identity differs")
-            check_sdk(sdk, record["build"])
+        verify_completed_sdk(workspace)
         with tempfile.TemporaryDirectory(prefix=".config-preview-", dir=workspace) as temporary:
             seed = Path(temporary) / "seed"
             resolved = Path(temporary) / "resolved"
@@ -295,7 +342,7 @@ def report(root, remote):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("report", "cleanup", "refresh-config"))
+    parser.add_argument("operation", choices=("report", "cleanup", "refresh-config", "refresh-overlay"))
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--remote", action="store_true")
     parser.add_argument("--primary", action="store_true")
@@ -308,13 +355,14 @@ def main():
     try:
         if args.operation == "report":
             report(build_root().absolute(), args.remote)
-        elif args.operation == "refresh-config":
+        elif args.operation in {"refresh-config", "refresh-overlay"}:
             if args.workspace != build_root() / "current" or not re.fullmatch(r"[0-9a-f]{40}", args.commit or "") or not re.fullmatch(r"[0-9a-f]{64}", args.identity or ""):
                 raise ValueError("Invalid internal configuration refresh request")
             if args.lock_fd is None or not os.path.samestat(os.fstat(args.lock_fd), args.workspace.stat()):
                 raise ValueError("Configuration refresh requires the locked workspace descriptor")
             fcntl.flock(args.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            refresh_configuration(args.workspace, args.commit, args.identity)
+            action = refresh_overlay if args.operation == "refresh-overlay" else refresh_configuration
+            action(args.workspace, args.commit, args.identity)
         else:
             for path in cleanup(build_root(), apply=args.apply, primary=args.primary, automatic=args.auto):
                 print(("Removed" if args.apply else "Would remove") + f" {path}")

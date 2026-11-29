@@ -53,6 +53,9 @@ def verify_kernel(openwrt, expected, kernel_config=None):
     if (len(configs) != 1 or configs[0].parent.name != "linux-" + expected.split("~", 1)[0]
             or configs[0].read_text().strip() != expected.split("~")[1].rsplit("-r", 1)[0]):
         raise ValueError("Prepared kernel ABI differs from the release")
+    receipts = list(openwrt.glob("staging_dir/target-*/kernel.version"))
+    if len(receipts) != 1 or receipts[0].read_text().strip() != expected:
+        raise ValueError("Prepared kernel ABI differs from the release (full kernel package version)")
     if kernel_config is not None and configs[0].with_name(".config").read_text().replace(
         str(openwrt), "${OPENWRT_DIR}"
     ) != kernel_config:
@@ -260,6 +263,9 @@ def compile_package(args):
                     if not sdk.exists():
                         (reconstruction / expected["build_id"]).rename(sdk)
             check_sdk(sdk, expected)
+            archive_bytes = sum((sdk / name).stat().st_size for name in ("sdk.tar.zst", "recipes.tar.zst"))
+            if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
+                raise ValueError("Insufficient free space to unpack the SDK and compile packages; run make storage-report")
             build_supplement(args, sdk, staging, tag, expected, feed, key, public)
 
 
@@ -294,15 +300,16 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     def run(*arguments):
         subprocess.run(arguments, cwd=source, check=True)
 
+    def prepare_feeds():
+        run("./scripts/feeds", "update", "-a")
+        run("./scripts/feeds", "install", "-a")
+        run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
+
+    prepare_feeds()
     if args.recipe:
-        recipe = Path(args.recipe).resolve(strict=True)
-        if not (recipe / "Makefile").is_file():
-            raise ValueError("RECIPE must be a directory containing an OpenWrt package Makefile")
-        # The SDK is disposable. The caller's recipe stays in its own checkout.
-        shutil.copytree(recipe, source / "package/jidu6111-local", symlinks=True, ignore=shutil.ignore_patterns(".git"))
-    run("./scripts/feeds", "update", "-a")
-    run("./scripts/feeds", "install", "-a")
-    run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
+        run("make", "prepare-tmpinfo")
+        replace_recipe(source, recipes, args.package, Path(args.recipe))
+        prepare_feeds()
     symbol = f"CONFIG_PACKAGE_{args.package}"
     with (source / ".config").open("w") as config:
         config.write(f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
@@ -320,7 +327,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     build_feed(args, source, staging, tag, expected, feed, key, public, files)
 
 
-def package_recipe(source, name):
+def package_recipe(source, name, *, allow_missing=False):
     recipe = ""
     recipes = set()
     for line in (source / "tmp/.packageinfo").read_text().splitlines():
@@ -328,6 +335,8 @@ def package_recipe(source, name):
             recipe = line.removeprefix("Source-Makefile: ")
         elif line == f"Package: {name}":
             recipes.add(recipe)
+    if not recipes and allow_missing:
+        return None
     if len(recipes) != 1:
         raise ValueError(f"Expected exactly one OpenWrt recipe for {name}")
     recipe, = recipes
@@ -335,6 +344,29 @@ def package_recipe(source, name):
             or {"..", "."} & set(Path(recipe).parts) or not (source / recipe).is_file()):
         raise ValueError(f"Invalid OpenWrt recipe path for {name}")
     return recipe.removesuffix("/Makefile")
+
+
+def replace_recipe(source, recipes, name, replacement):
+    """Replace an existing pinned recipe, or add one genuinely new recipe.
+
+    The extracted SDK and recipe archive are private disposable scratch.
+    Never write to the caller's source checkout or create duplicate names.
+    """
+    replacement = replacement.resolve(strict=True)
+    if not (replacement / "Makefile").is_file():
+        raise ValueError("RECIPE must be a directory containing an OpenWrt package Makefile")
+    existing = package_recipe(source, name, allow_missing=True)
+    destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local"
+    if not (destination.is_relative_to(recipes.resolve()) or destination.is_relative_to((source / "package").resolve())):
+        raise ValueError("Recipe destination is outside the disposable SDK")
+    if destination == replacement or replacement.is_relative_to(destination) or destination.is_relative_to(replacement):
+        raise ValueError("RECIPE overlaps the disposable SDK")
+    if existing:
+        shutil.rmtree(destination)
+    shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    # Native metadata scanning checks recipe timestamps. A copied recipe may
+    # have an older timestamp than the cached index.
+    (destination / "Makefile").touch()
 
 
 def build_feed(args, source, staging, tag, expected, feed, key, public, files):

@@ -48,6 +48,32 @@ class ScratchCleanupTests(unittest.TestCase):
                 os.close(fd)
             self.assertEqual(cleanup(root, apply=True, primary=True), [workspace])
 
+    def test_rejects_cleanup_of_local_only_commits(self):
+        import subprocess
+        from release_storage import verify_source_history
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "project"
+            project.mkdir()
+            source = Path(directory) / "source"
+            def git(path, *args):
+                return subprocess.check_output(["git", "-C", path, *args], stderr=subprocess.DEVNULL)
+            git(project, "init", "-b", "main")
+            git(project, "config", "user.name", "Fixture")
+            git(project, "config", "user.email", "fixture@example.invalid")
+            (project / "file").write_text("base")
+            git(project, "add", ".")
+            git(project, "commit", "-m", "base")
+            git(project, "clone", "--shared", ".", str(source))
+            verify_source_history(source, project)
+            git(source, "config", "user.name", "Fixture")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            git(source, "switch", "-c", "local")
+            (source / "file").write_text("private change")
+            git(source, "commit", "-am", "private")
+            git(source, "switch", "main")
+            with self.assertRaisesRegex(ValueError, "local-only Git history"):
+                verify_source_history(source, project)
+
     def test_only_removes_owned_unlocked_builds(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -152,7 +178,8 @@ class ConfigurationRefreshTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-package"):
             config_transition(old, old + "CONFIG_PACKAGE_demo_SPECIAL=y\n", packages, kernel)
 
-    def test_refresh_resumes_after_interrupted_clean_and_keeps_toolchain(self):
+    @patch("release_storage.verify_source_history")
+    def test_refresh_resumes_after_interrupted_clean_and_keeps_toolchain(self, history):
         import subprocess
         from release_storage import refresh_configuration
         from release_workflow import digest

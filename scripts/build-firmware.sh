@@ -74,19 +74,19 @@ for program in gcc ld make; do
 done
 build_inputs=$(
     printf '%s\n' "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
-    git -C "$project" ls-tree "$commit" -- Makefile sources scripts .gitignore .gitattributes
+    git -C "$project" ls-tree "$commit" -- Makefile sources/openwrt.commit sources/openwrt.patch sources/feeds.conf sources/feeds scripts/bootstrap-source.sh scripts/prepare-feeds.sh scripts/configure.sh .gitignore .gitattributes
     if [[ -n $package_metadata ]]; then sha256sum < "$package_metadata"; fi
     sha256sum /etc/os-release
     for program in gcc ld make; do "$program" --version; done
-    # The current collector/SDK tooling is also used for historical commits.
-    for script in build-firmware.sh bootstrap-source.sh prepare-feeds.sh configure.sh \
-                  release_storage.py package_build.py firmware_artifacts.py release_workflow.py release_feed.py promotion.py; do
+    # Packaging, dashboard, promotion and publication tooling do not change
+    # native compiled objects. Include only current source/build preparation.
+    for script in build-firmware.sh bootstrap-source.sh prepare-feeds.sh configure.sh release_storage.py; do
         sha256sum < "$project/scripts/$script"
     done
 )
 base_identity=$(printf '%s\n' "$build_inputs" | sha256sum | cut -d' ' -f1)
 identity=$(
-    { printf '%s\n' "$base_identity"; git -C "$project" ls-tree "$commit" -- config; } |
+    { printf '%s\n' "$base_identity"; git -C "$project" ls-tree "$commit" -- config/jidu6111.diffconfig sources/openwrt; } |
         sha256sum | cut -d' ' -f1
 )
 case "$key" in
@@ -113,6 +113,7 @@ fi
 exec {workspace_lock}<"$workspace"
 flock -xn "$workspace_lock" || fail "Build workspace is busy: $workspace"
 [[ "$workspace" -ef /proc/self/fd/$workspace_lock ]] || fail 'Build workspace changed while acquiring its lock.'
+[[ ! -e $workspace/source-refresh ]] || fail 'An overlay refresh was interrupted; preserve and inspect the workspace.'
 [[ ! -e $workspace/.jidu6111-cleaning ]] || fail 'Workspace cleanup was interrupted; finish cleanup before building.'
 refresh=0
 if [[ -f $workspace/inputs ]]; then
@@ -134,20 +135,17 @@ else
     printf '%s\n' "$identity" > "$workspace/inputs.tmp"
     mv -T -- "$workspace/inputs.tmp" "$workspace/inputs"
 fi
-available=$(df -PB1 -- "$workspace" | awk 'NR==2 { print $4 }')
-if [[ -d $workspace/source/openwrt/build_dir ]]; then
-    minimum=$((2 * 1024**3))
-else
-    # The previous clean GCC build used 23.5 GiB, including downloads.
-    minimum=$((25 * 1024**3))
-    if [[ -n $package_metadata ]]; then minimum=$((16 * 1024**3)); fi
-fi
-if (( available < minimum )); then
+operation=firmware
+[[ -z $package_metadata ]] || operation=prepare
+# Fresh builds need room before allocating/fetching inputs. For a retained
+# workspace, defer the stage check until incompatible target state is cleaned.
+if [[ ! -d $workspace/source/openwrt ]] &&
+   ! bash "$project/scripts/local-space.sh" "$workspace/source/openwrt" "$operation"; then
     if [[ $disposable == 1 ]]; then
         rm -f -- "$workspace/inputs" "$workspace/base-inputs" "$workspace/.jidu6111-owned" "$workspace/.jidu6111-transient"
         rmdir -- "$workspace"
     fi
-    fail "Only $((available / 1024**3)) GiB free at $workspace. This build needs at least $((minimum / 1024**3)) GiB."
+    exit 1
 fi
 # The lock makes these safe to reap after a killed build.
 shopt -s nullglob
@@ -214,7 +212,12 @@ previous_commit=$(git -C "$source" rev-parse HEAD)
 if [[ $previous_commit != "$commit" ]] && ! git -C "$source" merge-base --is-ancestor "$previous_commit" "$commit"; then
     fail 'The persistent workspace advances only to descendant commits. Use CLEAN=1 for independent or older builds.'
 fi
-if [[ $refresh == 1 ]]; then
+if [[ $refresh == 1 ]] && ! git -C "$source" diff --quiet "$previous_commit" "$commit" -- sources/openwrt; then
+    git -C "$source" diff --quiet "$previous_commit" "$commit" -- config/jidu6111.diffconfig ||
+        fail 'Combined overlay/config changes require an independent clean build.'
+    JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" refresh-overlay \
+        --workspace "$workspace" --commit "$commit" --identity "$identity" --lock-fd "$workspace_lock"
+elif [[ $refresh == 1 ]]; then
     JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" refresh-config \
         --workspace "$workspace" --commit "$commit" --identity "$identity" --lock-fd "$workspace_lock"
 elif [[ $previous_commit != "$commit" ]]; then
@@ -279,7 +282,7 @@ unexpected=$(find "$openwrt/files" ! -path "$openwrt/files" ! -path "$openwrt/fi
 [[ -z $unexpected ]] || fail "Unexpected root filesystem overlay: $unexpected"
 
 if [[ -f $workspace/config.sha256 ]]; then
-    [[ $(sha256sum < "$openwrt/.config") == "$(<"$workspace/config.sha256")" ]] ||
+    [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
         fail 'The prepared release configuration changed.'
 else
     if [[ -n $package_metadata ]]; then
@@ -287,23 +290,25 @@ else
     else
         make -C "$source" configure BUILD_RADIO=both CCACHE=0
     fi
-    sha256sum < "$openwrt/.config" > "$workspace/config.sha256.tmp"
+    sha256sum < "$openwrt/.config" | cut -d' ' -f1 > "$workspace/config.sha256.tmp"
     mv -T -- "$workspace/config.sha256.tmp" "$workspace/config.sha256"
 fi
 for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKAGE=y; do
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"
 done
+bash "$project/scripts/local-space.sh" "$openwrt" "$operation"
 if [[ -n $package_metadata ]]; then
     # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
     /usr/bin/time -v make -C "$openwrt" -j"$jobs" prepare
     make -C "$openwrt" -j"$jobs" package/system/apk/host/compile
+    make -C "$openwrt" -j"$jobs" package/kernel/linux/compile
     python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
 else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
 /usr/bin/time -v make -C "$openwrt" -j"$jobs" JIDU6111_NO_ROOTFS_CACHE=1
-[[ $(sha256sum < "$openwrt/.config") == "$(<"$workspace/config.sha256")" ]] ||
+[[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'
 
 shopt -s nullglob

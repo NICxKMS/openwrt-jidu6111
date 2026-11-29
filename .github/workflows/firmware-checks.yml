@@ -41,7 +41,7 @@ jobs:
             if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|build-firmware|package_build|configure|firmware_artifacts|local-space|release_storage)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'feed=true' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(firmware_artifacts|build-firmware|promotion|release_workflow|release_storage|release_feed|package_build)[.]|scripts/tests/test_(firmware_artifacts|firmware_channels|hardware_evidence|release_workflow)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'native=true' >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq '^sources/(openwrt[.](commit|patch)|openwrt/.*[.](patch|dts|dtsi)|openwrt/package/firmware/ipq-wifi/.+)$' "$changed"; then
@@ -63,6 +63,7 @@ jobs:
           python3 -B scripts/check_sources.py --report
           python3 -B -m unittest discover -s scripts/tests -v
           for script in scripts/*.sh; do bash -n "$script"; done
+          node --check scripts/package-dashboard/dashboard.js
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then git diff --check "$BASE" HEAD; fi
 
   verify-feed:
@@ -82,6 +83,15 @@ jobs:
           board=CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
           grep -Fx "${board}=y" openwrt/.config
           grep -Fx "${board}-wcss-off=y" openwrt/.config
+          for package in luci luci-ssl dnsmasq dropbear firewall4 zram-swap; do
+            grep -Fx "CONFIG_PACKAGE_${package}=y" openwrt/.config
+          done
+          for package in luci-app-nlbwmon nlbwmon luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal luci-app-nicx-telemetry nicx-telemetry vnstat2; do
+            grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
+          done
+          for package in adguardhome luci-app-adguardhome; do
+            grep -Fx "# CONFIG_PACKAGE_${package} is not set" openwrt/.config
+          done
           resolved="$RUNNER_TEMP/jidu-dual-band.config"
           JIDU6111_RADIO=dual-band bash scripts/configure.sh --resolve "$PWD/config/jidu6111.diffconfig" "$resolved"
           grep -Fx "${board}=y" "$resolved"

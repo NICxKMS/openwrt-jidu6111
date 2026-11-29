@@ -11,6 +11,8 @@ if [[ ${1:-} == --snapshot ]]; then
             tree=${tree%/.git}
             printf '%s\n' "$tree"
             git -C "$tree" rev-parse HEAD
+            git -C "$tree" for-each-ref --format="%(refname) %(objectname)" refs/heads refs/tags
+            git -C "$tree" diff --cached --no-ext-diff --binary HEAD
             git -C "$tree" diff --no-ext-diff --binary HEAD
             (cd "$tree"; git ls-files -z --others --exclude-standard |
                 tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
@@ -56,7 +58,24 @@ while read -r kind name location; do
             echo "Feed $name is missing. Run make feeds." >&2
             exit 1
         fi
-        missing+=("$name")
+        reference=${JIDU6111_OPENWRT_REFERENCE:-}
+        if [[ -n $reference && -d $reference/feeds/$name/.git ]] &&
+           git -C "$reference/feeds/$name" cat-file -e "$pin^{commit}" 2>/dev/null; then
+            mkdir -p feeds
+            temporary=$(mktemp -d "feeds/.jidu-feed.XXXXXXXX")
+            if git clone --quiet --local --no-checkout --no-tags --dissociate "$reference/feeds/$name" "$temporary" &&
+               git -C "$temporary" switch --quiet --detach "$pin" &&
+               git -C "$temporary" remote set-url origin "${location%^*}" &&
+               mv -nT -- "$temporary" "$checkout" && [[ ! -d $temporary ]]; then
+                printf 'Reused pinned local feed %s.\n' "$name"
+            else
+                # Temporary clone is ours, and never replaces an existing feed.
+                rm -rf -- "$temporary"
+                exit 1
+            fi
+        else
+            missing+=("$name")
+        fi
     elif [[ ! -d $checkout/.git || -L $checkout || $(git -C "$checkout" rev-parse HEAD) != "$pin" ]]; then
         echo "Feed $name differs from its pin. Preserve local edits and move $checkout aside." >&2
         exit 1

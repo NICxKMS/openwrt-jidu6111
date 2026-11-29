@@ -7,6 +7,7 @@ ROOTFS_CACHE ?= 0
 STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
 JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
 JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
+override JIDU6111_DOWNLOAD_CACHE := $(abspath $(JIDU6111_DOWNLOAD_CACHE))
 export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
 # Mutating operations on the local checkout serialize on its directory inode.
 LOCAL_LOCK := flock -n .
@@ -19,7 +20,7 @@ export JIDU6111_CCACHE := $(CCACHE)
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
-feeds configure menuconfig download build package package-index build-firmware local-check local-menuconfig local-download local-build local-package local-package-index local-feeds local-configure local-clean: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
+source local-source feeds configure menuconfig download build package package-index build-firmware local-check local-menuconfig local-download local-build local-package local-package-index local-feeds local-configure local-clean: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
 
 help:
 	@printf '%s\n' \
@@ -37,6 +38,7 @@ help:
 	  'make release-dev     Stage a Development candidate and request publication' \
 	  'make promote         Stage the tested candidate and request Stable approval' \
 	  'make verify-router   Read the installed firmware identity over SSH' \
+	  'make install-packages Open the local browser package manager (ROUTER=<address>)' \
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
 	  'make clean-local     Explicitly clean local target outputs (save recovery images first).' \
@@ -140,7 +142,8 @@ clean-local:
 
 # Native cleanup preserves sources, feeds, downloads, host tools and cross-toolchain.
 # Export recovery images before explicitly requesting this target.
-local-clean: local-check
+local-clean:
+	@test -f openwrt/.config || { echo "No configured local tree to clean." >&2; exit 1; }
 	+$(MAKE) -C openwrt clean
 
 .PHONY: build-firmware verify-router release-dev promote cleanup prune-sdk storage-report test-release patch-report
@@ -157,6 +160,10 @@ export JIDU_OP_NOTES := $(NOTES)
 build-firmware:
 	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
 	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)"
+
+.PHONY: install-packages
+install-packages:
+	@python3 -B scripts/install-packages.py --router "$${JIDU_OP_ROUTER:-192.168.50.1}"
 
 verify-router:
 	@python3 -B scripts/release_feed.py identify --router "$${JIDU_OP_ROUTER:-192.168.50.1}"

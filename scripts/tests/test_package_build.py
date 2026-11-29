@@ -93,11 +93,38 @@ class PackageBuildTests(unittest.TestCase):
     def test_kernel_release_number_must_match_even_with_same_vermagic(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            kernel = root / "build_dir/target-test/linux-qualcommbe_ipq95xx/linux-6.18.61"
+            kernel = root / "build_dir/target-test/linux-qualcommbe_ipq95xx/linux-6.18.60"
             kernel.mkdir(parents=True)
             (kernel / ".vermagic").write_text("eba97b3f0429a487f7b0fdcbc66d5e11")
-            with self.assertRaisesRegex(ValueError, "Prepared kernel ABI"):
+            receipt = root / "staging_dir/target-test/kernel.version"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(self.stable["kernel"].replace("-r1", "-r2"))
+            with self.assertRaisesRegex(ValueError, "full kernel package version"):
                 verify_kernel(root, self.stable["kernel"])
+            receipt.write_text(self.stable["kernel"])
+            verify_kernel(root, self.stable["kernel"])
+
+    def test_recipe_update_replaces_existing_feed_recipe_without_duplicates(self):
+        from package_build import replace_recipe
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, recipes, replacement = root / "sdk", root / "recipes", root / "updated"
+            old = recipes / "feeds/packages/net/demo"
+            old.mkdir(parents=True)
+            (old / "Makefile").write_text("old")
+            (old / "obsolete.patch").touch()
+            replacement.mkdir()
+            (replacement / "Makefile").write_text("new")
+            link = source / "package/feeds/packages/demo"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(old, target_is_directory=True)
+            (source / "tmp").mkdir()
+            (source / "tmp/.packageinfo").write_text("Source-Makefile: package/feeds/packages/demo/Makefile\nPackage: demo\n")
+            replace_recipe(source, recipes, "demo", replacement)
+            self.assertEqual((link / "Makefile").read_text(), "new")
+            self.assertFalse((link / "obsolete.patch").exists())
+            self.assertFalse((source / "package/jidu6111-local").exists())
+            self.assertEqual((replacement / "Makefile").read_text(), "new")
 
 
 class SDKRetentionTests(unittest.TestCase):

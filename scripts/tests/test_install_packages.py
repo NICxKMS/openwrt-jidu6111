@@ -1,0 +1,112 @@
+"""Installer receipt, profile, and localhost transport regression tests."""
+
+from contextlib import contextmanager
+from functools import partial
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+SPEC = importlib.util.spec_from_file_location("install_packages", SCRIPTS / "install-packages.py")
+INSTALLER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(INSTALLER)
+from package_dashboard import Dashboard, RequestHandler
+from release_feed import RouterIdentity
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.identity = RouterIdentity("jiorouter,ax6000-jidu6111", "qualcommbe/ipq95xx",
+                                       "aarch64_cortex-a53", "6.18.65~" + "a" * 32 + "-r1",
+                                       frozenset({"b" * 64}), "c" * 40, "d" * 32, "dual-band")
+
+    def test_profile_uses_names_not_old_version_pins(self):
+        world = "luci\nhtop=1.0-r1\nhtop=2.0-r1\nluci-app-sqm@local\nkernel=old\n!blocked\n"
+        self.assertEqual(INSTALLER.world_profile(world), ["htop", "luci", "luci-app-sqm"])
+
+    def test_supplement_checks_exact_identity_and_all_asset_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "feed"
+            source.mkdir()
+            (source / "packages.adb").write_bytes(b"index")
+            (source / "htop-1.0-r1.apk").write_bytes(b"package")
+            build = {
+                "board": self.identity.board, "target": self.identity.target,
+                "architecture": self.identity.architecture, "kernel": self.identity.kernel,
+                "build_id": self.identity.build_id, "source_commit": self.identity.source,
+                "key_sha256": "b" * 64,
+            }
+            receipt = {"build": build, "assets": {
+                path.name: sha256(path.read_bytes()).hexdigest() for path in source.iterdir()
+            }}
+            metadata = source / "firmware.json"
+            metadata.write_text(json.dumps(receipt))
+            target = INSTALLER.snapshot_supplement(source, root / "verified", self.identity)
+            self.assertEqual((target / "htop-1.0-r1.apk").read_bytes(), b"package")
+            build["build_id"] = "e" * 32
+            metadata.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "installed firmware identity"):
+                INSTALLER.snapshot_supplement(source, root / "wrong", self.identity)
+            build["build_id"] = self.identity.build_id
+            metadata.write_text(json.dumps(receipt))
+            (source / "htop-1.0-r1.apk").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "assets differ"):
+                INSTALLER.snapshot_supplement(source, root / "modified", self.identity)
+
+    def test_supplement_requires_kernel_compatible_packages(self):
+        module = {"arch": self.identity.architecture, "depends": ["kernel=" + self.identity.kernel]}
+        INSTALLER.validate_supplement_catalog({"kmod-demo": module}, self.identity)
+        for catalog in ({}, {"kernel": module}, {"kmod-demo": {**module, "depends": ["kernel=other"]}},
+                        {"demo": {"arch": "x86_64"}}):
+            with self.subTest(catalog=catalog), self.assertRaises(ValueError):
+                INSTALLER.validate_supplement_catalog(catalog, self.identity)
+
+    def test_feed_server_serves_only_apk_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "packages.adb").write_bytes(b"index")
+            (root / "secret.txt").write_bytes(b"not an asset")
+            with INSTALLER.served_feed(root) as port:
+                with urlopen(f"http://127.0.0.1:{port}/packages.adb") as response:
+                    self.assertEqual(response.read(), b"index")
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(f"http://127.0.0.1:{port}/secret.txt")
+                self.assertEqual(error.exception.code, 404)
+
+    def test_authenticated_profile_and_catalog_http(self):
+        installed = {"kernel": {"version": self.identity.kernel}}
+        available = {"htop": {"version": "1.0-r1", "installed-size": 100}}
+        remote = lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "")
+        dashboard = Dashboard("192.0.2.1", self.identity.kernel, installed, available, {},
+                              remote, ["apk"], lambda: installed, lambda: {},
+                              profile=lambda: ["luci", "htop"])
+        handler = partial(RequestHandler, dashboard=dashboard, token="test-token")
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(base + "/api/catalog")
+                self.assertEqual(error.exception.code, 403)
+                with urlopen(Request(base + "/api/catalog", headers={"Authorization": "Bearer test-token"})) as response:
+                    self.assertEqual(json.load(response)["kernel"], self.identity.kernel)
+                with urlopen(Request(base + "/api/profile", data=b"{}", headers={
+                    "Authorization": "Bearer test-token", "Content-Type": "application/json"
+                })) as response:
+                    self.assertEqual(json.load(response)["names"], ["luci", "htop"])
+            finally:
+                server.shutdown()
+                worker.join()

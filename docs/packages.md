@@ -2,7 +2,17 @@
 
 ## Build and install
 
-Use the feed for the exact installed build. Before running the helper, verify the router’s SSH host key through a trusted channel and add it to your known hosts. Set up authorized SSH key authentication for `root`. If your key has a passphrase, load it into an SSH agent. Then download and unpack the matching active release feed on your computer.
+Use the feed for the exact installed build. Before running the helper, verify the router’s SSH host key through a trusted channel and add it to your known hosts. Set up authorized SSH key authentication for `root`. If your key has a passphrase, load it into an SSH agent. Open the browser-based installer from WSL:
+
+```sh
+make install-packages ROUTER=192.168.50.1
+```
+
+It automatically selects the matching managed Stable or Development feed, serves it privately through an SSH tunnel, and opens the local dashboard. Review dependency changes before confirming installs or single-package updates. Use `--no-browser` on the Python launcher to print the URL, `--terminal` for the numbered menu, or `--feed /path/to/extracted-feed` to use a verified matching local feed. No router-side package server or web app is required.
+
+Before sysupgrade, use **Export package list** in the dashboard to save APK's requested package names without old version pins. Also save configuration and service data separately. After upgrading, **Restore package list** queues available missing packages; unavailable names are shown rather than installed from a wrong feed. Review and confirm the queue. Built-in packages already installed are skipped. The profile is not a backup of APKs, credentials, package configurations or data.
+
+Alternatively, download and unpack the matching active release feed on your computer.
 
 ```sh
 python3 scripts/release_feed.py download --router ROUTER_ADDRESS --output /path/to/existing-directory
@@ -27,9 +37,18 @@ make package PACKAGE=htpdate CHANNEL=stable SIGNING_KEY=/private/firmware.pem OU
 make package PACKAGE=luci-app-example CHANNEL=development SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/dev-apks
 ```
 
-Use `TAG` for an exact release and `RECIPE=/path/to/package` to try a trusted local OpenWrt recipe. The command uses the release-specific local SDK archive. It reconstructs an absent archive from the pinned firmware sources and closes over native package dependencies. A first reconstruction compiles a toolchain and prepares kernel objects. Later requests unpack the compact SDK into scratch and compile only the selected package and its required dependency recipes. The SDK archives are indexed by firmware build ID, so exact-byte promotion keeps using the same SDK. Keep the active Stable and Development SDKs backed up as needed. `make prune-sdk` previews removal of SDKs belonging to retired Development tags with verified recovery copies; add `APPLY=1` only when those builds are no longer needed. It will not remove an SDK shared with Stable, a current or draft release, or the active workspace. The SDK and recipe archives contain public build inputs and must stay separate from signing keys.
+Use `TAG` for an exact release and `RECIPE=/path/to/package` to build a trusted updated or new OpenWrt recipe against that firmware. Existing recipes are replaced only inside the disposable SDK; the caller's checkout and the firmware's pinned sources are not changed. Bump the package version or release for changed bytes. The command uses the release-specific local SDK archive. It reconstructs an absent archive from the pinned firmware sources and closes over native package dependencies. A first reconstruction compiles a toolchain and prepares kernel objects. Later requests unpack the compact SDK into scratch and compile only the selected package and its required dependency recipes. The SDK archives are indexed by firmware build ID, so exact-byte promotion keeps using the same SDK. Keep the active Stable and Development SDKs backed up as needed. `make prune-sdk` previews removal of SDKs belonging to retired Development tags with verified recovery copies; add `APPLY=1` only when those builds are no longer needed. It will not remove an SDK shared with Stable, a current or draft release, or the active workspace. The SDK and recipe archives contain public build inputs and must stay separate from signing keys.
 
-The result is a **supplemental** signed index and APK set, with `firmware.json` naming the exact build. Keep the canonical feed alongside it and use the existing local-feed installation flow. Confirm the installed firmware matches before adding the supplementary repository. Use a new package version for changed package bytes. The offline APK dependency check validates declared requirements against the canonical signed index. Test runtime behavior separately. A kernel package must use the selected build's complete ABI, and the SDK can only build against available kernel options and symbols.
+The result is a **supplemental** signed index and APK set, with `firmware.json` naming the exact build. Keep the canonical feed alongside it. To browse and install the supplement with the same dashboard:
+
+```sh
+python3 scripts/install-packages.py --router 192.168.50.1 \
+  --supplement /linux/path/dev-apks
+```
+
+Repeat `--supplement` for multiple verified local supplemental feeds. The installer checks the exact build receipt, asset checksums, target, architecture, kernel ABI and trusted signing key, and the router's APK verifies the signed indexes. It never rewrites the installed system repositories. Use a new package version for changed package bytes. The offline APK dependency check validates declared requirements against the canonical signed index. Test runtime behavior separately. A kernel package must use the selected build's complete ABI, and the SDK can only build against available kernel options and symbols.
+
+AdGuard Home and its LuCI app are intentionally not precompiled in the firmware build. When desired, build them for the exact managed release (for example `make package PACKAGE=luci-app-adguardhome CHANNEL=development SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks`). Supply the resulting supplement to the installer. A dependency update that requires incompatible firmware libraries or kernel options must be handled in a new firmware build. Build any required supplemental feed before upgrading the router.
 
 When serving both indexes from a USB drive, use the router's APK with both repositories.
 

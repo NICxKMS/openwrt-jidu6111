@@ -23,7 +23,15 @@ class LocalBuilderTests(unittest.TestCase):
             shutil.copyfile(SCRIPTS / "local-space.sh", scripts / "local-space.sh")
             tree = project / "openwrt"
             tree.mkdir()
-            (tree / "build_dir").mkdir()
+            kernel = tree / "build_dir/target-fixture/linux-qualcommbe_ipq95xx/linux-6.18.65"
+            kernel.mkdir(parents=True)
+            (kernel / "vmlinux").touch()
+            compiler = tree / "staging_dir/toolchain-fixture/bin/aarch64-openwrt-linux-musl-gcc"
+            compiler.parent.mkdir(parents=True)
+            compiler.touch(mode=0o755)
+            profile = tree / "bin/targets/qualcommbe/ipq95xx/profiles.json"
+            profile.parent.mkdir(parents=True)
+            profile.touch()
             (tree / "tmp").mkdir()
             recipe = tree / "package/test"
             recipe.mkdir(parents=True)
@@ -55,6 +63,118 @@ class LocalBuilderTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((project / "calls").read_text().splitlines(),
                              ["all 1", "all ", "package/test/compile ", "clean"])
+
+    def test_committed_overlay_refresh_preserves_tools_and_rejects_edits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            reference, project = root / "reference", root / "project"
+            reference.mkdir()
+            project.mkdir()
+
+            def git(path, *args):
+                return subprocess.check_output(["git", "-C", str(path), *args],
+                                               stderr=subprocess.DEVNULL)
+
+            def commit(path):
+                git(path, "add", ".")
+                git(path, "commit", "-m", "fixture")
+
+            for path in (reference, project):
+                git(path, "init", "-b", "main")
+                git(path, "config", "user.name", "Test")
+                git(path, "config", "user.email", "test@example.invalid")
+            (reference / ".gitignore").write_text("/build_dir\n/staging_dir\n/.config\n")
+            (reference / "Makefile").write_text("clean:\n\trm -rf build_dir/target-fixture\n")
+            (reference / "base").write_text("base\n")
+            commit(reference)
+            git(reference, "switch", "-c", "side")
+            (reference / "side").touch()
+            commit(reference)
+            git(reference, "switch", "main")
+            (reference / "main").touch()
+            commit(reference)
+            git(reference, "merge", "--no-ff", "-m", "merge", "side")
+            sources = project / "sources"
+            overlay = Path("package/kernel/mac80211/patches/ath11k/100-test.patch")
+            patch = sources / "openwrt" / overlay
+            patch.parent.mkdir(parents=True)
+            patch.write_text("old\n")
+            (sources / "openwrt.commit").write_bytes(git(reference, "cat-file", "commit", "HEAD"))
+            (reference / "base").write_text("patched\n")
+            (sources / "openwrt.patch").write_bytes(git(reference, "diff"))
+            (project / ".gitignore").write_text("/openwrt/\n")
+            commit(project)
+            env = dict(os.environ, JIDU6111_OPENWRT_PROJECT=str(project),
+                       JIDU6111_OPENWRT_REFERENCE=str(reference))
+            command = ["bash", str(SCRIPTS / "bootstrap-source.sh")]
+
+            def run():
+                return subprocess.run(command, env=env, capture_output=True, text=True)
+
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            tree = project / "openwrt"
+            (tree / ".config").touch()
+            for folder in ("build_dir/target-fixture", "build_dir/toolchain-fixture", "staging_dir/host"):
+                (tree / folder).mkdir(parents=True)
+            old_commit = git(project, "rev-parse", "HEAD").decode().strip()
+            patch.write_text("new\n")
+            commit(project)
+            next_commit = git(project, "rev-parse", "HEAD").decode().strip()
+            git(project, "switch", "--detach", old_commit)
+            preflight = subprocess.run([*command, "--check-refresh", next_commit],
+                                       env=env, capture_output=True, text=True)
+            self.assertEqual(preflight.returncode, 0, preflight.stdout + preflight.stderr)
+            self.assertEqual((tree / overlay).read_text(), "old\n")
+            self.assertTrue((tree / "build_dir/target-fixture").exists())
+            self.assertFalse((tree / ".git/jidu6111-refreshing").exists())
+            git(project, "switch", "main")
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((tree / overlay).read_text(), "new\n")
+            self.assertFalse((tree / "build_dir/target-fixture").exists())
+            self.assertTrue((tree / "build_dir/toolchain-fixture").is_dir())
+            self.assertTrue((tree / "staging_dir/host").is_dir())
+            (tree / overlay).write_text("developer edit\n")
+            patch.write_text("newer\n")
+            commit(project)
+            self.assertNotEqual(run().returncode, 0)
+            self.assertEqual((tree / overlay).read_text(), "developer edit\n")
+
+    def test_feed_setup_reuses_exact_local_pin_without_working_tree_edits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / "project"
+            reference = root / "reference/feeds/nicx_monitor"
+            reference.mkdir(parents=True)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", reference, *args], stderr=subprocess.DEVNULL)
+            git("init", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (reference / "recipe").write_text("pinned")
+            git("add", ".")
+            git("commit", "-m", "pin")
+            pin = git("rev-parse", "HEAD").decode().strip()
+            (reference / "recipe").write_text("local edit")
+            (project / "scripts").mkdir(parents=True)
+            shutil.copyfile(SCRIPTS / "prepare-feeds.sh", project / "scripts/prepare-feeds.sh")
+            (project / "sources/feeds").mkdir(parents=True)
+            (project / "sources/feeds.conf").write_text(
+                f"src-git nicx_monitor https://example.invalid/feed.git^{pin}\n")
+            tree = project / "openwrt"
+            (tree / "scripts").mkdir(parents=True)
+            fake = tree / "scripts/feeds"
+            fake.write_text("#!/bin/sh\n[ \"$1 $2\" != 'update nicx_monitor' ]\n")
+            fake.chmod(0o755)
+            env = dict(os.environ, JIDU6111_OPENWRT_REFERENCE=str(root / "reference"))
+            result = subprocess.run(["bash", project / "scripts/prepare-feeds.sh"], env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            clone = tree / "feeds/nicx_monitor"
+            self.assertEqual((clone / "recipe").read_text(), "pinned")
+            self.assertEqual((reference / "recipe").read_text(), "local edit")
+            self.assertFalse((clone / ".git/objects/info/alternates").exists())
 
     def test_bootstrap_reuses_exact_local_merge_and_preserves_edits(self):
         with tempfile.TemporaryDirectory() as temp:
