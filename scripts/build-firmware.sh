@@ -74,13 +74,21 @@ for program in gcc ld make; do
 done
 build_inputs=$(
     printf '%s\n' "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
-    git -C "$project" ls-tree "$commit" -- Makefile config sources scripts .gitignore .gitattributes
+    git -C "$project" ls-tree "$commit" -- Makefile sources scripts .gitignore .gitattributes
     if [[ -n $package_metadata ]]; then sha256sum < "$package_metadata"; fi
     sha256sum /etc/os-release
     for program in gcc ld make; do "$program" --version; done
-    sha256sum < "${BASH_SOURCE[0]}"
+    # The current collector/SDK tooling is also used for historical commits.
+    for script in build-firmware.sh bootstrap-source.sh prepare-feeds.sh configure.sh \
+                  release_storage.py package_build.py firmware_artifacts.py release_workflow.py release_feed.py promotion.py; do
+        sha256sum < "$project/scripts/$script"
+    done
 )
-identity=$(printf '%s\n' "$build_inputs" | sha256sum | cut -d' ' -f1)
+base_identity=$(printf '%s\n' "$build_inputs" | sha256sum | cut -d' ' -f1)
+identity=$(
+    { printf '%s\n' "$base_identity"; git -C "$project" ls-tree "$commit" -- config; } |
+        sha256sum | cut -d' ' -f1
+)
 case "$key" in
     "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
         fail 'Signing keys must stay outside disposable build workspaces.' ;;
@@ -106,16 +114,23 @@ exec {workspace_lock}<"$workspace"
 flock -xn "$workspace_lock" || fail "Build workspace is busy: $workspace"
 [[ "$workspace" -ef /proc/self/fd/$workspace_lock ]] || fail 'Build workspace changed while acquiring its lock.'
 [[ ! -e $workspace/.jidu6111-cleaning ]] || fail 'Workspace cleanup was interrupted; finish cleanup before building.'
+refresh=0
 if [[ -f $workspace/inputs ]]; then
-    [[ $(<"$workspace/inputs") == "$identity" ]] ||
-        fail "Build inputs changed. Preview cleanup with PRIMARY=1, or use CLEAN=1 for an independent build."
-elif [[ -n $(find "$workspace" -mindepth 1 -maxdepth 1 ! -name .jidu6111-owned ! -name .jidu6111-transient ! -name inputs.tmp -print -quit) ]]; then
+    [[ -f $workspace/base-inputs && $(<"$workspace/base-inputs") == "$base_identity" ]] ||
+        fail "Build source, tooling, host or key changed. Preview cleanup with PRIMARY=1, or use CLEAN=1."
+    if [[ $(<"$workspace/inputs") != "$identity" || -e $workspace/config-refresh.json ]]; then
+        [[ $disposable == 0 ]] || fail 'Unexpected disposable workspace configuration change.'
+        refresh=1
+    fi
+elif [[ -n $(find "$workspace" -mindepth 1 -maxdepth 1 ! -name .jidu6111-owned ! -name .jidu6111-transient ! -name inputs.tmp ! -name base-inputs ! -name base-inputs.tmp -print -quit) ]]; then
     fail "The build workspace is not empty and has no input identity: $workspace"
 else
     : > "$workspace/.jidu6111-owned"
     if [[ $disposable == 1 && ${KEEP_FAILED:-0} != 1 ]]; then
         : > "$workspace/.jidu6111-transient"
     fi
+    printf '%s\n' "$base_identity" > "$workspace/base-inputs.tmp"
+    mv -T -- "$workspace/base-inputs.tmp" "$workspace/base-inputs"
     printf '%s\n' "$identity" > "$workspace/inputs.tmp"
     mv -T -- "$workspace/inputs.tmp" "$workspace/inputs"
 fi
@@ -129,7 +144,7 @@ else
 fi
 if (( available < minimum )); then
     if [[ $disposable == 1 ]]; then
-        rm -f -- "$workspace/inputs" "$workspace/.jidu6111-owned" "$workspace/.jidu6111-transient"
+        rm -f -- "$workspace/inputs" "$workspace/base-inputs" "$workspace/.jidu6111-owned" "$workspace/.jidu6111-transient"
         rmdir -- "$workspace"
     fi
     fail "Only $((available / 1024**3)) GiB free at $workspace. This build needs at least $((minimum / 1024**3)) GiB."
@@ -180,8 +195,14 @@ export TMPDIR="$workspace/tmp" XDG_CACHE_HOME="$workspace/cache" CCACHE_DISABLE=
 unset JIDU6111_RADIO JIDU6111_CCACHE
 export MAKEFLAGS= MFLAGS=
 
+if [[ -z ${JIDU6111_OPENWRT_REFERENCE:-} && -d $project/openwrt/.git ]] &&
+   [[ $(git -C "$project/openwrt" rev-parse --is-shallow-repository 2>/dev/null) == false ]]; then
+    export JIDU6111_OPENWRT_REFERENCE="$project/openwrt"
+fi
+
 source="$workspace/source"
 if [[ ! -d $source ]]; then
+    [[ $refresh == 0 ]] || fail 'Configuration refresh requires the original prepared source.'
     checkout=$(mktemp -d "$workspace/checkout.XXXXXXXX")
     git clone --quiet --shared --no-checkout "$project" "$checkout"
     git -C "$checkout" switch --quiet --detach "$commit"
@@ -190,7 +211,13 @@ fi
 source_status=$(git -C "$source" status --porcelain --untracked-files=all)
 [[ -z $source_status ]] || fail 'Prepared firmware repository contains local changes.'
 previous_commit=$(git -C "$source" rev-parse HEAD)
-if [[ $previous_commit != "$commit" ]]; then
+if [[ $previous_commit != "$commit" ]] && ! git -C "$source" merge-base --is-ancestor "$previous_commit" "$commit"; then
+    fail 'The persistent workspace advances only to descendant commits. Use CLEAN=1 for independent or older builds.'
+fi
+if [[ $refresh == 1 ]]; then
+    JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" refresh-config \
+        --workspace "$workspace" --commit "$commit" --identity "$identity" --lock-fd "$workspace_lock"
+elif [[ $previous_commit != "$commit" ]]; then
     # The identity check above includes the build recipes, source and config
     # tree hashes. Only non-build changes may use this path.
     git -C "$source" switch --quiet --detach --no-overwrite-ignore "$commit"
@@ -208,7 +235,8 @@ fi
 if [[ ! -f $workspace/prepared ]]; then
     make -C "$source" feeds
     prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt")
-    printf '%s\n' "$prepared" > "$workspace/prepared"
+    printf '%s\n' "$prepared" > "$workspace/prepared.tmp"
+    mv -T -- "$workspace/prepared.tmp" "$workspace/prepared"
 fi
 if [[ $commit != d2e7f9259b31074846f04d6de1970ac2b9600d1c ]]; then
     bash "$source/scripts/prepare-feeds.sh" --check
@@ -266,7 +294,8 @@ else
     else
         make -C "$source" configure BUILD_RADIO=both CCACHE=0
     fi
-    sha256sum < "$openwrt/.config" > "$workspace/config.sha256"
+    sha256sum < "$openwrt/.config" > "$workspace/config.sha256.tmp"
+    mv -T -- "$workspace/config.sha256.tmp" "$workspace/config.sha256"
 fi
 for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKAGE=y; do
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"
@@ -295,6 +324,8 @@ done
 PATH="$openwrt/staging_dir/host/bin:$PATH" python3 -B "$collector" collect \
     --openwrt "$openwrt" --output "$artifacts" --commit "$commit" "${tool_args[@]}"
 python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$artifacts/release-manifest.json" "$scratch/sdk"
+printf '%s\n' "$build_id" > "$workspace/completed-build.tmp"
+mv -T -- "$workspace/completed-build.tmp" "$workspace/completed-build"
 fi
 mv -nT -- "$artifacts" "$output"
 [[ ! -d $artifacts ]] || fail "Output appeared while building: $output"

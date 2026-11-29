@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 from release_workflow import GitHub, REPO, digest
@@ -77,6 +79,8 @@ def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
                 if not stat.S_ISREG(transient.st_mode) or transient.st_uid != os.getuid():
                     continue
             if name == "current":
+                if (root / name / "config-refresh.json").exists():
+                    raise ValueError("Finish the pending configuration refresh before cleaning the primary workspace")
                 # Record a successful safety check before starting deletion, so an
                 # interrupted cleanup can resume without inspecting half-deleted sources.
                 try:
@@ -99,7 +103,7 @@ def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
     return candidates
 
 
-def verify_primary(workspace):
+def verify_primary(workspace, *, check_config=True):
     source = workspace / "source"
     if not source.exists():
         return
@@ -112,9 +116,9 @@ def verify_primary(workspace):
     if snapshot != (workspace / "prepared").read_text().strip():
         raise ValueError("Primary source or feed trees contain edits. Preserve them before cleanup.")
     config = workspace / "config.sha256"
-    if not config.is_file() or not (openwrt / ".config").is_file() or (
+    if check_config and (not config.is_file() or not (openwrt / ".config").is_file() or (
         digest(openwrt / ".config") != config.read_text().split()[0]
-    ):
+    )):
         raise ValueError("Primary configuration has changes or is incomplete. Preserve and inspect it manually.")
     files = openwrt / "files"
     if {path.relative_to(files).as_posix() for path in files.rglob("*")} != {"etc", "etc/jidu6111-build"}:
@@ -122,6 +126,132 @@ def verify_primary(workspace):
     key = openwrt / "private-key.pem"
     if key.exists() and not key.is_symlink():
         raise ValueError("Primary workspace contains a private key. Move it out before cleanup.")
+
+
+def atomic_text(path, value, *, temporary_dir=None):
+    with tempfile.NamedTemporaryFile(mode="w", dir=temporary_dir or path.parent, prefix=f".{path.name}.", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(value)
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def config_options(config):
+    options = {}
+    for line in config.splitlines():
+        if match := re.fullmatch(r"(CONFIG_[^=]+)=(.*)", line):
+            options[match[1]] = match[2]
+        elif match := re.fullmatch(r"# (CONFIG_\S+) is not set", line):
+            options[match[1]] = "n"
+    return options
+
+
+def config_transition(before, after, packages, kernel_packages=()):
+    old, new = config_options(before), config_options(after)
+    changes = {key for key in old.keys() | new.keys() if old.get(key, "n") != new.get(key, "n")}
+    selections = {"CONFIG_PACKAGE_" + name for name in packages}
+    if (not changes <= selections or any(
+            old.get(key, "n") not in {"y", "m", "n"} or new.get(key, "n") not in {"y", "m", "n"}
+            for key in changes)):
+        raise ValueError("Resolved non-package configuration changed; use a fresh build workspace")
+    kernel_selections = {"CONFIG_PACKAGE_" + name for name in kernel_packages}
+    if all(old.get(key, "n") == "n" and new.get(key, "n") in {"y", "m"} and key not in kernel_selections
+           and not key.startswith("CONFIG_PACKAGE_kmod-") and key != "CONFIG_PACKAGE_kernel"
+           for key in changes):
+        return "incremental"
+    return "clean"
+
+
+
+def package_config_metadata(text):
+    packages, kernel_packages = set(), set()
+    package = None
+    for line in text.splitlines():
+        if line.startswith("Package: "):
+            package = line.removeprefix("Package: ")
+            packages.add(package)
+        elif line.startswith("Source-Makefile: "):
+            package = None
+        elif package and line.startswith("Kernel-Config: "):
+            kernel_packages.add(package)
+    return packages, kernel_packages
+
+def refresh_configuration(workspace, commit, identity):
+    """Advance a sealed workspace only when source and build tooling are unchanged.
+
+    The launcher holds the workspace and download locks and checks the base input
+    fingerprint. Persist one small transaction before touching generated state so
+    an interrupted native clean or seal update can be retried.
+    """
+    source = workspace / "source"
+    openwrt = source / "openwrt"
+    config = openwrt / ".config"
+    pending = workspace / "config-refresh.json"
+    current = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
+    current_identity = (workspace / "inputs").read_text().strip()
+    if not (workspace / "prepared").is_file() or not config.is_file():
+        raise ValueError("Configuration refresh needs a fully prepared workspace")
+    if pending.exists():
+        transaction = json.loads(pending.read_text())
+        if transaction["commit"] != commit or transaction["identity"] != identity:
+            raise ValueError("Resume the pending configuration refresh with its original commit")
+        verify_primary(workspace, check_config=False)
+        if (current not in {transaction["previous_commit"], commit}
+                or current_identity not in {transaction["previous_identity"], identity}
+                or digest(config) not in {transaction["previous_config"], transaction["config_digest"]}
+                or transaction["mode"] not in {"incremental", "clean"}):
+            raise ValueError("Configuration refresh state changed; preserve and inspect the workspace")
+        if sha256(transaction["config"].encode()).hexdigest() != transaction["config_digest"]:
+            raise ValueError("Saved resolved configuration changed")
+    else:
+        verify_primary(workspace)
+        # The previous successful build must still have its exact SDK before
+        # target outputs can be discarded or updated to another build.
+        completed = workspace / "completed-build"
+        if completed.is_file():
+            from package_build import check_sdk
+            build_id = completed.read_text().strip()
+            if not re.fullmatch(r"[0-9a-f]{32}", build_id):
+                raise ValueError("Invalid previous completed build identity")
+            sdk = workspace.parent / "sdk" / build_id
+            from firmware_artifacts import safe_file
+            record = json.loads(safe_file(sdk, "identity.json").read_text())
+            if record["build"]["build_id"] != build_id:
+                raise ValueError("Previous build SDK identity differs")
+            check_sdk(sdk, record["build"])
+        with tempfile.TemporaryDirectory(prefix=".config-preview-", dir=workspace) as temporary:
+            seed = Path(temporary) / "seed"
+            resolved = Path(temporary) / "resolved"
+            seed.write_bytes(subprocess.check_output(
+                ["git", "-C", source, "show", f"{commit}:config/jidu6111.diffconfig"]))
+            subprocess.run(["bash", source / "scripts/configure.sh", "--resolve", seed, resolved], check=True)
+            if digest(config) != (workspace / "config.sha256").read_text().strip():
+                raise ValueError("Configuration preview changed the active configuration")
+            new_config = resolved.read_text()
+            packages, kernel_packages = package_config_metadata((openwrt / "tmp/.packageinfo").read_text())
+            mode = config_transition(config.read_text(), new_config, packages, kernel_packages)
+            transaction = {
+                "commit": commit, "identity": identity, "previous_commit": current,
+                "previous_identity": current_identity, "previous_config": digest(config),
+                "config": new_config, "config_digest": digest(resolved), "mode": mode,
+            }
+        atomic_text(pending, json.dumps(transaction))
+
+    # The native target clean removes stale APKs, indexes and kernel/target
+    # objects while keeping host tools and the cross-toolchain.
+    if transaction["mode"] == "clean":
+        subprocess.run(["make", "-C", openwrt, "clean"], check=True)
+    else:
+        print("Keeping native target state for additive userspace package selection.", flush=True)
+    atomic_text(config, transaction["config"], temporary_dir=openwrt / "tmp")
+    if current != commit:
+        subprocess.run(["git", "-C", source, "switch", "--quiet", "--detach", "--no-overwrite-ignore", commit], check=True)
+    atomic_text(workspace / "config.sha256", transaction["config_digest"] + "\n")
+    atomic_text(workspace / "inputs", identity + "\n")
+    pending.unlink()
 
 
 def report(root, remote):
@@ -165,19 +295,30 @@ def report(root, remote):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("report", "cleanup"))
+    parser.add_argument("operation", choices=("report", "cleanup", "refresh-config"))
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--remote", action="store_true")
     parser.add_argument("--primary", action="store_true")
+    parser.add_argument("--workspace", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--commit", help=argparse.SUPPRESS)
+    parser.add_argument("--identity", help=argparse.SUPPRESS)
+    parser.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         if args.operation == "report":
             report(build_root().absolute(), args.remote)
+        elif args.operation == "refresh-config":
+            if args.workspace != build_root() / "current" or not re.fullmatch(r"[0-9a-f]{40}", args.commit or "") or not re.fullmatch(r"[0-9a-f]{64}", args.identity or ""):
+                raise ValueError("Invalid internal configuration refresh request")
+            if args.lock_fd is None or not os.path.samestat(os.fstat(args.lock_fd), args.workspace.stat()):
+                raise ValueError("Configuration refresh requires the locked workspace descriptor")
+            fcntl.flock(args.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refresh_configuration(args.workspace, args.commit, args.identity)
         else:
             for path in cleanup(build_root(), apply=args.apply, primary=args.primary, automatic=args.auto):
                 print(("Removed" if args.apply else "Would remove") + f" {path}")
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

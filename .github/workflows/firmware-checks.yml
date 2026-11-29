@@ -38,7 +38,7 @@ jobs:
           else
             changed="$RUNNER_TEMP/changed-files"
             git diff --name-only "$BASE" HEAD -- . ':(exclude)*.md' > "$changed"
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|build-firmware|package_build|configure|firmware_artifacts|local-space)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|build-firmware|package_build|configure|firmware_artifacts|local-space|release_storage)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'feed=true' >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq '^(Makefile$|config/|sources/|scripts/|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
@@ -82,12 +82,15 @@ jobs:
           board=CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
           grep -Fx "${board}=y" openwrt/.config
           grep -Fx "${board}-wcss-off=y" openwrt/.config
-          make configure BUILD_RADIO=dual-band
-          grep -Fx "${board}=y" openwrt/.config
-          if grep -Fx "${board}-wcss-off=y" openwrt/.config; then
-            echo 'WCSS-off still enabled in the dual-band build' >&2
+          resolved="$RUNNER_TEMP/jidu-dual-band.config"
+          JIDU6111_RADIO=dual-band bash scripts/configure.sh --resolve "$PWD/config/jidu6111.diffconfig" "$resolved"
+          grep -Fx "${board}=y" "$resolved"
+          if grep -Fx "${board}-wcss-off=y" "$resolved"; then
+            echo 'WCSS-off still enabled in the dual-band configuration' >&2
             exit 1
           fi
+          # A preview must not replace the active dual-variant config.
+          grep -Fx "${board}-wcss-off=y" openwrt/.config
           make configure BUILD_RADIO=wcss-off
           grep -Fx "${board}-wcss-off=y" openwrt/.config
           if grep -Fx "${board}=y" openwrt/.config; then

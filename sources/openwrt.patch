@@ -1440,3 +1440,14 @@ diff --git a/package/Makefile b/package/Makefile
  else
  	mkdir -p $(TARGET_DIR)/tmp
  	$(file >$(TMP_DIR)/opkg_install_list,\
+diff --git a/target/sdk/Makefile b/target/sdk/Makefile
+--- a/target/sdk/Makefile
++++ b/target/sdk/Makefile
+@@ -188,6 +188,6 @@
+ 	-make -C $(SDK_BUILD_DIR)/scripts/config clean
+ 
+ 	(cd $(BUILD_DIR); \
+-		tar -I '$(STAGING_DIR_HOST)/bin/zstd -T0 --ultra -20' -cf $@ $(SDK_NAME) \
++		tar -I '$(STAGING_DIR_HOST)/bin/zstd $(if $(JIDU6111_SDK_ZSTD),$(JIDU6111_SDK_ZSTD),-T0 --ultra -20)' -cf $@ $(SDK_NAME) \
+ 		--mtime="$(shell date --date=@$(SOURCE_DATE_EPOCH))"; \
+ 	)

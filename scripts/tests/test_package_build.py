@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 import sys
 import tempfile
@@ -61,3 +62,96 @@ class PackageBuildTests(unittest.TestCase):
             (kernel / ".vermagic").write_text("eba97b3f0429a487f7b0fdcbc66d5e11")
             with self.assertRaisesRegex(ValueError, "Prepared kernel ABI"):
                 verify_kernel(root, self.stable["kernel"])
+
+
+class SDKRetentionTests(unittest.TestCase):
+    def test_pruning_preserves_active_promotions_drafts_current_and_unknown_sdks(self):
+        from copy import deepcopy
+        from unittest.mock import Mock
+        from package_build import prune_retired_sdks
+        from release_workflow import MANAGED, MANIFEST
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk_root = root / "sdk"
+            sdk_root.mkdir(mode=0o700)
+            recovery = root / "recovery"
+            recovery.mkdir()
+            current = root / "current/source/openwrt/files/etc"
+            current.mkdir(parents=True)
+            old_id, promoted_id, draft_id, current_id, unknown_id = (
+                char * 32 for char in "abcde"
+            )
+            (current / "jidu6111-build").write_text("build_id=" + current_id + "\n")
+            (root / "current/completed-build").write_text(current_id)
+            documents = {}
+
+            def document(build_id, commit):
+                result = deepcopy(LEGACY)
+                result["schema"] = 1
+                result["source_commit"] = commit
+                result["build"]["build_id"] = build_id
+                result["assets"] = {"firmware.bin": {
+                    "size": 8, "sha256": sha256(b"firmware").hexdigest()
+                }}
+                return result
+
+            def sdk(build_id, commit, tag=None):
+                doc = document(build_id, commit)
+                folder = sdk_root / build_id
+                folder.mkdir()
+                archives = ("sdk.tar.zst", "recipes.tar.zst")
+                for name in archives:
+                    (folder / name).write_text(name)
+                (folder / "identity.json").write_text(json.dumps({
+                    "build": identity(doc),
+                    "artifacts": {name: digest(folder / name) for name in archives},
+                }))
+                if tag:
+                    archive = recovery / tag
+                    archive.mkdir()
+                    (archive / MANIFEST).write_text(json.dumps(doc))
+                    (archive / "firmware.bin").write_bytes(b"firmware")
+                    documents[tag] = doc
+                return doc
+
+            sdk(old_id, "a" * 40, "v1.1.0-dev.1")
+            promoted = sdk(promoted_id, "b" * 40, "v1.1.0-dev.2")
+            staged = sdk(draft_id, "c" * 40, "v1.1.0-dev.3")
+            sdk(current_id, "d" * 40, "v1.1.0-dev.4")
+            sdk(unknown_id, "e" * 40)
+
+            def release(doc, tag, number, *, draft=False, development=False):
+                documents[tag] = doc
+                data = json.dumps(doc).encode()
+                return {
+                    "id": number, "tag_name": tag, "target_commitish": doc["source_commit"],
+                    "draft": draft, "prerelease": development, "immutable": not draft,
+                    "body": MANAGED,
+                    "assets": [{"id": number, "name": MANIFEST, "state": "uploaded",
+                                "size": len(data), "digest": "sha256:" + sha256(data).hexdigest(),
+                                "download_count": 0}],
+                }
+
+            entries = [
+                release(promoted, "v1.1.0", 1),
+                release(staged, "v1.2.0-dev.1", 2, draft=True, development=True),
+                release(document("f" * 32, "f" * 40), "v1.1.0-dev.5", 3, development=True),
+            ]
+            github = Mock()
+            github.releases.side_effect = lambda: deepcopy(entries)
+            github.tag_commit.side_effect = lambda tag: documents[tag]["source_commit"]
+
+            def download(entry, folder, pattern):
+                (folder / MANIFEST).write_text(json.dumps(documents[entry["tag_name"]]))
+                # Reading immutable assets can change counters but not their identity.
+                next(item for item in entries if item["id"] == entry["id"])["assets"][0]["download_count"] += 1
+            github.download.side_effect = download
+
+            self.assertEqual(prune_retired_sdks(root, github), [sdk_root / old_id])
+            self.assertTrue((sdk_root / old_id).is_dir())
+            self.assertEqual(prune_retired_sdks(root, github, apply=True), [sdk_root / old_id])
+            self.assertFalse((sdk_root / old_id).exists())
+            self.assertEqual({path.name for path in sdk_root.iterdir()},
+                             {promoted_id, draft_id, current_id, unknown_id})
+            self.assertTrue((recovery / "v1.1.0-dev.1/firmware.bin").is_file())

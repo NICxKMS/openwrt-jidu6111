@@ -134,3 +134,118 @@ class ScratchCleanupTests(unittest.TestCase):
                 self.assertTrue(retained.exists())
             finally:
                 os.close(fd)
+
+
+class ConfigurationRefreshTests(unittest.TestCase):
+    def test_only_known_additive_userspace_packages_reuse_target_objects(self):
+        from release_storage import config_transition, package_config_metadata
+        packages, kernel = package_config_metadata(
+            "Package: demo\nPackage: driver\nKernel-Config: CONFIG_DRIVER=y\nPackage: kmod-test\n"
+        )
+        old = 'CONFIG_GCC_VERSION="14"\n# CONFIG_PACKAGE_demo is not set\n'
+        self.assertEqual(config_transition(old, old.replace("# CONFIG_PACKAGE_demo is not set", "CONFIG_PACKAGE_demo=m"), packages, kernel), "incremental")
+        self.assertEqual(config_transition(old, old + "CONFIG_PACKAGE_driver=m\n", packages, kernel), "clean")
+        self.assertEqual(config_transition(old, old + "CONFIG_PACKAGE_kmod-test=m\n", packages, kernel), "clean")
+        self.assertEqual(config_transition(old + "CONFIG_PACKAGE_demo=y\n", old, packages, kernel), "clean")
+        with self.assertRaisesRegex(ValueError, "non-package"):
+            config_transition(old, old.replace('"14"', '"15"'), packages, kernel)
+        with self.assertRaisesRegex(ValueError, "non-package"):
+            config_transition(old, old + "CONFIG_PACKAGE_demo_SPECIAL=y\n", packages, kernel)
+
+    def test_refresh_resumes_after_interrupted_clean_and_keeps_toolchain(self):
+        import subprocess
+        from release_storage import refresh_configuration
+        from release_workflow import digest
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "current"
+            source = workspace / "source"
+            tree = source / "openwrt"
+            (tree / "tmp").mkdir(parents=True)
+            (tree / "build_dir/toolchain").mkdir(parents=True)
+            (tree / "build_dir/toolchain/compiler").touch()
+            (tree / "bin").mkdir()
+            (tree / "bin/stale.apk").touch()
+            (tree / "tmp/.packageinfo").write_text("Package: demo\n")
+            config = tree / ".config"
+            old = "CONFIG_GCC_VERSION=14\nCONFIG_PACKAGE_demo=m\n"
+            new = "CONFIG_GCC_VERSION=14\n# CONFIG_PACKAGE_demo is not set\n"
+            config.write_text(old)
+            (workspace / "inputs").write_text("a" * 64 + "\n")
+            (workspace / "config.sha256").write_text(digest(config) + "\n")
+            (source / "config").mkdir()
+            (source / "scripts").mkdir()
+            (source / ".gitignore").write_text("/openwrt\n")
+            (source / "scripts/configure.sh").write_text('#!/bin/bash\ncp "$2" "$3"\n')
+            seed = source / "config/jidu6111.diffconfig"
+            seed.write_text(old)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", source, *args], stderr=subprocess.DEVNULL)
+            git("init", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("add", ".")
+            git("commit", "-m", "old")
+            old_commit = git("rev-parse", "HEAD").decode().strip()
+            seed.write_text(new)
+            git("add", "config")
+            git("commit", "-m", "new")
+            commit = git("rev-parse", "HEAD").decode().strip()
+            git("switch", "--detach", old_commit)
+            # Native clean fixture fails once, then succeeds on retry.
+            (tree / "Makefile").write_text(
+                "clean:\n\t@if [ ! -e tmp/failed ]; then touch tmp/failed; exit 1; fi\n"
+                "\t@rm -f bin/stale.apk\n"
+            )
+            (tree / ".gitignore").write_text("/tmp\n/build_dir\n/bin\n/.config\n/files\n/feeds.conf\n/package/feeds\n")
+            (tree / "feeds.conf").touch()
+            (tree / "package/feeds").mkdir(parents=True)
+            (tree / "files/etc").mkdir(parents=True)
+            (tree / "files/etc/jidu6111-build").write_text("fixture")
+            def inner_git(*args):
+                return subprocess.check_output(["git", "-C", tree, *args], stderr=subprocess.DEVNULL)
+            inner_git("init", "-b", "main")
+            inner_git("config", "user.name", "Fixture")
+            inner_git("config", "user.email", "fixture@example.invalid")
+            inner_git("add", ".")
+            inner_git("commit", "-m", "pinned OpenWrt")
+            script = Path(__file__).resolve().parents[1] / "prepare-feeds.sh"
+            snapshot = subprocess.check_output(["bash", script, "--snapshot", tree], text=True)
+            (workspace / "prepared").write_text(snapshot)
+            with self.assertRaises(subprocess.CalledProcessError):
+                refresh_configuration(workspace, commit, "b" * 64)
+            self.assertTrue((workspace / "config-refresh.json").exists())
+            self.assertEqual(config.read_text(), old)
+            self.assertTrue((tree / "bin/stale.apk").exists())
+            refresh_configuration(workspace, commit, "b" * 64)
+            self.assertEqual(config.read_text(), new)
+            self.assertEqual((workspace / "inputs").read_text().strip(), "b" * 64)
+            self.assertEqual((workspace / "config.sha256").read_text().strip(), digest(config))
+            self.assertFalse((workspace / "config-refresh.json").exists())
+            self.assertFalse((tree / "bin/stale.apk").exists())
+            self.assertTrue((tree / "build_dir/toolchain/compiler").exists())
+            self.assertEqual(git("rev-parse", "HEAD").decode().strip(), commit)
+
+            # An additive userspace change must not run native clean again.
+            (tree / "bin/keep.apk").touch()
+            seed.write_text(old)
+            git("add", "config")
+            git("commit", "-m", "add userspace package")
+            next_commit = git("rev-parse", "HEAD").decode().strip()
+            git("switch", "--detach", commit)
+            (tree / "tmp/failed").unlink()
+            refresh_configuration(workspace, next_commit, "c" * 64)
+            self.assertFalse((tree / "tmp/failed").exists())
+            self.assertTrue((tree / "bin/keep.apk").exists())
+            self.assertEqual(config.read_text(), old)
+
+            seed.write_text(old.replace("VERSION=14", "VERSION=15"))
+            git("add", "config")
+            git("commit", "-m", "incompatible compiler config")
+            incompatible = git("rev-parse", "HEAD").decode().strip()
+            git("switch", "--detach", next_commit)
+            with self.assertRaisesRegex(ValueError, "non-package"):
+                refresh_configuration(workspace, incompatible, "d" * 64)
+            self.assertEqual(config.read_text(), old)
+            self.assertTrue((tree / "bin/keep.apk").exists())
+            self.assertFalse((workspace / "config-refresh.json").exists())

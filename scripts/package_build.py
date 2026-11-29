@@ -16,7 +16,8 @@ import tempfile
 from firmware_artifacts import command, output_json, safe_file
 from release_feed import extract_feed
 from release_storage import build_root, cleanup
-from release_workflow import GitHub, REPO, TAGS, active_release, digest, eligible, remote_assets
+from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
+                              digest, eligible, remote_assets, verify_local, version_key)
 
 LEGACY = {
     "source_commit": "d2e7f9259b31074846f04d6de1970ac2b9600d1c",
@@ -73,6 +74,22 @@ def verify_kernel(openwrt, expected, kernel_config=None):
         raise ValueError("Prepared kernel configuration differs from the release")
 
 
+@contextmanager
+def sdk_lock(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Use a private SDK directory (chmod 700)")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(info, root.stat()):
+            raise ValueError("SDK directory changed while acquiring its lock")
+        yield
+    finally:
+        os.close(fd)
+
+
 def archive(openwrt, metadata, root):
     document = json.loads(metadata.read_text())
     expected = identity(document)
@@ -83,7 +100,19 @@ def archive(openwrt, metadata, root):
     verify_kernel(openwrt, expected["kernel"], kernel_config)
     if command(openwrt / "scripts/getver.sh", cwd=openwrt, text=True).strip() != expected["firmware_revision"]:
         raise ValueError("Prepared OpenWrt revision differs from the release")
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with sdk_lock(root):
+        archive_locked(openwrt, expected, root)
+
+
+def archive_locked(openwrt, expected, root):
+    # All archive writers serialize on the directory inode. Reap only staging
+    # from interrupted operations that this builder explicitly marked.
+    for path in root.glob(".sdk-*"):
+        if not re.fullmatch(r"\.sdk-[a-z0-9_]{8}", path.name) or path.is_symlink() or not path.is_dir():
+            continue
+        marker = path / ".jidu6111-owned"
+        if marker.is_file() and not marker.is_symlink() and marker.stat().st_uid == os.getuid():
+            shutil.rmtree(path)
     destination = root / expected["build_id"]
     if destination.exists():
         check_sdk(destination, expected)
@@ -91,10 +120,11 @@ def archive(openwrt, metadata, root):
         return
     sdk_dir = openwrt / "bin/targets" / expected["target"]
     with tempfile.TemporaryDirectory(prefix=".sdk-", dir=root) as scratch:
+        (Path(scratch) / ".jidu6111-owned").touch()
         staging = Path(scratch) / "sdk"
         staging.mkdir()
         try:
-            subprocess.run(["make", "-C", openwrt, "target/sdk/compile"], check=True)
+            subprocess.run(["make", "-C", openwrt, "JIDU6111_SDK_ZSTD=-T2 -8", "target/sdk/compile"], check=True)
             sdk, = sdk_dir.glob("*-sdk-*.tar.zst")
             shutil.move(sdk, staging / "sdk.tar.zst")
             kernel_dir, = openwrt.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/.vermagic")
@@ -112,6 +142,8 @@ def archive(openwrt, metadata, root):
 
 
 def check_sdk(directory, expected):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Invalid SDK directory")
     record = json.loads(safe_file(directory, "identity.json").read_text())
     if record["build"] != expected or set(record["artifacts"]) != {"sdk.tar.zst", "recipes.tar.zst"}:
         raise ValueError("Local SDK belongs to a different firmware build")
@@ -238,11 +270,21 @@ def compile_package(args):
             sdk = root / "sdk" / expected["build_id"]
             if not sdk.exists():
                 launcher = Path(__file__).with_name("build-firmware.sh")
+                project = launcher.resolve().parents[1]
+                commit = expected["source_commit"]
+                if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                    raise ValueError("Invalid release source commit")
+                if subprocess.run(["git", "-C", project, "cat-file", "-e", f"{commit}^{{commit}}"],
+                                  capture_output=True).returncode:
+                    subprocess.run(["git", "-C", project, "fetch", "--no-tags",
+                                    f"https://github.com/{REPO}.git", commit], check=True)
                 reconstruction = staging / "reconstructed"
                 subprocess.run(["bash", launcher, "--commit", expected["source_commit"], "--output", reconstruction,
                                 "--signing-key", key, "--jobs", args.jobs, "--package-metadata", manifest], check=True)
-                sdk.parent.mkdir(mode=0o700, exist_ok=True)
-                (reconstruction / expected["build_id"]).rename(sdk)
+                with sdk_lock(sdk.parent):
+                    # A release build may have produced the same SDK meanwhile.
+                    if not sdk.exists():
+                        (reconstruction / expected["build_id"]).rename(sdk)
             check_sdk(sdk, expected)
             build_supplement(args, sdk, staging, tag, expected, feed, key, public)
 
@@ -261,7 +303,12 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     feeds = [f"src-link base {recipes / 'package'}"]
     feeds += [f"src-link {path.name} {path}" for path in sorted((recipes / "feeds").iterdir())]
     (source / "feeds.conf").write_text("\n".join(feeds) + "\n")
-    cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or build_root() / "downloads").resolve()
+    root = build_root()
+    cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads").resolve()
+    if cache.is_relative_to(root):
+        parts = cache.relative_to(root).parts
+        if parts and (parts[0] == "current" or parts[0].startswith(("build.", "package."))):
+            raise ValueError("Shared downloads must stay outside disposable build workspaces")
     cache.mkdir(parents=True, exist_ok=True)
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
         raise ValueError("Use a simple download-cache path owned by your account")
@@ -360,6 +407,128 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files):
     print(f"Signed {tag} supplemental feed at {args.output}. Installation is a separate operation.")
 
 
+
+def retained_release_ids(github, entries, scratch):
+    """Protect every public or staged release, including exact-byte promotions."""
+    retained = set()
+    for entry in entries:
+        tag = entry["tag_name"]
+        if tag == "v1.0.0" and not entry.get("draft"):
+            if github.tag_commit(tag) != LEGACY["source_commit"]:
+                raise ValueError("Original Stable tag changed; cannot safely prune SDKs")
+            retained.add(LEGACY["build"]["build_id"])
+            continue
+        assets = remote_assets(entry)
+        asset = assets[MANIFEST]
+        if asset["size"] > MANIFEST_LIMIT:
+            raise ValueError("Release manifest exceeds the size limit")
+        directory = scratch / str(entry["id"])
+        directory.mkdir()
+        manifest = download_asset(github, entry, directory, MANIFEST, asset)
+        document = json.loads(manifest.read_text())
+        # A draft can have no tag yet; its exact source is recorded in the manifest.
+        if document["schema"] != 1 or document["source_commit"] != entry["target_commitish"]:
+            raise ValueError("Release manifest differs from its recorded source")
+        if not entry.get("draft") and github.tag_commit(tag) != document["source_commit"]:
+            raise ValueError("Release tag differs from the manifest")
+        retained.add(identity(document)["build_id"])
+    return retained
+
+
+
+def release_state(entries):
+    # Download counters and ordering can change while we read immutable assets.
+    return {
+        entry["id"]: (
+            entry["tag_name"], entry["target_commitish"], entry.get("draft"),
+            entry.get("prerelease"), entry.get("immutable"), entry.get("body"),
+            sorted((asset["id"], asset["name"], asset["state"], asset["size"], asset.get("digest"))
+                   for asset in entry["assets"]),
+        )
+        for entry in entries
+    }
+
+def prune_retired_sdks(root, github, *, apply=False):
+    """Only remove a known retired Development SDK with verified offline assets.
+
+    Unknown SDKs can be unpublished candidates. Never age them out by timestamp.
+    A public release, staged candidate or current workspace protects its SDK.
+    """
+    sdk_root = root / "sdk"
+    recovery = root / "recovery"
+    if not sdk_root.is_dir() or not recovery.is_dir():
+        return []
+    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise ValueError("Use a private build root (chmod 700)")
+    with (root / "package.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = root / "current"
+        current_fd = None
+        try:
+            if current.exists():
+                current_fd = os.open(current, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                fcntl.flock(current_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not os.path.samestat(os.fstat(current_fd), current.stat()):
+                    raise ValueError("Current workspace changed while acquiring its lock")
+            with sdk_lock(sdk_root):
+                candidates = []
+                for folder in sorted(recovery.iterdir()):
+                    if folder.is_symlink() or not folder.is_dir() or not TAGS["development"].fullmatch(folder.name):
+                        continue
+                    manifest = folder / MANIFEST
+                    if not manifest.is_file() or manifest.is_symlink() or manifest.stat().st_size > MANIFEST_LIMIT:
+                        continue
+                    document = json.loads(manifest.read_text())
+                    expected = identity(document)
+                    sdk = sdk_root / expected["build_id"]
+                    if sdk.is_dir() and not sdk.is_symlink():
+                        candidates.append((folder, expected, sdk))
+                if not candidates:
+                    return []
+                entries = github.releases()
+                successor = active_release(entries, "development")
+                if successor is None:
+                    return []
+                live_tags = {entry["tag_name"] for entry in entries}
+                with tempfile.TemporaryDirectory(prefix="sdk-prune.", dir=root) as temporary:
+                    retained = retained_release_ids(github, entries, Path(temporary))
+                marker = current / "source/openwrt/files/etc/jidu6111-build"
+                if marker.is_file():
+                    retained.update(line.removeprefix("build_id=") for line in marker.read_text().splitlines()
+                                    if line.startswith("build_id="))
+                completed = current / "completed-build"
+                if completed.is_file():
+                    retained.add(completed.read_text().strip())
+                removed = []
+                for folder, expected, sdk in candidates:
+                    if (folder.name in live_tags or expected["build_id"] in retained
+                            or version_key(folder.name) >= version_key(successor["tag_name"])):
+                        continue
+                    if github.tag_commit(folder.name) != expected["source_commit"]:
+                        raise ValueError("Retired tag differs from its recovery manifest")
+                    # Check the offline recovery assets before removing a package-build archive.
+                    if identity(verify_local(folder, expected["source_commit"])) != expected:
+                        raise ValueError("Recovery identity changed")
+                    check_sdk(sdk, expected)
+                    if {path.name for path in sdk.iterdir()} != {"identity.json", "sdk.tar.zst", "recipes.tar.zst"}:
+                        raise ValueError(f"SDK contains unexpected local files: {sdk}")
+                    # A late draft/promotion must not turn this SDK into a live dependency.
+                    if release_state(github.releases()) != release_state(entries):
+                        raise ValueError("GitHub releases changed during SDK pruning; retry")
+                    if apply:
+                        # Move the exact SDK out of the active namespace before
+                        # deleting it. The archive writer can reap interrupted scratch.
+                        with tempfile.TemporaryDirectory(prefix=".sdk-", dir=sdk_root) as temporary:
+                            disposable = Path(temporary)
+                            (disposable / ".jidu6111-owned").touch()
+                            sdk.rename(disposable / "sdk")
+                    removed.append(sdk)
+                    retained.add(expected["build_id"])
+                return removed
+        finally:
+            if current_fd is not None:
+                os.close(current_fd)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="operation", required=True)
@@ -369,6 +538,8 @@ def main():
     archive_parser = subs.add_parser("archive")
     for name in ("openwrt", "metadata", "root"):
         archive_parser.add_argument(name, type=Path)
+    prune = subs.add_parser("prune-retired")
+    prune.add_argument("--apply", action="store_true")
     build = subs.add_parser("build")
     build.add_argument("--channel", choices=("stable", "development"), required=True)
     build.add_argument("--tag")
@@ -383,6 +554,9 @@ def main():
             configure(args.metadata, args.openwrt)
         elif args.operation == "archive":
             archive(args.openwrt, args.metadata, args.root)
+        elif args.operation == "prune-retired":
+            for path in prune_retired_sdks(build_root(), GitHub(REPO), apply=args.apply):
+                print(("Removed" if args.apply else "Would remove") + f" {path}")
         else:
             compile_package(args)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
