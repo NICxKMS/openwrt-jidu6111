@@ -147,6 +147,28 @@ class PackageDashboardTests(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertFalse(job["success"])
 
+    def test_lost_apk_exit_cannot_be_cleared_by_inventory_refresh(self):
+        status, preview = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        original = self.remote
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                kwargs["on_output"](self.plan)
+                self.installed = {**self.installed, "htop": {"version": "1.0-r1"}}
+                return 255
+            return original(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_dashboard.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": preview["id"]})
+        self.assertEqual(status, 202)
+        self.assertEqual(job["state"], "unverified")
+        self.assertIsNone(job["success"])
+        status, catalog = self.dashboard.refresh_catalog()
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["job"]["state"], "unverified")
+        self.assertEqual(self.dashboard.review({"names": ["htop"]})[0], 409)
+
     def test_successful_apk_is_unverified_until_inventory_can_be_read(self):
         status, preview = self.dashboard.review({"names": ["htop"]})
         self.assertEqual(status, 200)

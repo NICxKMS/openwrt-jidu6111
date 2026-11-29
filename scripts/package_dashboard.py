@@ -249,6 +249,12 @@ class Dashboard:
     def reconcile_inventory(self):
         # Called with state_lock held after a successful installed-package read.
         job = self.job
+        if job["apk_exit"] is None:
+            # The SSH client may have stopped while APK is still running on
+            # the router. A read-only inventory cannot prove completion.
+            job.update(state="unverified", success=None,
+                       message="APK exit status was lost. Check the router, then restart this installer before retrying.")
+            return
         plan = self.install_plan
         matched = (versions(self.installed) == expected_inventory(plan["snapshot"], plan["changes"])
                    and apk_operations(job["output"]) == apk_operations(plan["output"]))
@@ -263,6 +269,7 @@ class Dashboard:
 
     def run_install(self, names):
         code = None
+        attempted = False
         verified = False
         try:
             plan = self.install_plan
@@ -273,6 +280,7 @@ class Dashboard:
             if check.returncode or check.stdout != plan["output"]:
                 raise ValueError("Installation plan changed before execution.")
             pinned = [f"{name}={self.available[name]['version']}" for name in names]
+            attempted = True
             result = self.remote(
                 [*self.apk, "--progress=no", "add", "--", *pinned],
                 on_output=self.append_output, timeout=900,
@@ -285,9 +293,15 @@ class Dashboard:
             self.append_output(f"\n{error}\n")
         with self.state_lock:
             self.job.update(apk_exit=code, finished=time.time())
-            if verified:
+            if not attempted:
+                self.job.update(state="finished", success=False,
+                                message="The installation did not start. Refresh and review the packages again.")
+            elif code is None:
+                self.job.update(state="unverified", success=None,
+                                message="APK exit status was lost. Check the router, then restart this installer before retrying.")
+            elif verified:
                 self.reconcile_inventory()
-            elif code not in (None, 0):
+            elif code != 0:
                 self.job.update(
                     state="finished", success=False,
                     message="APK reported an error. Select Refresh to check the installed packages.",
