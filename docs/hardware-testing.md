@@ -28,6 +28,25 @@ Compare identical client hardware, radio settings, workload and traffic conditio
 
 For intermittent failures or suspected memory growth, use an extended representative observation (for example 72 hours). Duration alone is not evidence of stability.
 
+## Read-only diagnostic collection
+
+From an authorized router shell, collect the relevant counters at idle and during representative load:
+
+```sh
+ubus call system board
+cat /rom/etc/jidu6111-build
+apk info -v kernel
+cat /proc/meminfo
+cat /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io
+cat /proc/interrupts
+cat /proc/softirqs
+ip -s link
+iw dev
+logread
+```
+
+Compare interrupt and interface counters over a known interval rather than using cumulative counts as rates. Inspect RX queue steering settings and Wi-Fi station counters for the actual configured interfaces. Sanitize logs, network identifiers, addresses and configuration before publishing results. Kernel allocation profiling is a configurable diagnostic capability, not an enabled-by-default requirement.
+
 ## Stable evidence
 
 Stable promotion requires confirmed production installation and a completed functional or stability test with all required check categories passing. Supply a sanitized JSON report to `make promote`. The alternate image has its own build-verification status; do not transfer hardware results between variants.

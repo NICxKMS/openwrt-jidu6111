@@ -62,6 +62,18 @@ python3 scripts/install-packages.py --router 192.168.50.1 \
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
+## AdGuard Home first-run setup
+
+The pinned recipe restricts the unconfigured web setup listener to router loopback on port 3000. After installing the matching signed supplement, use an authorized SSH tunnel:
+
+```sh
+ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 root@192.168.50.1
+```
+
+Open `http://127.0.0.1:3000` on the computer while the tunnel is running. Select an appropriate management binding and DNS port during setup. Keep dnsmasq for DHCP and avoid conflicts between DNS listeners. Restrict administrative access to trusted networks. The loopback restriction applies to the unconfigured setup wizard; subsequent listeners follow the service configuration.
+
+The [patch catalog](patches.md) also documents collectd's shared RRD mutex and the other package-level changes.
+
 ## Manual and offline installation
 
 To extract a verified release feed into an existing directory:

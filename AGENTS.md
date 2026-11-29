@@ -8,7 +8,7 @@
 
 ## Correctness and release safety
 
-- Pin OpenWrt, feeds and official compiler/tool layers. Review effective source changes, patch order, board calibration, driver interfaces and recovery behavior. Maintain the patch inventory and upstream attribution.
+- Pin OpenWrt, feeds and official compiler/tool layers. Review effective source changes, patch order, board calibration, driver interfaces and recovery behavior. Maintain the patch inventory, [patch catalog](docs/patches.md) and upstream attribution.
 - Preserve board, target, architecture, full kernel APK version, exact build identity and signing trust. Never disclose private keys or disable signature or board validation.
 - Stable is the exact production installation; Development is the active prerelease. Promote tested bytes, not a rebuild. Preserve verified recovery assets and immutable source tags.
 - Never flash, alter router settings or publish releases without authorization. Retain recoverability and public-safe evidence.

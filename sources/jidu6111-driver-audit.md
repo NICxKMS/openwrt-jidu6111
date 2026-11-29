@@ -10,6 +10,8 @@ Both profiles use the JIDU6111 board ID and matching IPQ9574/QCN9074 board data,
 
 Board data matches the model-specific [firmware contribution](https://github.com/openwrt/firmware_qca-wireless/pull/193). Preserve device identity, MAC assignment, calibration and NAND recovery. The redistribution notices are in [licenses](licenses/).
 
+The [complete patch catalog](../docs/patches.md) documents every inventory entry, the main overlay and device-specific files.
+
 ## Integrated fixes and provenance
 
 | Area | Changes and sources |

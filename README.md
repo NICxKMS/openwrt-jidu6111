@@ -36,6 +36,12 @@ WCSS-off disables the integrated radio and its WCSS reserved-memory region. Actu
 
 Build AdGuard Home, collectd/RRD statistics and extra disk utilities on demand against the matching firmware SDK. The [package guide](docs/packages.md) explains installation, trust and supplemental packages. [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) supplies its router packages through a pinned feed.
 
+## Firmware engineering
+
+The source integration includes Qualcomm PPE/EDMA fixes, ath11k firmware-recovery and IRQ lifecycle fixes, bounded wireless buffers, RAM-scaled transmit queues, Wi-Fi management and roaming fixes, DHCP handling, kernel diagnostics, packet-steering hotplug and targeted package fixes.
+
+See the [complete patch catalog](docs/patches.md) for every included patch, the board-data and device-tree additions, and the main OpenWrt overlay. See [platform and driver support](sources/jidu6111-driver-audit.md) for upstream provenance. The changes target correctness, recoverability and resource use; hardware results must be recorded for the exact tested build.
+
 ## Install safely
 
 1. Confirm the case label and run `ubus call system board`. Use these images only on the supported JIDU6111 board. If the board ID does not match, stop and consult the [device installation guide](https://github.com/openwrt/openwrt/pull/26498); never force an incompatible sysupgrade.
@@ -84,6 +90,7 @@ Use the actual router address. The dashboard selects the matching signed release
 | [Packages](docs/packages.md) | Browser installer, SDK compilation, supplemental feeds and signing |
 | [Release operations](docs/release-operations.md) | Versioning, GitHub setup, publication, promotion and retention |
 | [Hardware testing](docs/hardware-testing.md) | Acceptance checks, measurements and evidence |
+| [Patch catalog](docs/patches.md) | Complete patch inventory, board files, overlay changes and resource policies |
 | [Driver and board support](sources/jidu6111-driver-audit.md) | Supported platform, patches and upstream provenance |
 | [Contributor instructions](AGENTS.md) | Engineering and review rules |
 
