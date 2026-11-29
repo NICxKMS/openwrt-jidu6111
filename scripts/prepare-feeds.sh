@@ -2,6 +2,23 @@
 set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+if [[ ${1:-} == --snapshot ]]; then
+    # Ignore generated files but capture downstream patches, recipe edits and untracked source.
+    cd "${2:?Select a prepared OpenWrt tree}"
+    shopt -s nullglob
+    {
+        for tree in . feeds/*/.git; do
+            tree=${tree%/.git}
+            printf '%s\n' "$tree"
+            git -C "$tree" rev-parse HEAD
+            git -C "$tree" diff --no-ext-diff --binary HEAD
+            (cd "$tree"; git ls-files -z --others --exclude-standard |
+                tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
+        done
+        find package/feeds -type l -printf '%P %l\n' | LC_ALL=C sort
+    } | sha256sum | cut -d' ' -f1
+    exit
+fi
 cd "$project/openwrt"
 shopt -s nullglob
 check_only=${1:-}

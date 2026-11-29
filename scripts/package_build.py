@@ -1,0 +1,362 @@
+"""Build a supplemental APK feed with the SDK for one published firmware build."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from firmware_artifacts import command, output_json, safe_file
+from release_feed import extract_feed
+from release_storage import build_root
+from release_workflow import GitHub, REPO, TAGS, active_release, digest, eligible, remote_assets
+
+LEGACY = {
+    "source_commit": "d2e7f9259b31074846f04d6de1970ac2b9600d1c",
+    "build": {
+        "build_id": "legacy-v1.0.0",
+        "board": "jiorouter,ax6000-jidu6111",
+        "target": "qualcommbe/ipq95xx",
+        "architecture": "aarch64_cortex-a53",
+        "kernel": "6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1",
+        "key_sha256": "61cefccbed48410fdff2fb4c3cad40e03676439b17ac9058ae71c6ec614b5420",
+        "firmware_revision": "r0+38470-c3af7ee2f2",
+        "feed": "jidu6111-6.18.60-apk-feed.tar.gz",
+    },
+}
+
+
+def identity(document):
+    build = document["build"]
+    if (build["board"], build["target"], build["architecture"]) != (
+        "jiorouter,ax6000-jidu6111", "qualcommbe/ipq95xx", "aarch64_cortex-a53"
+    ):
+        raise ValueError("Unexpected JIDU6111 package build target")
+    if not re.fullmatch(r"[0-9a-f]{32}|legacy-v1\.0\.0", build["build_id"]):
+        raise ValueError("Invalid firmware build ID")
+    return {name: build[name] for name in LEGACY["build"] if name != "feed"} | {
+        "source_commit": document["source_commit"],
+        "config_sha256": build.get("config_sha256"),
+    }
+
+
+def configure(metadata, openwrt):
+    document = json.loads(metadata.read_text())
+    if document == LEGACY:
+        config = (openwrt.parent / "config/jidu6111.diffconfig").read_text()
+        config = re.sub(r"^CONFIG_(?:CCACHE|BUILD_LOG)=y$", "", config, flags=re.M)
+    else:
+        info = safe_file(metadata.parent, document["build"]["buildinfo"])
+        config = json.loads(info.read_text())["resolved_config"]
+        if sha256(config.encode()).hexdigest() != document["build"]["config_sha256"]:
+            raise ValueError("Saved OpenWrt configuration fingerprint differs from the release")
+        config = config.replace("${OPENWRT_DIR}", str(openwrt))
+    (openwrt / ".config").write_text(config)
+    subprocess.run(["make", "-C", openwrt, "defconfig"], check=True)
+
+
+def verify_kernel(openwrt, expected, kernel_config=None):
+    configs = list(openwrt.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/.vermagic"))
+    if len(configs) != 1 or configs[0].read_text().strip() != expected.split("~")[1].rsplit("-r", 1)[0]:
+        raise ValueError("Prepared kernel ABI differs from the release")
+    if kernel_config is not None and configs[0].with_name(".config").read_text().replace(
+        str(openwrt), "${OPENWRT_DIR}"
+    ) != kernel_config:
+        raise ValueError("Prepared kernel configuration differs from the release")
+
+
+def archive(openwrt, metadata, root):
+    document = json.loads(metadata.read_text())
+    expected = identity(document)
+    kernel_config = None
+    if document != LEGACY:
+        info = json.loads(safe_file(metadata.parent, document["build"]["buildinfo"]).read_text())
+        kernel_config = info["resolved_kernel_config"]
+    verify_kernel(openwrt, expected["kernel"], kernel_config)
+    if command(openwrt / "scripts/getver.sh", cwd=openwrt, text=True).strip() != expected["firmware_revision"]:
+        raise ValueError("Prepared OpenWrt revision differs from the release")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination = root / expected["build_id"]
+    if destination.exists():
+        check_sdk(destination, expected)
+        return
+    sdk_dir = openwrt / "bin/targets" / expected["target"]
+    with tempfile.TemporaryDirectory(prefix=".sdk-", dir=root) as scratch:
+        staging = Path(scratch) / "sdk"
+        staging.mkdir()
+        try:
+            subprocess.run(["make", "-C", openwrt, "target/sdk/compile"], check=True)
+            sdk, = sdk_dir.glob("*-sdk-*.tar.zst")
+            shutil.move(sdk, staging / "sdk.tar.zst")
+            feeds = [f"feeds/{line.split()[1]}" for line in (openwrt / "feeds.conf").read_text().splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")]
+            subprocess.run(["tar", "-C", openwrt, "--exclude-vcs", "--exclude=package/feeds",
+                            "-I", "zstd -T2 -3", "-cf", staging / "recipes.tar.zst", "package", *feeds], check=True)
+            artifacts = {name: digest(staging / name) for name in ("sdk.tar.zst", "recipes.tar.zst")}
+            output_json(staging / "identity.json", {"build": expected, "artifacts": artifacts})
+            staging.rename(destination)
+        finally:
+            # Removes only the native SDK staging copy, after the archive is moved or on a failed attempt.
+            subprocess.run(["make", "-C", openwrt, "target/sdk/clean"], check=True)
+
+
+def check_sdk(directory, expected):
+    record = json.loads(safe_file(directory, "identity.json").read_text())
+    if record["build"] != expected or set(record["artifacts"]) != {"sdk.tar.zst", "recipes.tar.zst"}:
+        raise ValueError("Local SDK belongs to a different firmware build")
+    for name, checksum in record["artifacts"].items():
+        if digest(safe_file(directory, name)) != checksum:
+            raise ValueError(f"Local SDK check failed: {name}")
+
+
+def download_asset(github, release, directory, name, expected):
+    github.download(release, directory, name)
+    path = safe_file(directory, name)
+    if path.stat().st_size != expected["size"] or digest(path) != expected["sha256"]:
+        raise ValueError(f"Release asset differs from its GitHub digest: {name}")
+    return path
+
+
+def resolve_release(github, channel, tag, directory):
+    if tag:
+        if not TAGS[channel].fullmatch(tag):
+            raise ValueError("TAG belongs to a different release channel")
+        release = next((entry for entry in github.releases() if entry["tag_name"] == tag), None)
+    elif channel == "stable":
+        release = github.api("releases/latest")
+    else:
+        release = active_release(github.releases(), channel)
+    if not release or release.get("immutable") is not True or release.get("draft"):
+        raise ValueError(f"No verified immutable {channel} release")
+    tag = release["tag_name"]
+    commit = github.tag_commit(tag)
+    manifest = directory / "release-manifest.json"
+    if channel == "stable" and tag == "v1.0.0":
+        if commit != LEGACY["source_commit"]:
+            raise ValueError("The original Stable release tag differs from its archived source")
+        document = LEGACY
+        asset, = [entry for entry in release["assets"] if entry["name"] == document["build"]["feed"]]
+        assets = {asset["name"]: {"size": asset["size"], "sha256": asset["digest"].removeprefix("sha256:")}}
+        output_json(manifest, document)
+    else:
+        if not eligible(release, channel):
+            raise ValueError("The release is pending or outside the managed firmware channel")
+        assets = remote_assets(release)
+        download_asset(github, release, directory, manifest.name, assets[manifest.name])
+        document = json.loads(manifest.read_text())
+        if document["schema"] != 1 or document["source_commit"] != commit:
+            raise ValueError("Release manifest differs from its source tag")
+        buildinfo = document["build"]["buildinfo"]
+        if document["assets"][buildinfo] != assets[buildinfo]:
+            raise ValueError("Build information differs from the published manifest")
+        download_asset(github, release, directory, buildinfo, assets[buildinfo])
+    feed = document["build"]["feed"]
+    if document != LEGACY and document["assets"][feed] != assets[feed]:
+        raise ValueError("Canonical feed differs from the published manifest")
+    return tag, manifest, document, download_asset(github, release, directory, feed, assets[feed])
+
+
+def package_entries(apk, path):
+    return json.loads(command(*apk, "adbdump", "--format", "json", path))["packages"]
+
+
+def compatible_entries(packages, canonical, expected):
+    baseline = {(entry["name"], entry["version"], entry["arch"]) for entry in canonical}
+    for entry in packages:
+        name, version, arch = (entry[k] for k in ("name", "version", "arch"))
+        if arch not in {expected["architecture"], "noarch", "all"}:
+            raise ValueError(f"APK architecture does not match the release: {name}")
+        abi = [dep for dep in entry.get("depends", []) if re.match(r"^!?kernel(?:$|[<>=~])", dep)]
+        if expected["build_id"] == "legacy-v1.0.0" and (abi or name.startswith("kmod-")):
+            raise ValueError("The archived Stable kernel configuration is unverified. Use its original kernel APKs.")
+        if (abi or name.startswith("kmod-")) and abi != [f'kernel={expected["kernel"]}']:
+            raise ValueError(f"APK kernel dependency does not match the release: {name}")
+        if name != "kernel" and (name, version, arch) not in baseline:
+            yield entry
+
+
+@contextmanager
+def package_workspace(root):
+    with tempfile.TemporaryDirectory(prefix="package.", dir=root) as workspace:
+        staging = Path(workspace)
+        fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (staging / ".jidu6111-owned").touch()
+            yield staging
+        finally:
+            os.close(fd)
+
+
+def compile_package(args):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
+        raise ValueError("Select a valid OpenWrt package name")
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", args.jobs):
+        raise ValueError("JOBS must be a positive integer below 1000")
+    key = args.key.resolve(strict=True)
+    if not key.is_file() or key.stat().st_mode & 0o077:
+        raise ValueError("Use a private EC signing key (chmod 600)")
+    subprocess.run(["openssl", "ec", "-in", key, "-passin", "pass:", "-check", "-noout"],
+                   check=True, capture_output=True)
+    public = command("openssl", "pkey", "-in", key, "-passin", "pass:", "-pubout")
+    root = build_root()
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise ValueError("The build root must be private (chmod 700)")
+    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(root)):
+        raise ValueError("Choose a simple Linux path for the package workspace")
+    with (root / "package.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with package_workspace(root) as staging:
+            tag, manifest, document, feed = resolve_release(GitHub(REPO), args.channel, args.tag, staging)
+            expected = identity(document)
+            if sha256(public).hexdigest() != expected["key_sha256"]:
+                raise ValueError("Signing key differs from the selected firmware's APK trust")
+            if document == LEGACY and args.package.startswith("kmod-"):
+                raise ValueError("The archived Stable kernel configuration is unverified. Use its original kernel APKs.")
+            if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
+                raise ValueError("OUTPUT must name a new directory under an existing parent")
+            sdk = root / "sdk" / expected["build_id"]
+            if not sdk.exists():
+                launcher = Path(__file__).with_name("build-firmware.sh")
+                reconstruction = staging / "reconstructed"
+                subprocess.run(["bash", launcher, "--commit", expected["source_commit"], "--output", reconstruction,
+                                "--signing-key", key, "--jobs", args.jobs, "--package-metadata", manifest], check=True)
+                sdk.parent.mkdir(mode=0o700, exist_ok=True)
+                (reconstruction / expected["build_id"]).rename(sdk)
+            check_sdk(sdk, expected)
+            build_supplement(args, sdk, staging, tag, expected, feed, key, public)
+
+
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
+    source = staging / "openwrt"
+    source.mkdir()
+    recipes = staging / "recipes"
+    recipes.mkdir()
+    for name, directory, options in (("sdk.tar.zst", source, ["--strip-components=1"]),
+                                     ("recipes.tar.zst", recipes, [])):
+        subprocess.run(["tar", "--zstd", "-xf", sdk / name, "-C", directory, *options], check=True)
+    feeds = [f"src-link base {recipes / 'package'}"]
+    feeds += [f"src-link {path.name} {path}" for path in sorted((recipes / "feeds").iterdir())]
+    (source / "feeds.conf").write_text("\n".join(feeds) + "\n")
+    cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or build_root() / "downloads").resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
+        raise ValueError("Use a simple download-cache path owned by your account")
+    (source / "dl").rmdir()
+    (source / "dl").symlink_to(cache, target_is_directory=True)
+    (source / "private-key.pem").symlink_to(key)
+    (source / "public-key.pem").write_bytes(public)
+
+    def run(*arguments):
+        subprocess.run(arguments, cwd=source, check=True)
+
+    if args.recipe:
+        recipe = Path(args.recipe).resolve(strict=True)
+        if not (recipe / "Makefile").is_file():
+            raise ValueError("RECIPE must be a directory containing an OpenWrt package Makefile")
+        # The SDK is disposable. The caller's recipe stays in its own checkout.
+        shutil.copytree(recipe, source / "package/jidu6111-local", symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    run("./scripts/feeds", "update", "-a")
+    run("./scripts/feeds", "install", "-a")
+    symbol = f"CONFIG_PACKAGE_{args.package}"
+    with (source / ".config").open("w") as config:
+        config.write(f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
+                     f"# CONFIG_ALL_NONSHARED is not set\nCONFIG_SIGNED_PACKAGES=y\n"
+                     f"CONFIG_SIGN_EACH_PACKAGE=y\n{symbol}=m\n")
+    run("make", "defconfig")
+    config = (source / ".config").read_text().splitlines()
+    if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
+        raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
+    # SDK world builds selected packages only. No firmware image or new cross-toolchain targets exist here.
+    run("flock", "-n", cache, "make", f"-j{args.jobs}", "package/compile")
+    files = sorted((source / "bin").rglob("*.apk"))
+    if not files:
+        raise ValueError("The package build did not produce any APKs")
+    build_feed(args, source, staging, tag, expected, feed, key, public, files)
+
+
+def build_feed(args, source, staging, tag, expected, feed, key, public, files):
+    canonical = staging / "canonical"
+    extract_feed(feed, canonical, prefix="packages/" if expected["build_id"] == "legacy-v1.0.0" else "")
+    root = staging / "apk-root"
+    keys = root / "etc/apk/keys"
+    keys.mkdir(parents=True)
+    (keys / "public-key.pem").write_bytes(public)
+    apk = (source / "staging_dir/host/bin/apk", "--root", root, "--keys-dir", "etc/apk/keys")
+    baseline = canonical / "packages.adb"
+    command(*apk, "verify", baseline)
+    canonical_entries = package_entries(apk, baseline)
+    if {entry["version"] for entry in canonical_entries if entry["name"] == "kernel"} != {expected["kernel"]}:
+        raise ValueError("The canonical index doesn't match the selected release's kernel")
+
+    with tempfile.TemporaryDirectory(prefix=".jidu6111-apk-", dir=args.output.parent) as output:
+        result = Path(output) / "feed"
+        result.mkdir()
+        command(*apk, "verify", *files)
+        all_index = staging / "built.adb"
+        command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
+        entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
+        selected = [entry for entry in entries if entry["name"] == args.package]
+        if len(selected) != 1:
+            raise ValueError("No new APK for the requested name. Keep the published APK or bump the recipe release.")
+        built = {path.name: path for path in files}
+        for entry in entries:
+            name = f'{entry["name"]}-{entry["version"]}.apk'
+            if name not in built:
+                raise ValueError(f"Cannot match package metadata to {name}")
+            shutil.copyfile(built[name], result / name)
+        index = result / "packages.adb"
+        command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
+        command(*apk, "verify", index)
+        command(*apk, "--arch", expected["architecture"], "--repositories-file", "/dev/null",
+                "--repository", baseline.as_uri(), "--repository", index.as_uri(), "--no-network",
+                "--no-scripts", "add", "--simulate", "--initdb", f'{args.package}={selected[0]["version"]}')
+        output_json(result / "firmware.json", {"tag": tag, "build": expected,
+                                             "assets": {path.name: digest(path) for path in result.iterdir()}})
+        if args.output.exists():
+            raise ValueError("OUTPUT appeared during the build")
+        result.rename(args.output)
+    print(f"Signed {tag} supplemental feed at {args.output}. Installation is a separate operation.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="operation", required=True)
+    configure_parser = subs.add_parser("configure")
+    configure_parser.add_argument("metadata", type=Path)
+    configure_parser.add_argument("openwrt", type=Path)
+    archive_parser = subs.add_parser("archive")
+    for name in ("openwrt", "metadata", "root"):
+        archive_parser.add_argument(name, type=Path)
+    build = subs.add_parser("build")
+    build.add_argument("--channel", choices=("stable", "development"), required=True)
+    build.add_argument("--tag")
+    build.add_argument("--jobs", default="4")
+    build.add_argument("--key", type=Path, required=True)
+    build.add_argument("--recipe")
+    build.add_argument("--output", type=lambda value: Path(value).absolute(), required=True)
+    build.add_argument("package")
+    args = parser.parse_args()
+    try:
+        if args.operation == "configure":
+            configure(args.metadata, args.openwrt)
+        elif args.operation == "archive":
+            archive(args.openwrt, args.metadata, args.root)
+        else:
+            compile_package(args)
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

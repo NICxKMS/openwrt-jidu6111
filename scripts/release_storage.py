@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 
-from release_workflow import GitHub, REPO
+from release_workflow import GitHub, REPO, digest
 
 
 def build_root():
@@ -20,7 +20,7 @@ def build_root():
     return Path(os.environ.get("JIDU6111_BUILD_ROOT") or state / "jidu6111/builds").resolve()
 
 
-def cleanup(root, *, apply):
+def cleanup(root, *, apply, primary=False):
     if not root.is_dir() or root.is_symlink():
         return []
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -28,7 +28,7 @@ def cleanup(root, *, apply):
         root_info = os.fstat(root_fd)
         if root_info.st_uid != os.getuid() or root_info.st_mode & 0o077:
             raise ValueError("Build workspace root must be private and owned by your account (chmod 700)")
-        return clean_private_root(root, root_fd, apply=apply)
+        return clean_private_root(root, root_fd, apply=apply, primary=primary)
     finally:
         os.close(root_fd)
 
@@ -46,10 +46,10 @@ def remove_workspace(root_fd, name, fd):
     os.rmdir(name, dir_fd=root_fd)
 
 
-def clean_private_root(root, root_fd, *, apply):
+def clean_private_root(root, root_fd, *, apply, primary):
     candidates = []
     for name in sorted(os.listdir(root_fd)):
-        if not re.fullmatch(r"build\.[A-Za-z0-9_]{8}", name):
+        if not (primary and name == "current") and not re.fullmatch(r"(?:build|package)\.[A-Za-z0-9_]{8}", name):
             continue
         try:
             fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
@@ -65,6 +65,8 @@ def clean_private_root(root, root_fd, *, apply):
             marker = os.stat(".jidu6111-owned", dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.getuid():
                 continue
+            if name == "current":
+                verify_primary(root / name)
             if apply:
                 remove_workspace(root_fd, name, fd)
             candidates.append(root / name)
@@ -75,12 +77,59 @@ def clean_private_root(root, root_fd, *, apply):
     return candidates
 
 
+def verify_primary(workspace):
+    source = workspace / "source"
+    if not source.exists():
+        return
+    openwrt = source / "openwrt"
+    status = subprocess.check_output(["git", "-C", source, "status", "--porcelain", "--untracked-files=all"])
+    if status or not (workspace / "prepared").is_file():
+        raise ValueError("Primary source has changes or incomplete preparation. Preserve and inspect it manually.")
+    snapshot = subprocess.check_output(["bash", Path(__file__).with_name("prepare-feeds.sh"),
+                                        "--snapshot", openwrt], text=True).strip()
+    if snapshot != (workspace / "prepared").read_text().strip():
+        raise ValueError("Primary source or feed trees contain edits. Preserve them before cleanup.")
+    config = workspace / "config.sha256"
+    if not config.is_file() or not (openwrt / ".config").is_file() or (
+        digest(openwrt / ".config") != config.read_text().split()[0]
+    ):
+        raise ValueError("Primary configuration has changes or is incomplete. Preserve and inspect it manually.")
+    files = openwrt / "files"
+    if {path.relative_to(files).as_posix() for path in files.rglob("*")} != {"etc", "etc/jidu6111-build"}:
+        raise ValueError("Primary workspace contains unexpected local rootfs files.")
+    key = openwrt / "private-key.pem"
+    if key.exists() and not key.is_symlink():
+        raise ValueError("Primary workspace contains a private key. Move it out before cleanup.")
+
+
 def report(root, remote):
     anchor = next(path for path in (root, *root.parents) if path.is_dir())
     disk = shutil.disk_usage(anchor)
     print(f"Build filesystem free: {disk.free:,} bytes")
-    if root.is_dir():
-        subprocess.run(["du", "-sh", "--", str(root)], check=True)
+    inodes = os.statvfs(anchor)
+    print(f"Build filesystem free inodes: {inodes.f_favail:,}")
+    openwrt = root / "current/source/openwrt"
+    sections = {
+        "Primary source and workspace": [root / "current"],
+        "Toolchain and host tools (within the primary workspace)": [
+            *openwrt.glob("build_dir/toolchain-*"), *openwrt.glob("build_dir/host*"),
+            *openwrt.glob("staging_dir/toolchain-*"), *openwrt.glob("staging_dir/host*"),
+        ],
+        "Target intermediates (within the primary workspace)": list(openwrt.glob("build_dir/target-*")),
+        "Shared downloads (includes the Go module cache)": [
+            Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads"),
+        ],
+        "Optional compiler and Go build cache": [openwrt / ".ccache", openwrt / "tmp/go-build"],
+        "Local SDK archives by build ID": sorted((root / "sdk").glob("*")),
+        "Local release recovery copies": sorted((root / "recovery").glob("*")),
+        "Abandoned disposable workspaces": cleanup(root, apply=False),
+        "Local experimental checkout": [Path("openwrt")],
+    }
+    for label, paths in sections.items():
+        existing = [str(path) for path in paths if path.exists()]
+        if existing:
+            print(label, flush=True)
+            subprocess.run(["du", "-sh", "--", *existing], check=True)
     if remote:
         github = GitHub(REPO)
         caches = [cache for page in github.api("actions/caches", paginate=True) for cache in page["actions_caches"]]
@@ -97,12 +146,13 @@ def main():
     parser.add_argument("operation", choices=("report", "cleanup"))
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--primary", action="store_true")
     args = parser.parse_args()
     try:
         if args.operation == "report":
             report(build_root().absolute(), args.remote)
         else:
-            for path in cleanup(build_root(), apply=args.apply):
+            for path in cleanup(build_root(), apply=args.apply, primary=args.primary):
                 print(("Removed" if args.apply else "Would remove") + f" {path}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)

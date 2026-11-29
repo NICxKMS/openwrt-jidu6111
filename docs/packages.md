@@ -20,7 +20,20 @@ apk --repositories-file /dev/null -X http://BUILD_HOST_LAN_IP:8000/packages.adb 
 
 For offline installation, use an extracted feed directory and `-X file:///mnt/usb/feed/packages.adb`. Keep the full kernel ABI for kernel-dependent packages. Architecture-independent and userspace packages can be compatible across builds when their dependencies and runtime behavior permit it.
 
-Select local packages as modules with `make menuconfig`, then run `make package PACKAGE=name` and `make package-index`. Serve the generated `openwrt/staging_dir/packages/qualcommbe/` directly so its APK links resolve. Use the configured tree, or a matching SDK for recipes that need the toolchain. Use the source and toolchain information from the build record and enable OpenWrt's `CONFIG_SDK` locally if needed. [OpenWrt build system and SDK](https://openwrt.org/docs/guide-developer/toolchain/start)
+Compile for the exact published build without assembling firmware. Choose an APK that is absent from the canonical feed, or bump the release of a compatible local recipe.
+
+```sh
+make package PACKAGE=htpdate CHANNEL=stable SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/stable-apks
+make package PACKAGE=luci-app-example CHANNEL=development SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/dev-apks
+```
+
+Use `TAG` for an exact release and `RECIPE=/path/to/package` to try a trusted local OpenWrt recipe. The command uses the release-specific local SDK archive. It reconstructs an absent archive from the pinned firmware sources and closes over native package dependencies. A first reconstruction compiles a toolchain and prepares kernel objects. Later requests unpack the compact SDK into scratch and compile only the selected package and its required dependency recipes. The SDK archives are indexed by firmware build ID, so exact-byte promotion keeps using the same SDK. Keep the active Stable and Development SDKs backed up as needed. The SDK and recipe archives contain public build inputs and must stay separate from signing keys.
+
+The result is a **supplemental** signed index and APK set, with `firmware.json` naming the exact build. Keep the canonical feed alongside it and use the existing local-feed installation flow. Confirm the installed firmware matches before adding the supplementary repository. Use a new package version for changed package bytes. The offline APK dependency check validates declared requirements against the canonical signed index. Test runtime behavior separately. A kernel package must use the selected build's complete ABI, and the SDK can only build against available kernel options and symbols.
+
+Stable `v1.0.0` uses its recorded image source and five pinned feeds. Its archived collectd update also references an independent source revision. The exact historical resolved kernel configuration and module symbol records were not retained. The package command rejects new kernel-dependent Stable `v1.0.0` builds and uses its original APKs as the dependency baseline. Userspace reconstruction also requires the prepared source and ABI checks to pass.
+
+For a locally configured experimental build, use `make menuconfig`, `make package PACKAGE=name` and `make package-index`. Serve `openwrt/staging_dir/packages/qualcommbe/` directly so the APK links resolve. [OpenWrt SDK and build system](https://openwrt.org/docs/guide-developer/toolchain/start)
 
 The baseline `nicx-telemetry` and `luci-app-nicx-telemetry` recipes from the pinned external feed package scripts and LuCI resources. The verified artifacts have different APK architecture metadata: telemetry 1.0.0-r9 uses `aarch64_cortex-a53` and LuCI 1.0.0-r5 uses `noarch`. Neither APK declared a kernel dependency. Both still need compatible installed dependencies. The LuCI recipe needs the host minifier. For a prepared firmware build tree:
 

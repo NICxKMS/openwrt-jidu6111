@@ -2,6 +2,14 @@
 .NOTPARALLEL:
 
 JOBS ?= 4
+STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
+JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
+JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
+export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
+# Mutating operations on the local checkout serialize on its directory inode.
+LOCAL_LOCK := flock -n .
+DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
+
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
 COMMIT ?= $(shell git rev-parse HEAD)
 export JIDU6111_RADIO := $(BUILD_RADIO)
@@ -20,7 +28,8 @@ help:
 	  'make menuconfig      Customize this local build' \
 	  'make download        Prefetch source archives' \
 	  'make build           Build the configured images and packages (JOBS=4 by default)' \
-	  'make package PACKAGE=<name>  Compile a selected package' \
+	  'make package PACKAGE=<name> CHANNEL=stable|development SIGNING_KEY=<file> OUTPUT=<new-dir>' \
+	  '                     Without CHANNEL, compile a selected package in the local checkout.' \
 	  'make package-index   Rebuild the signed APK index' \
 	  'make build-firmware SIGNING_KEY=<file> OUTPUT=<new-dir>  Build both release variants from COMMIT (default HEAD)' \
 	  'make release-dev     Stage a Development candidate and request publication' \
@@ -29,7 +38,7 @@ help:
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
 	  'make storage-report  Report build storage. REMOTE=1 includes GitHub.' \
-	  'make cleanup         Preview abandoned build cleanup. APPLY=1 deletes the listed workspaces.'
+	  'make cleanup         Preview cleanup. PRIMARY=1 includes the sealed release workspace. APPLY=1 removes listed workspaces.'
 
 host-deps:
 	sudo apt-get update
@@ -39,28 +48,39 @@ host-deps:
 	  wget xz-utils zlib1g-dev zstd openssl squashfs-tools u-boot-tools
 
 source:
-	bash scripts/bootstrap-source.sh
+	$(LOCAL_LOCK) bash scripts/bootstrap-source.sh
 
 feeds: source
-	bash scripts/prepare-feeds.sh
+	$(LOCAL_LOCK) bash scripts/prepare-feeds.sh
 
 configure: source
-	bash scripts/configure.sh
+	$(LOCAL_LOCK) bash scripts/configure.sh
 
 menuconfig: check
-	$(MAKE) -C openwrt menuconfig
+	+$(LOCAL_LOCK) $(MAKE) -C openwrt menuconfig
 
 check: source
 	@bash scripts/prepare-feeds.sh --check
 	@grep -Fqx -e '$(BOARD_CONFIG)=y' -e '$(BOARD_CONFIG)-wcss-off=y' openwrt/.config || { echo 'Run make configure to select JIDU6111.' >&2; exit 1; }
 
 download: check
-	$(MAKE) -C openwrt -j$(JOBS) download
+	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	+$(LOCAL_LOCK) $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
 
 build: check
-	$(MAKE) -C openwrt -j$(JOBS)
+	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	+$(LOCAL_LOCK) $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)"
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
+ifdef CHANNEL
+package: export OPENWRT_PACKAGE_CHANNEL = $(CHANNEL)
+package: export OPENWRT_PACKAGE_RECIPE = $(RECIPE)
+package:
+	@python3 -B scripts/package_build.py build --channel "$$OPENWRT_PACKAGE_CHANNEL" \
+	  --tag "$$JIDU_OP_TAG" --jobs "$(JOBS)" --key "$${JIDU_OP_SIGNING_KEY:?Set SIGNING_KEY}" \
+	  --output "$${JIDU_OP_OUTPUT:?Set OUTPUT to a new directory}" \
+	  --recipe "$$OPENWRT_PACKAGE_RECIPE" "$$OPENWRT_PACKAGE_NAME"
+else
 package: check
 	@set -eu; \
 	  name=$${OPENWRT_PACKAGE_NAME}; \
@@ -72,10 +92,12 @@ package: check
 	  if [ -z "$$recipe" ] || [ ! -f "openwrt/$$recipe" ]; then \
 	    printf 'No unique recipe for %s. Refresh the package metadata with make menuconfig.\n' "$$name" >&2; exit 2; \
 	  fi; \
-	  $(MAKE) -C openwrt -j$(JOBS) "$${recipe%/Makefile}/compile"
+	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
+	  $(LOCAL_LOCK) $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+endif
 
 package-index: check
-	$(MAKE) -C openwrt package/index package/merge-index
+	+$(LOCAL_LOCK) $(MAKE) -C openwrt package/index package/merge-index
 
 .PHONY: build-firmware verify-router release-dev promote cleanup storage-report test-release patch-report
 
@@ -102,7 +124,7 @@ promote:
 	@bash scripts/release-operator.sh stable
 
 cleanup:
-	@python3 -B scripts/release_storage.py cleanup $(if $(filter 1,$(APPLY)),--apply)
+	@python3 -B scripts/release_storage.py cleanup $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(PRIMARY)),--primary)
 
 storage-report:
 	@python3 -B scripts/release_storage.py report $(if $(filter 1,$(REMOTE)),--remote)

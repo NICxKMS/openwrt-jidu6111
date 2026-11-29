@@ -32,7 +32,7 @@ Images and local checksums are in `openwrt/bin/targets/qualcommbe/ipq95xx/`. Use
 
 The firmware includes monitoring packages from a [pinned external feed](sources/feeds.conf), plus AdGuard Home, vnStat, nlbwmon, collectd and zram. Keep usage databases when upgrading. Consider disabling unused services through LuCI after reviewing their functions and measuring idle memory. On a fresh setup, open AdGuard Home through an SSH tunnel using `ssh -L 3000:127.0.0.1:3000 root@ROUTER_ADDRESS`, then browse to `http://127.0.0.1:3000`. AdGuard Home and dnsmasq need distinct DNS ports when both provide DNS. Keep dnsmasq for DHCP. When using CAKE, shape the actual uplink and disable hardware flow offloading on the shaped traffic.
 
-Optional packages include `luci-app-sqm`, `luci-app-adblock-fast`, `luci-app-https-dns-proxy`, `iperf3`, `ip-full`, `htop` and additional USB or filesystem drivers. Select packages as modules in `make menuconfig`, then run `make package PACKAGE=<name>` and `make package-index`. Use the [package guide](docs/packages.md) to select the feed for the exact installed build, install from a local feed, or establish trust in an independent package publisher.
+Optional packages include `luci-app-sqm`, `luci-app-adblock-fast`, `luci-app-https-dns-proxy`, `iperf3`, `ip-full`, `htop` and additional USB or filesystem drivers. Use the [package guide](docs/packages.md) to select the exact installed build’s feed, compile a signed supplemental APK for Stable or Development, or install from a local feed.
 
 ## Board support and drivers
 

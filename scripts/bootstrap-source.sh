@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+project=$(cd -- "${JIDU6111_OPENWRT_PROJECT:-$(dirname -- "${BASH_SOURCE[0]}")/..}" && pwd)
 destination="$project/openwrt"
 sources="$project/sources"
 
@@ -52,7 +52,9 @@ if [[ -n "$reference" ]]; then
 else
     git -C "$checkout" fetch --no-tags origin "${parents[0]}"
 fi
-if ! git -C "$checkout" fetch --no-tags origin "${parents[1]}"; then
+if [[ -n $reference ]] && git -C "$reference" cat-file -e "${parents[1]}^{commit}" 2>/dev/null; then
+    git -C "$checkout" fetch --no-tags "$reference" "${parents[1]}"
+elif ! git -C "$checkout" fetch --no-tags origin "${parents[1]}"; then
     git -C "$checkout" fetch --no-tags https://github.com/SahilB69/openwrt.git "${parents[1]}"
 fi
 git -C "$checkout" switch --quiet --detach "${parents[0]}"

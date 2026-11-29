@@ -32,6 +32,22 @@ class ScratchCleanupTests(unittest.TestCase):
             with patch.dict(os.environ, {"JIDU6111_BUILD_ROOT": str(link)}):
                 self.assertEqual(build_root(), actual.resolve())
 
+    def test_primary_is_opt_in_and_locked_primary_is_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "current"
+            workspace.mkdir()
+            (workspace / ".jidu6111-owned").touch()
+            self.assertEqual(cleanup(root, apply=True), [])
+            self.assertEqual(cleanup(root, apply=False, primary=True), [workspace])
+            fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertEqual(cleanup(root, apply=True, primary=True), [])
+            finally:
+                os.close(fd)
+            self.assertEqual(cleanup(root, apply=True, primary=True), [workspace])
+
     def test_only_removes_owned_unlocked_builds(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -62,6 +62,14 @@ class PublicationTests(unittest.TestCase):
         self.github.patch.assert_called_once_with(self.draft, draft=False, make_latest="false",
                                                  body=f"{release.PENDING}\n{self.draft['body']}")
 
+    def test_stable_cannot_replace_a_newer_legacy_latest(self):
+        stable = {**self.draft, "tag_name": "v1.2.0", "prerelease": False}
+        self.github.releases.return_value = [stable, {"draft": False, "prerelease": False}]
+        self.github.api.return_value = {"id": 71, "tag_name": "v1.10.0"}
+        with self.assertRaisesRegex(ValueError, "superseded by v1.10.0"):
+            release.publish(self.github, "stable", "v1.2.0", COMMIT, self.receipt)
+        self.github.patch.assert_not_called()
+
     def test_retirement_preserves_failed_backup_and_is_safe_to_retry(self):
         new = {**self.draft, "draft": False, "immutable": True, "body": release.MANAGED}
         self.github.releases.return_value = [new, self.old]
@@ -85,6 +93,16 @@ class PublicationTests(unittest.TestCase):
                 self.github.releases.return_value = [new]
                 release.retire(self.github, "development", self.old["tag_name"], self.tag, directory=backup, apply=True)
                 self.github.api.assert_called_once()
+
+    def test_automatic_retirement_requires_the_exact_archived_receipt(self):
+        new = {**self.draft, "draft": False, "immutable": True, "body": release.MANAGED}
+        self.github.releases.return_value = [new, self.old]
+        with self.assertRaisesRegex(ValueError, "differs from its verified"):
+            release.delete_archived(self.github, "development", self.old["tag_name"], self.tag, "0" * 64)
+        self.github.api.assert_not_called()
+        release.delete_archived(self.github, "development", self.old["tag_name"], self.tag,
+                                release.asset_receipt(self.old))
+        self.github.api.assert_called_once_with("releases/1", method="DELETE")
 
     def test_retirement_refuses_a_pending_replacement(self):
         with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(ValueError, "active verified"):

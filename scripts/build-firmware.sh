@@ -4,8 +4,8 @@ set -euo pipefail
 usage() {
     printf '%s\n' 'Usage: scripts/build-firmware.sh --commit FULL_SHA --output NEW_DIR --signing-key FILE' \
         '       [--jobs N]' \
-        'JIDU6111_BUILD_ROOT controls the disposable workspaces. Choose an output on the same disk.' \
-        'Set KEEP_FAILED=1 to retain a failed workspace without its signing key link.'
+        'JIDU6111_BUILD_ROOT controls the persistent workspace. Choose an output on the same disk.' \
+        'Use CLEAN=1 for an independent build. Failed persistent builds can be resumed with the same inputs.'
 }
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -15,17 +15,18 @@ PATH=$(printf '%s' "$PATH" | command -p awk -v RS=: '/^\// && !/[[:space:]]/ { p
 export PATH
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-commit= output= key= jobs=4
+commit= output= key= jobs=4 package_metadata=
 while (( $# )); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
-        --commit|--output|--signing-key|--jobs)
+        --commit|--output|--signing-key|--jobs|--package-metadata)
             (( $# >= 2 )) || fail "Missing value for $1"
             case "$1" in
                 --commit) commit=$2 ;;
                 --output) output=$2 ;;
                 --signing-key) key=$2 ;;
                 --jobs) jobs=$2 ;;
+                --package-metadata) package_metadata=$(realpath -e -- "$2") ;;
             esac
             shift 2 ;;
         *) fail "Unknown build argument: $1" ;;
@@ -43,7 +44,9 @@ key_mode=$(stat -c %a -- "$key")
 (( (8#$key_mode & 8#077) == 0 )) || fail 'APK signing key must be private (chmod 600).'
 [[ $(git -C "$project" rev-parse --verify "$commit^{commit}") == "$commit" ]] || fail 'Select an exact local Git commit.'
 
-for tool in awk dumpimage fdtget flock git make openssl python3 unsquashfs; do
+dependencies=(awk flock git gzip make openssl python3 tar zstd)
+if [[ -z $package_metadata ]]; then dependencies+=(dumpimage fdtget unsquashfs); fi
+for tool in "${dependencies[@]}"; do
     command -v "$tool" >/dev/null || fail "Missing build dependency: $tool"
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail 'Release builds require Python 3.10 or newer.'
@@ -65,55 +68,179 @@ scratch_mode=$(stat -c %a -- "$scratch")
 [[ $(stat -c %d -- "$scratch") == "$(stat -c %d -- "$output_parent")" ]] \
     || fail 'The build workspace and output must be on the same filesystem.'
 
-workspace=$(mktemp -d "$scratch/build.XXXXXXXX")
+for program in gcc ld make; do
+    command -v "$program" >/dev/null || fail "Missing build dependency: $program"
+done
+build_inputs=$(
+    printf '%s\n' "$commit" "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
+    sha256sum /etc/os-release
+    for program in gcc ld make; do "$program" --version; done
+    sha256sum < "${BASH_SOURCE[0]}"
+)
+identity=$(printf '%s\n' "$build_inputs" | sha256sum | cut -d' ' -f1)
+disposable=${CLEAN:-0}
+if [[ -n $package_metadata ]]; then disposable=1; fi
+if [[ $disposable == 1 ]]; then
+    workspace=$(mktemp -d "$scratch/build.XXXXXXXX")
+else
+    workspace="$scratch/current"
+    mkdir -p -m 700 -- "$workspace"
+    [[ ! -L $workspace && -O $workspace ]] || fail 'Invalid persistent workspace.'
+fi
 exec {workspace_lock}<"$workspace"
-flock -xn "$workspace_lock"
+flock -xn "$workspace_lock" || fail "Build workspace is busy: $workspace"
+if [[ -f $workspace/inputs ]]; then
+    [[ $(<"$workspace/inputs") == "$identity" ]] ||
+        fail "Build inputs changed. Preview cleanup with PRIMARY=1, or use CLEAN=1 for an independent build."
+elif [[ -n $(ls -A -- "$workspace") ]]; then
+    fail "The build workspace is not empty and has no input identity: $workspace"
+else
+    printf '%s\n' "$identity" > "$workspace/inputs"
+    : > "$workspace/.jidu6111-owned"
+fi
+available=$(df -PB1 -- "$workspace" | awk 'NR==2 { print $4 }')
+if [[ -d $workspace/source/openwrt/build_dir ]]; then
+    minimum=$((2 * 1024**3))
+else
+    # The previous clean GCC build used 23.5 GiB, including downloads.
+    minimum=$((25 * 1024**3))
+    if [[ -n $package_metadata ]]; then minimum=$((16 * 1024**3)); fi
+fi
+if (( available < minimum )); then
+    if [[ $disposable == 1 ]]; then
+        rm -- "$workspace/inputs" "$workspace/.jidu6111-owned"
+        rmdir -- "$workspace"
+    fi
+    fail "Only $((available / 1024**3)) GiB free at $workspace. This build needs at least $((minimum / 1024**3)) GiB."
+fi
+# The lock makes these safe to reap after a killed build.
+shopt -s nullglob
+for abandoned in "$workspace"/{artifacts,checkout}.????????; do
+    [[ -d $abandoned && ! -L $abandoned ]] && rm -rf -- "$abandoned"
+done
+artifacts=$(mktemp -d "$workspace/artifacts.XXXXXXXX")
 cleanup() {
     local status=$?
-    rm -f -- "$workspace/source/openwrt/private-key.pem"
-    if (( status )) && [[ ${KEEP_FAILED:-0} == 1 ]]; then
-        printf 'Failed build workspace retained at %s\n' "$workspace" >&2
-    else
+    if [[ -L $workspace/source/openwrt/private-key.pem &&
+          $(readlink -- "$workspace/source/openwrt/private-key.pem") == "$key" ]]; then
+        rm -- "$workspace/source/openwrt/private-key.pem"
+    fi
+    [[ ! -d $artifacts ]] || rm -rf -- "$artifacts"
+    if [[ $disposable == 1 && ( $status == 0 || ${KEEP_FAILED:-0} != 1 ) ]]; then
         rm -rf -- "$workspace"
+    elif (( status )); then
+        printf 'Build workspace retained at %s. See %s\n' "$workspace" "$log" >&2
     fi
 }
+log="$scratch/build.log"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-: > "$workspace/.jidu6111-owned"
-mkdir -p -- "$workspace/artifacts" "$workspace/tmp" "$workspace/cache" "$workspace/downloads"
+# Overwrite the previous log for this workspace to bound retained disk use.
+if [[ $disposable == 1 ]]; then log="$scratch/clean-build.log"; fi
+if [[ -n $package_metadata ]]; then log="$scratch/package-prepare.log"; fi
+exec {log_lock}>>"$log.lock"
+flock -xn "$log_lock" || fail "Another build is using $log"
+exec > >(tee "$log") 2>&1
+mkdir -p -- "$workspace/tmp" "$workspace/cache"
+downloads=${JIDU6111_DOWNLOAD_CACHE:-"$scratch/downloads"}
+mkdir -p -- "$downloads"
+downloads=$(realpath -e -- "$downloads")
+[[ $downloads =~ ^/[A-Za-z0-9_./+-]+$ && -O $downloads ]] || fail 'Use a simple download-cache path owned by your account.'
+# OpenWrt download locks are per TMP_DIR, not per DL_DIR. Serialize writers sharing dl.
+exec {download_lock}<"$downloads"
+flock -xn "$download_lock" || fail "Shared download cache is in use: $downloads"
 export TMPDIR="$workspace/tmp" XDG_CACHE_HOME="$workspace/cache" CCACHE_DISABLE=1
 unset JIDU6111_RADIO JIDU6111_CCACHE
 export MAKEFLAGS= MFLAGS=
 
 source="$workspace/source"
-git clone --quiet --shared --no-checkout "$project" "$source"
-git -C "$source" switch --quiet --detach "$commit"
-checkout_status=$(git -C "$source" status --porcelain) || fail 'Could not verify the isolated source checkout.'
-[[ -z $checkout_status ]] || fail 'The isolated source changed during checkout.'
+if [[ ! -d $source ]]; then
+    checkout=$(mktemp -d "$workspace/checkout.XXXXXXXX")
+    git clone --quiet --shared --no-checkout "$project" "$checkout"
+    git -C "$checkout" switch --quiet --detach "$commit"
+    mv -T -- "$checkout" "$source"
+fi
+[[ $(git -C "$source" rev-parse HEAD) == "$commit" &&
+   -z $(git -C "$source" status --porcelain --untracked-files=all) ]] ||
+    fail 'Prepared firmware repository differs from the requested commit.'
 
-collector="$source/scripts/firmware_artifacts.py"
+# Current tooling can also build the already published Development source.
+collector="$project/scripts/firmware_artifacts.py"
 openwrt="$source/openwrt"
-make -C "$source" source feeds
-ln -s -- "$workspace/downloads" "$openwrt/dl"
-openssl pkey -in "$key" -passin pass: -pubout -out "$openwrt/public-key.pem"
+if [[ $commit == d2e7f9259b31074846f04d6de1970ac2b9600d1c && -n $package_metadata ]]; then
+    JIDU6111_OPENWRT_PROJECT="$source" bash "$project/scripts/bootstrap-source.sh"
+    cp -- "$source/sources/feeds.conf" "$openwrt/feeds.conf"
+else
+    make -C "$source" source
+fi
+if [[ ! -f $workspace/prepared ]]; then
+    make -C "$source" feeds
+    prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt")
+    printf '%s\n' "$prepared" > "$workspace/prepared"
+fi
+if [[ $commit != d2e7f9259b31074846f04d6de1970ac2b9600d1c ]]; then
+    bash "$source/scripts/prepare-feeds.sh" --check
+fi
+[[ $(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt") == "$(<"$workspace/prepared")" ]] ||
+    fail 'Prepared OpenWrt or feed sources changed. Preserve your edits and use a separate build workspace.'
+if [[ ! -e $openwrt/dl && ! -L $openwrt/dl ]]; then
+    ln -s -- "$downloads" "$openwrt/dl"
+fi
+[[ -L $openwrt/dl && $(readlink -- "$openwrt/dl") == "$downloads" ]] ||
+    fail 'The prepared workspace uses a different download cache.'
+if [[ ! -f $openwrt/public-key.pem ]]; then
+    openssl pkey -in "$key" -passin pass: -pubout -out "$openwrt/public-key.pem"
+fi
 [[ $(sha256sum "$openwrt/public-key.pem" | cut -d' ' -f1) == "$fingerprint" ]] \
     || fail 'The APK signing key changed during source preparation.'
+if [[ -L $openwrt/private-key.pem && $(readlink -- "$openwrt/private-key.pem") == "$key" ]]; then
+    rm -- "$openwrt/private-key.pem" # A terminated build can leave its link behind.
+fi
 ln -s -- "$key" "$openwrt/private-key.pem"
 
 mkdir -p -- "$openwrt/files/etc"
-build_id=$(openssl rand -hex 16)
-[[ $build_id =~ ^[0-9a-f]{32}$ ]] || fail 'Could not generate a build identity.'
-printf 'source_commit=%s\nbuild_id=%s\n' "$commit" "$build_id" > "$openwrt/files/etc/jidu6111-build"
-make -C "$source" configure BUILD_RADIO=both CCACHE=0
+if [[ ! -f $workspace/build-id ]]; then
+    openssl rand -hex 16 > "$workspace/build-id"
+fi
+build_id=$(<"$workspace/build-id")
+[[ $build_id =~ ^[0-9a-f]{32}$ ]] || fail 'Could not read the workspace build identity.'
+marker="source_commit=$commit"$'\n'"build_id=$build_id"
+if [[ ! -e $openwrt/files/etc/jidu6111-build ]]; then
+    printf '%s\n' "$marker" > "$openwrt/files/etc/jidu6111-build"
+fi
+[[ $(<"$openwrt/files/etc/jidu6111-build") == "$marker" ]] ||
+    fail 'The prepared build marker changed.'
+unexpected=$(find "$openwrt/files" ! -path "$openwrt/files" ! -path "$openwrt/files/etc" \
+    ! -path "$openwrt/files/etc/jidu6111-build" -print -quit)
+[[ -z $unexpected ]] || fail "Unexpected root filesystem overlay: $unexpected"
+
+if [[ -f $workspace/config.sha256 ]]; then
+    [[ $(sha256sum < "$openwrt/.config") == "$(<"$workspace/config.sha256")" ]] ||
+        fail 'The prepared release configuration changed.'
+else
+    if [[ -n $package_metadata ]]; then
+        python3 -B "$project/scripts/package_build.py" configure "$package_metadata" "$openwrt"
+    else
+        make -C "$source" configure BUILD_RADIO=both CCACHE=0
+    fi
+    sha256sum < "$openwrt/.config" > "$workspace/config.sha256"
+fi
 for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKAGE=y; do
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"
 done
+if [[ -n $package_metadata ]]; then
+    # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
+    /usr/bin/time -v make -C "$openwrt" -j"$jobs" prepare
+    make -C "$openwrt" -j"$jobs" package/system/apk/host/compile
+    python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
+else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
-make -C "$openwrt" -j"$jobs"
-make -C "$openwrt" package/index package/merge-index
+/usr/bin/time -v make -C "$openwrt" -j"$jobs" JIDU6111_NO_ROOTFS_CACHE=1
+[[ $(sha256sum < "$openwrt/.config") == "$(<"$workspace/config.sha256")" ]] ||
+    fail 'OpenWrt changed the resolved configuration during the build.'
 
 shopt -s nullglob
 cross_tools=("$openwrt"/staging_dir/toolchain-*/bin/aarch64-openwrt-linux-musl-{gcc,ld})
@@ -124,7 +251,9 @@ for tool in gcc ld "${cross_tools[@]}"; do
     tool_args+=(--tool-version "${tool##*/}" "${version%%$'\n'*}")
 done
 PATH="$openwrt/staging_dir/host/bin:$PATH" python3 -B "$collector" collect \
-    --openwrt "$openwrt" --output "$workspace/artifacts" --commit "$commit" "${tool_args[@]}"
-mv -nT -- "$workspace/artifacts" "$output"
-[[ ! -d $workspace/artifacts ]] || fail "Output appeared while building: $output"
+    --openwrt "$openwrt" --output "$artifacts" --commit "$commit" "${tool_args[@]}"
+python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$artifacts/release-manifest.json" "$scratch/sdk"
+fi
+mv -nT -- "$artifacts" "$output"
+[[ ! -d $artifacts ]] || fail "Output appeared while building: $output"
 printf 'Verified build assets are ready at %s\n' "$output"

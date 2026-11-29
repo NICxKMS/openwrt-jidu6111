@@ -18,8 +18,19 @@ git merge-base --is-ancestor "$commit" "$main" || {
     echo 'Source must be reachable from the current origin/main. Fetch and verify the release source.' >&2
     exit 1
 }
+retire_tag= retire_receipt=
 case "$operation" in
-    development) channel=development ;;
+    development)
+        channel=development
+        if [[ ${KEEP_DEVELOPMENT:-0} != 1 ]]; then
+            if archived=$(python3 -B scripts/release_workflow.py archive-development --channel development \
+                    --tag "$tag" --directory "${JIDU6111_BUILD_ROOT:?}/recovery"); then
+                if [[ -n $archived ]]; then read -r retire_tag retire_receipt <<< "$archived"; fi
+            else
+                printf 'Could not verify the previous candidate recovery copy. GitHub will retain it.\n' >&2
+            fi
+        fi
+        ;;
     stable)
         channel=stable
         output=$(python3 -B scripts/promotion.py prepare --commit "$commit" --tag "$tag" \
@@ -33,4 +44,5 @@ python3 -B scripts/release_workflow.py stage --channel "$channel" --tag "$tag" -
     --directory "$output" ${JIDU_OP_NOTES:+--notes-file "$JIDU_OP_NOTES"}
 digest=$(sha256sum "$output/release-manifest.json" | cut -d ' ' -f1)
 gh workflow run firmware-release.yml --repo "$repo" --ref main \
-    -f "channel=$channel" -f "source_commit=$commit" -f "tag=$tag" -f "manifest_sha=$digest"
+    -f "channel=$channel" -f "source_commit=$commit" -f "tag=$tag" -f "manifest_sha=$digest" \
+    -f "retire_tag=$retire_tag" -f "retire_receipt=$retire_receipt"
