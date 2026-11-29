@@ -226,21 +226,14 @@ fi
 # Current tooling can also build the already published Development source.
 collector="$project/scripts/firmware_artifacts.py"
 openwrt="$source/openwrt"
-if [[ $commit == d2e7f9259b31074846f04d6de1970ac2b9600d1c && -n $package_metadata ]]; then
-    JIDU6111_OPENWRT_PROJECT="$source" bash "$project/scripts/bootstrap-source.sh"
-    cp -- "$source/sources/feeds.conf" "$openwrt/feeds.conf"
-else
-    make -C "$source" source
-fi
+make -C "$source" source
 if [[ ! -f $workspace/prepared ]]; then
     make -C "$source" feeds
     prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt")
     printf '%s\n' "$prepared" > "$workspace/prepared.tmp"
     mv -T -- "$workspace/prepared.tmp" "$workspace/prepared"
 fi
-if [[ $commit != d2e7f9259b31074846f04d6de1970ac2b9600d1c ]]; then
-    bash "$source/scripts/prepare-feeds.sh" --check
-fi
+bash "$source/scripts/prepare-feeds.sh" --check
 [[ $(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt") == "$(<"$workspace/prepared")" ]] ||
     fail 'Prepared OpenWrt or feed sources changed. Preserve your edits and use a separate build workspace.'
 if [[ ! -e $openwrt/dl && ! -L $openwrt/dl ]]; then

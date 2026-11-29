@@ -17,48 +17,33 @@ from firmware_artifacts import command, output_json, safe_file
 from release_feed import extract_feed
 from release_storage import build_root, cleanup
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
-                              digest, eligible, remote_assets, verify_local, version_key)
-
-LEGACY = {
-    "source_commit": "d2e7f9259b31074846f04d6de1970ac2b9600d1c",
-    "build": {
-        "build_id": "legacy-v1.0.0",
-        "board": "jiorouter,ax6000-jidu6111",
-        "target": "qualcommbe/ipq95xx",
-        "architecture": "aarch64_cortex-a53",
-        "kernel": "6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1",
-        "key_sha256": "61cefccbed48410fdff2fb4c3cad40e03676439b17ac9058ae71c6ec614b5420",
-        "firmware_revision": "r0+38470-c3af7ee2f2",
-        "feed": "jidu6111-6.18.60-apk-feed.tar.gz",
-    },
-}
-
+                              channel_of, digest, eligible, remote_assets, verify_local, version_key)
 
 def identity(document):
+    if document.get("schema") != 1:
+        raise ValueError("A current release manifest is required for package builds")
     build = document["build"]
     if (build["board"], build["target"], build["architecture"]) != (
         "jiorouter,ax6000-jidu6111", "qualcommbe/ipq95xx", "aarch64_cortex-a53"
     ):
         raise ValueError("Unexpected JIDU6111 package build target")
-    if not re.fullmatch(r"[0-9a-f]{32}|legacy-v1\.0\.0", build["build_id"]):
+    if not re.fullmatch(r"[0-9a-f]{32}", build["build_id"]):
         raise ValueError("Invalid firmware build ID")
-    return {name: build[name] for name in LEGACY["build"] if name != "feed"} | {
+    return {name: build[name] for name in ("build_id", "board", "target", "architecture",
+                                          "kernel", "key_sha256", "firmware_revision")} | {
         "source_commit": document["source_commit"],
-        "config_sha256": build.get("config_sha256"),
+        "config_sha256": build["config_sha256"],
     }
 
 
 def configure(metadata, openwrt):
     document = json.loads(metadata.read_text())
-    if document == LEGACY:
-        config = (openwrt.parent / "config/jidu6111.diffconfig").read_text()
-        config = re.sub(r"^CONFIG_(?:CCACHE|BUILD_LOG)=y$", "", config, flags=re.M)
-    else:
-        info = safe_file(metadata.parent, document["build"]["buildinfo"])
-        config = json.loads(info.read_text())["resolved_config"]
-        if sha256(config.encode()).hexdigest() != document["build"]["config_sha256"]:
-            raise ValueError("Saved OpenWrt configuration fingerprint differs from the release")
-        config = config.replace("${OPENWRT_DIR}", str(openwrt))
+    identity(document)
+    info = safe_file(metadata.parent, document["build"]["buildinfo"])
+    config = json.loads(info.read_text())["resolved_config"]
+    if sha256(config.encode()).hexdigest() != document["build"]["config_sha256"]:
+        raise ValueError("Saved OpenWrt configuration fingerprint differs from the release")
+    config = config.replace("${OPENWRT_DIR}", str(openwrt))
     (openwrt / ".config").write_text(config)
     subprocess.run(["make", "-C", openwrt, "defconfig"], check=True)
 
@@ -93,10 +78,8 @@ def sdk_lock(root):
 def archive(openwrt, metadata, root):
     document = json.loads(metadata.read_text())
     expected = identity(document)
-    kernel_config = None
-    if document != LEGACY:
-        info = json.loads(safe_file(metadata.parent, document["build"]["buildinfo"]).read_text())
-        kernel_config = info["resolved_kernel_config"]
+    info = json.loads(safe_file(metadata.parent, document["build"]["buildinfo"]).read_text())
+    kernel_config = info["resolved_kernel_config"]
     verify_kernel(openwrt, expected["kernel"], kernel_config)
     if command(openwrt / "scripts/getver.sh", cwd=openwrt, text=True).strip() != expected["firmware_revision"]:
         raise ValueError("Prepared OpenWrt revision differs from the release")
@@ -174,27 +157,22 @@ def resolve_release(github, channel, tag, directory):
     tag = release["tag_name"]
     commit = github.tag_commit(tag)
     manifest = directory / "release-manifest.json"
-    if channel == "stable" and tag == "v1.0.0":
-        if commit != LEGACY["source_commit"]:
-            raise ValueError("The original Stable release tag differs from its archived source")
-        document = LEGACY
-        asset, = [entry for entry in release["assets"] if entry["name"] == document["build"]["feed"]]
-        assets = {asset["name"]: {"size": asset["size"], "sha256": asset["digest"].removeprefix("sha256:")}}
-        output_json(manifest, document)
-    else:
-        if not eligible(release, channel):
-            raise ValueError("The release is pending or outside the managed firmware channel")
-        assets = remote_assets(release)
-        download_asset(github, release, directory, manifest.name, assets[manifest.name])
-        document = json.loads(manifest.read_text())
-        if document["schema"] != 1 or document["source_commit"] != commit:
-            raise ValueError("Release manifest differs from its source tag")
-        buildinfo = document["build"]["buildinfo"]
-        if document["assets"][buildinfo] != assets[buildinfo]:
-            raise ValueError("Build information differs from the published manifest")
-        download_asset(github, release, directory, buildinfo, assets[buildinfo])
+    if not eligible(release, channel):
+        raise ValueError("Package builds require a managed immutable release with a current manifest. Use the existing signed feed until you upgrade.")
+    assets = remote_assets(release)
+    if MANIFEST not in assets:
+        raise ValueError("Release has no current build manifest")
+    download_asset(github, release, directory, manifest.name, assets[manifest.name])
+    document = json.loads(manifest.read_text())
+    if document["schema"] != 1 or document["source_commit"] != commit:
+        raise ValueError("Release manifest differs from its source tag")
+    identity(document)
+    buildinfo = document["build"]["buildinfo"]
+    if document["assets"][buildinfo] != assets[buildinfo]:
+        raise ValueError("Build information differs from the published manifest")
+    download_asset(github, release, directory, buildinfo, assets[buildinfo])
     feed = document["build"]["feed"]
-    if document != LEGACY and document["assets"][feed] != assets[feed]:
+    if document["assets"][feed] != assets[feed]:
         raise ValueError("Canonical feed differs from the published manifest")
     return tag, manifest, document, download_asset(github, release, directory, feed, assets[feed])
 
@@ -210,8 +188,6 @@ def compatible_entries(packages, canonical, expected):
         if arch not in {expected["architecture"], "noarch", "all"}:
             raise ValueError(f"APK architecture does not match the release: {name}")
         abi = [dep for dep in entry.get("depends", []) if re.match(r"^!?kernel(?:$|[<>=~])", dep)]
-        if expected["build_id"] == "legacy-v1.0.0" and (abi or name.startswith("kmod-")):
-            raise ValueError("The archived Stable kernel configuration is unverified. Use its original kernel APKs.")
         if (abi or name.startswith("kmod-")) and abi != [f'kernel={expected["kernel"]}']:
             raise ValueError(f"APK kernel dependency does not match the release: {name}")
         if name != "kernel" and (name, version) not in baseline:
@@ -263,8 +239,6 @@ def compile_package(args):
             expected = identity(document)
             if sha256(public).hexdigest() != expected["key_sha256"]:
                 raise ValueError("Signing key differs from the selected firmware's APK trust")
-            if document == LEGACY and args.package.startswith("kmod-"):
-                raise ValueError("The archived Stable kernel configuration is unverified. Use its original kernel APKs.")
             if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
                 raise ValueError("OUTPUT must name a new directory under an existing parent")
             sdk = root / "sdk" / expected["build_id"]
@@ -365,7 +339,7 @@ def package_recipe(source, name):
 
 def build_feed(args, source, staging, tag, expected, feed, key, public, files):
     canonical = staging / "canonical"
-    extract_feed(feed, canonical, prefix="packages/" if expected["build_id"] == "legacy-v1.0.0" else "")
+    extract_feed(feed, canonical)
     root = staging / "apk-root"
     keys = root / "etc/apk/keys"
     keys.mkdir(parents=True)
@@ -413,10 +387,9 @@ def retained_release_ids(github, entries, scratch):
     retained = set()
     for entry in entries:
         tag = entry["tag_name"]
-        if tag == "v1.0.0" and not entry.get("draft"):
-            if github.tag_commit(tag) != LEGACY["source_commit"]:
-                raise ValueError("Original Stable tag changed; cannot safely prune SDKs")
-            retained.add(LEGACY["build"]["build_id"])
+        # Unmanaged releases are outside the current SDK lifecycle. Do not
+        # delete their assets or attempt to reconstruct historical SDKs.
+        if channel_of(entry) is None:
             continue
         assets = remote_assets(entry)
         asset = assets[MANIFEST]

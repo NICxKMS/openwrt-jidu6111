@@ -39,7 +39,7 @@ apk --repositories-file /dev/null \
   -X file:///mnt/usb/supplemental/packages.adb add htpdate
 ```
 
-Stable `v1.0.0` uses its recorded image source and five pinned feeds. Its archived collectd update also references an independent source revision. The published inventory identifies GCC runtime `14.4.0-r5`, musl `1.2.6-r5` and APK `3.0.5-r4`. The exact historical resolved kernel configuration and module symbol records were not retained. The package command rejects new kernel-dependent Stable `v1.0.0` builds and uses its original APKs as the dependency baseline. Userspace reconstruction also requires the prepared source and ABI checks to pass.
+New package compilation requires a managed release with the current manifest and build information. The existing Stable `v1.0.0` remains an immutable recovery release; use its original signed APKs until installing a newer managed firmware. No SDK reconstruction or automatic feed discovery is provided for the archived format.
 
 For a locally configured experimental build, use `make menuconfig`, `make package PACKAGE=name` and `make package-index`. Serve `openwrt/staging_dir/packages/qualcommbe/` directly so the APK links resolve. [OpenWrt SDK and build system](https://openwrt.org/docs/guide-developer/toolchain/start)
 

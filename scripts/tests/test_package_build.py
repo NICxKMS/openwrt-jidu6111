@@ -6,13 +6,31 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from package_build import LEGACY, check_sdk, compatible_entries, identity, verify_kernel
+from package_build import check_sdk, compatible_entries, identity, verify_kernel
 from release_workflow import digest
+
+
+def manifest_fixture():
+    return {
+        "schema": 1,
+        "source_commit": "1" * 40,
+        "build": {
+            "build_id": "2" * 32,
+            "board": "jiorouter,ax6000-jidu6111",
+            "target": "qualcommbe/ipq95xx",
+            "architecture": "aarch64_cortex-a53",
+            "kernel": "6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1",
+            "key_sha256": "3" * 64,
+            "firmware_revision": "r0+12345-example",
+            "config_sha256": "4" * 64,
+            "feed": "feed.tar.gz",
+        },
+    }
 
 
 class PackageBuildTests(unittest.TestCase):
     def setUp(self):
-        self.stable = identity(LEGACY)
+        self.stable = identity(manifest_fixture())
         self.dev = {**self.stable, "build_id": "a" * 32}
         self.package = {"name": "new-package", "version": "1.0-r1", "arch": "aarch64_cortex-a53"}
 
@@ -21,12 +39,30 @@ class PackageBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "kernel dependency does not match"):
             list(compatible_entries([mismatched], [], self.dev))
 
-    def test_rejects_legacy_kernel_dependencies_but_accepts_userspace(self):
+    def test_matching_kernel_abi_is_accepted(self):
         module = {**self.package, "name": "kmod-test", "depends": [f'kernel={self.stable["kernel"]}']}
         self.assertEqual(list(compatible_entries([module], [], self.dev)), [module])
-        with self.assertRaisesRegex(ValueError, "archived Stable kernel configuration"):
-            list(compatible_entries([module], [], self.stable))
-        self.assertEqual(list(compatible_entries([self.package], [], self.stable)), [self.package])
+
+    def test_requires_current_build_manifest(self):
+        document = manifest_fixture()
+        del document["schema"]
+        with self.assertRaisesRegex(ValueError, "current release manifest"):
+            identity(document)
+        document = manifest_fixture()
+        document["build"]["build_id"] = "old-build"
+        with self.assertRaisesRegex(ValueError, "Invalid firmware build ID"):
+            identity(document)
+
+    def test_unmanaged_stable_cannot_trigger_sdk_reconstruction(self):
+        from unittest.mock import Mock
+        from package_build import resolve_release
+        github = Mock()
+        github.api.return_value = {"tag_name": "v1.0.0", "immutable": True,
+                                   "draft": False, "prerelease": False, "body": ""}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "managed immutable release"):
+                resolve_release(github, "stable", None, Path(directory))
+        github.download.assert_not_called()
 
     def test_never_republishes_existing_identity(self):
         new = {**self.package, "version": "1.0-r2"}
@@ -87,7 +123,7 @@ class SDKRetentionTests(unittest.TestCase):
             documents = {}
 
             def document(build_id, commit):
-                result = deepcopy(LEGACY)
+                result = manifest_fixture()
                 result["schema"] = 1
                 result["source_commit"] = commit
                 result["build"]["build_id"] = build_id
@@ -134,6 +170,9 @@ class SDKRetentionTests(unittest.TestCase):
                 }
 
             entries = [
+                {"id": 99, "tag_name": "v1.0.0", "target_commitish": "main",
+                 "draft": False, "prerelease": False, "immutable": True,
+                 "body": "Archived recovery release", "assets": []},
                 release(promoted, "v1.1.0", 1),
                 release(staged, "v1.2.0-dev.1", 2, draft=True, development=True),
                 release(document("f" * 32, "f" * 40), "v1.1.0-dev.5", 3, development=True),
