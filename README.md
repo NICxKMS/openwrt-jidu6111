@@ -4,7 +4,9 @@ This community firmware targets the JIDU6111 on `qualcommbe/ipq95xx` with Linux 
 
 ## Downloads
 
-Use GitHub **Latest** for the installed and verified Stable build. The **Development** prerelease contains the active build-verified candidate. Check the manifest for each image's actual hardware test status. The installed 6.18.60 baseline and its matching signed feed are available in Stable `v1.0.0`. [GitHub Releases](https://github.com/NICxKMS/openwrt-jidu6111/releases) · [Installed baseline](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0)
+Use GitHub **Latest** for the installed and verified Stable build. The **Development** prerelease contains the active build-verified candidate. Check the manifest for each image's actual hardware test status. [GitHub Releases](https://github.com/NICxKMS/openwrt-jidu6111/releases).
+
+**Temporary transition:** The installed 6.18.60 baseline is still Stable `v1.0.0`. Its original signed feed remains available until the planned move to a verified new-format Development candidate. See the [transition note and documentation cleanup condition](docs/release-operations.md#temporary-transition-note--installed-v100).
 
 | Variant | Sysupgrade image | Radio support |
 | --- | --- | --- |
@@ -42,7 +44,7 @@ Track OpenWrt changes in `sources/openwrt.patch` and additions in `sources/openw
 
 1. Check the case label for **JIDU6111**. Confirm the board using `ubus call system board`. Choose the matching sysupgrade image and compare its SHA-256 with the release manifest before uploading. Use the matching `initramfs.itb` for temporary RAM boot.
 2. Connect by Ethernet and back up the LuCI configuration, `apk info -v` package list, existing image and matching signed feed. Keep a private copy of `/etc/config/nicx-telemetry`, applicable files under `/etc/nicx-telemetry/`, and the actual configured vnStat, nlbwmon and collectd/RRD database paths. Save DNS filtering configuration and data where used.
-3. The regular image expects `jiorouter,ax6000-jidu6111`. For `jiorouter,ax6000-jidu6j11-6111`, the dated JIDU6111 board-ID transition image and its checksum are required. Use your verified local copy of the November 19, 2026 transition image. If you lack that image or its checksum, stop and obtain the matching recovery files. Run `sysupgrade -T /tmp/<image-name>.bin` before every flash. Proceed in LuCI or with `sysupgrade /tmp/<image-name>.bin` only after validation. Keep settings for a compatible upgrade. Boot the dual-band image first when moving from the installed baseline. Keep the original firmware, matching signed APK repository and backups available offline.
+3. The regular image expects `jiorouter,ax6000-jidu6111`. For `jiorouter,ax6000-jidu6j11-6111`, the dated JIDU6111 board-ID transition image and its checksum are required. Use your verified local copy of the November 19, 2026 transition image. If you lack that image or its checksum, stop and obtain the matching recovery files. Run `sysupgrade -T /tmp/<image-name>.bin` before every flash. Proceed in LuCI or with `sysupgrade /tmp/<image-name>.bin` only after validation. Keep settings for a compatible upgrade. For the temporary v1.0.0 transition, boot the dual-band candidate first (see the transition note above). Keep the original firmware, matching signed APK repository and backups available offline.
 4. After reboot, check the build identity, Ethernet, WAN, DNS, radios, package trust and any enabled local monitoring services. Check WAN6 and USB WAN where configured.
 5. For first installation from stock, use the device maintainer's UART/TFTP and RAM-boot procedure. The JIDU6111 uses **3.3 V UART at 115200 8N1**. Back up `0:ART`, `MFG`, `0:BDF` and the U-Boot environment before writing NAND. Verify Ethernet and both radios on the dual-band RAM boot. [JIDU6111 board support and installation](https://github.com/openwrt/openwrt/pull/26498)
 

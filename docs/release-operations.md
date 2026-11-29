@@ -46,7 +46,11 @@ python3 scripts/release_workflow.py retire --channel development \
 
 An unsuccessful retirement leaves the verified replacement available. GitHub keeps the tag locked while its immutable release exists. After retirement, retain the tag under tag protections. GitHub does not allow reuse of an immutable release's tag name. [GitHub release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 
-## Installed production baseline
+## Temporary transition note — installed v1.0.0
+
+The current production router still runs the original Stable `v1.0.0`. After driver and firmware fine-tuning, the maintainer intends to install a verified Development candidate built with the current release architecture. Until that transition, install packages using the original signed feed; the current package builder and automatic feed discovery require a managed release manifest and do not support reconstruction of the old format.
+
+**Documentation exit condition:** after the maintainer confirms the new Development firmware is installed, its exact build identity and matching feed are verified, essential networking and recovery work, and the old image and feed are backed up, remove this temporary section and the corresponding v1.0.0 references in the README and package guide. Update those documents to describe the current release workflow only. Do not introduce a migration layer or restore legacy SDK support. This documentation cleanup does not authorize deletion of the immutable v1.0.0 release, source history, or recovery backups. Stable publication remains a separate approval step after hardware testing.
 
 Download the original 6.18.60 image and matching signed APK feed from [Stable v1.0.0](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Its image is OpenWrt `r0+38470-c3af7ee2f2`, board `jiorouter,ax6000-jidu6111`, target `qualcommbe/ipq95xx`, architecture `aarch64_cortex-a53`, and kernel APK `6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1`. The image SHA-256 is `ed9a73340ef5450dd2dbc801c72478e0ec451bbf379093b821716a1c7cc919df`. The signed index SHA-256 is `155ffbfcf8c43aa472c336375ce940944e146e66d159bfb544ed6be5acb36877`. The embedded public PEM fingerprint is `61cefccbed48410fdff2fb4c3cad40e03676439b17ac9058ae71c6ec614b5420`.
 

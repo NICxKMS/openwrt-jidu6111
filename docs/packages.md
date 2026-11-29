@@ -8,7 +8,7 @@ Use the feed for the exact installed build. Before running the helper, verify th
 python3 scripts/release_feed.py download --router ROUTER_ADDRESS --output /path/to/existing-directory
 ```
 
-The helper writes a `feed/` subdirectory. It matches the read-only firmware marker, board, target, architecture, full kernel APK version and installed public key. It checks the release and file digests. When an exact build is unavailable, use the original verified local feed. For the installed 6.18.60 baseline, download the [signed APK feed from Stable v1.0.0](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Verify the archive against the release's `SHA256SUMS`, extract it, and serve its `packages/` directory as the feed. Replace any saved branch-based repository URL with the verified local feed.
+The helper writes a `feed/` subdirectory. It matches the read-only firmware marker, board, target, architecture, full kernel APK version and installed public key. It checks the release and file digests. When an exact build is unavailable, use the original verified local feed. For the temporary v1.0.0 transition, download the [signed APK feed from Stable v1.0.0](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Verify the archive against the release's `SHA256SUMS`, extract it, and serve its `packages/` directory as the feed. Replace any saved branch-based repository URL with the verified local feed.
 
 Serve the matching feed from a trusted local system or copy it to the router for offline use. APK verifies repository and package signatures using the installed key.
 
@@ -39,7 +39,7 @@ apk --repositories-file /dev/null \
   -X file:///mnt/usb/supplemental/packages.adb add htpdate
 ```
 
-New package compilation requires a managed release with the current manifest and build information. The existing Stable `v1.0.0` remains an immutable recovery release; use its original signed APKs until installing a newer managed firmware. No SDK reconstruction or automatic feed discovery is provided for the archived format.
+New package compilation requires a managed release with the current manifest and build information. No historical SDK reconstruction or automatic discovery for older release formats is supported. The temporary v1.0.0 instructions above will be removed after the maintainer confirms the transition described in the [release guide](release-operations.md#temporary-transition-note--installed-v100).
 
 For a locally configured experimental build, use `make menuconfig`, `make package PACKAGE=name` and `make package-index`. Serve `openwrt/staging_dir/packages/qualcommbe/` directly so the APK links resolve. [OpenWrt SDK and build system](https://openwrt.org/docs/guide-developer/toolchain/start)
 
