@@ -84,7 +84,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential flex bison bc gawk gettext libelf-dev libncurses-dev \
             libssl-dev python3-dev python3-setuptools rsync unzip zstd
-          make feeds configure
+          make feeds
+          make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
+          grep -Fx 'CONFIG_CCACHE=y' openwrt/.config
+          grep -Fx "CONFIG_CCACHE_DIR=\"$RUNNER_TEMP/jidu-ccache\"" openwrt/.config
+          make configure CCACHE=0
+          grep -Fx '# CONFIG_CCACHE is not set' openwrt/.config
           board=CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
           grep -Fx "${board}=y" openwrt/.config
           grep -Fx "${board}-wcss-off=y" openwrt/.config
@@ -118,13 +123,13 @@ jobs:
           fi
           # A preview must not replace the active dual-variant config.
           grep -Fx "${board}-wcss-off=y" openwrt/.config
-          make configure BUILD_RADIO=wcss-off
+          make configure CCACHE=0 BUILD_RADIO=wcss-off
           grep -Fx "${board}-wcss-off=y" openwrt/.config
           if grep -Fx "${board}=y" openwrt/.config; then
             echo 'Dual-band still enabled in the WCSS-off build' >&2
             exit 1
           fi
-          make configure
+          make configure CCACHE=0
           grep -Fqx 'Package: nicx-telemetry' openwrt/feeds/nicx_monitor.index
           grep -Fqx 'Package: luci-app-nicx-telemetry' openwrt/feeds/nicx_monitor.index
       - if: needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply

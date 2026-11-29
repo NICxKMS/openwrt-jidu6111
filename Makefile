@@ -2,11 +2,14 @@
 .NOTPARALLEL:
 
 JOBS ?= 8
+CCACHE ?= 1
 # Show native warnings without retaining verbose per-package logs.
 V ?= w
 # Prefer native incremental compilation; avoid duplicating both root filesystems by default.
 ROOTFS_CACHE ?= 0
 STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
+JIDU6111_CCACHE_DIR ?= $(STATE_DIR)/jidu6111/ccache
+export JIDU6111_CCACHE_DIR
 JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
 JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
 override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(JIDU6111_DOWNLOAD_CACHE))')
@@ -22,7 +25,7 @@ SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU61
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
 COMMIT ?= $(shell git rev-parse HEAD)
 export JIDU6111_RADIO := $(BUILD_RADIO)
-export JIDU6111_CCACHE := $(CCACHE)
+configure local-configure: export JIDU6111_CCACHE := $(CCACHE)
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
@@ -33,7 +36,7 @@ help:
 	  'make host-deps       Install Ubuntu/Debian build dependencies' \
 	  'make source feeds    Prepare pinned OpenWrt and package sources' \
 	  'make configure       Configure both radio variants. BUILD_RADIO=dual-band or wcss-off selects one.' \
-	  '                     Use CCACHE=1 for an incremental build with ccache installed.' \
+	  '                     Local ccache is enabled by default; use CCACHE=0 to disable it.' \
 	  'make menuconfig      Customize this local build' \
 	  'make download        Prefetch source archives' \
 	  'make build           Build the configured images and packages (JOBS=8 by default)' \

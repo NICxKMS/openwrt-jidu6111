@@ -353,7 +353,11 @@ def report(root, remote):
         "Shared downloads (includes the Go module cache)": [
             Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads"),
         ],
-        "Optional compiler and Go build cache": [openwrt / ".ccache", openwrt / "tmp/go-build"],
+        "Persistent local compiler cache": [
+            Path(os.environ.get("JIDU6111_CCACHE_DIR") or
+                 Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "jidu6111/ccache"),
+        ],
+        "Legacy workspace compiler and Go build cache": [openwrt / ".ccache", openwrt / "tmp/go-build"],
         "Local SDK archives by build ID": sorted((root / "sdk").glob("*")),
         "Local release recovery copies": sorted((root / "recovery").glob("*")),
         "Abandoned disposable workspaces": cleanup(root, apply=False),

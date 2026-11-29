@@ -97,6 +97,65 @@ class LocalBuilderTests(unittest.TestCase):
                     expected += ["qt5base", "qt6base"]
                 self.assertEqual(result, expected)
 
+    def test_local_ccache_default_and_persistent_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / "project"
+            project.mkdir()
+            scripts = project / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(PROJECT / "Makefile", project / "Makefile")
+            shutil.copyfile(SCRIPTS / "configure.sh", scripts / "configure.sh")
+            for name in ("bootstrap-source.sh", "prepare-feeds.sh"):
+                (scripts / name).write_text("exit 0\n")
+            tree = project / "openwrt"
+            (tree / "tmp").mkdir(parents=True)
+            (tree / ".git").mkdir()
+            (tree / "scripts/config").mkdir(parents=True)
+            conf = tree / "scripts/config/conf"
+            conf.write_text('#!/bin/sh\ncp "${1#--defconfig=}" "$3"\n')
+            conf.chmod(0o755)
+            (tree / "Makefile").write_text(
+                ".PHONY: scripts/config/conf prepare-tmpinfo dirclean\n"
+                "scripts/config/conf prepare-tmpinfo dirclean:\n\t@true\n")
+            for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+                recipe = tree / "feeds/nicx_monitor/openwrt" / name
+                recipe.mkdir(parents=True)
+                link = tree / "package/feeds/nicx_monitor" / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(recipe, target_is_directory=True)
+            (project / "config").mkdir()
+            (project / "config/jidu6111.diffconfig").write_text(
+                "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n")
+            env = dict(os.environ, XDG_STATE_HOME=str(root / "state"),
+                       JIDU6111_BUILD_ROOT=str(root / "builds"),
+                       JIDU6111_DOWNLOAD_CACHE=str(root / "downloads"))
+            for name in ("CCACHE", "JIDU6111_CCACHE", "JIDU6111_CCACHE_DIR",
+                         "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
+                env.pop(name, None)
+            def run(*args):
+                return subprocess.run(["make", *args], cwd=project, env=env,
+                                      capture_output=True, text=True)
+            cache = root / "state/jidu6111/ccache"
+            result = run("configure")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("CONFIG_CCACHE=y", (tree / ".config").read_text())
+            self.assertIn(f'CONFIG_CCACHE_DIR="{cache}"', (tree / ".config").read_text())
+            self.assertTrue(cache.is_dir())
+            (cache / "sentinel").touch()
+            result = run("clean-local", "FULL=1")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((cache / "sentinel").exists())
+            result = run("configure", "CCACHE=0")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("# CONFIG_CCACHE is not set", (tree / ".config").read_text())
+            self.assertNotIn("CONFIG_CCACHE_DIR=", (tree / ".config").read_text())
+            for invalid in (project / "cache", root / "builds/current/ccache"):
+                result = run("configure", f"JIDU6111_CCACHE_DIR={invalid}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("outside the checkout", result.stderr)
+                self.assertFalse(invalid.exists())
+
     def test_local_configure_cleans_only_incompatible_package_selections(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)

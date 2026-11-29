@@ -44,9 +44,29 @@ trap 'rm -f "$seed" "$resolved" "$resolved.old"' EXIT
 awk -F= -v excluded="$excluded" -v root="$PWD" '
     $1 != excluded || excluded == "" { gsub(/@OPENWRT_DIR@/, root); print }
 ' "$seed_source" > "$seed"
-if [[ ${JIDU6111_CCACHE:-0} == 1 ]]; then
-    sed -i 's/^# CONFIG_CCACHE is not set$/CONFIG_CCACHE=y/' "$seed"
-fi
+case ${JIDU6111_CCACHE:-0} in
+    1)
+        cache=$(realpath -m -- "${JIDU6111_CCACHE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/ccache}")
+        build_root=$(realpath -m -- "${JIDU6111_BUILD_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds}")
+        # Avoid embedding unsafe Kconfig strings and caches destroyed by cleanup.
+        [[ $cache =~ ^/[A-Za-z0-9_./+-]+$ && $cache != / ]] || {
+            echo 'Use a simple absolute compiler-cache path.' >&2; exit 1;
+        }
+        case "$cache/" in
+            "$project/"*|"$build_root/"*)
+                echo 'Compiler cache must stay outside the checkout and release build root.' >&2
+                exit 1 ;;
+        esac
+        if [[ -z $resolve_output ]]; then
+            (umask 077; mkdir -p -- "$cache")
+            [[ -d $cache && -O $cache ]] || { echo 'Compiler cache must be owned by your account.' >&2; exit 1; }
+        fi
+        sed -i -e 's/^# CONFIG_CCACHE is not set$/CONFIG_CCACHE=y/' -e '/^CONFIG_CCACHE_DIR=/d' "$seed"
+        printf 'CONFIG_CCACHE_DIR="%s"\n' "$cache" >> "$seed"
+        ;;
+    0) ;;
+    *) echo 'CCACHE must be 0 or 1.' >&2; exit 1 ;;
+esac
 
 ./scripts/config/conf --defconfig="$seed" -w "$resolved" Config.in
 while IFS= read -r setting; do

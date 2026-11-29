@@ -1413,12 +1413,14 @@ diff --git a/rules.mk b/rules.mk
  endif
  
  # Unlike iremap, always rewrite the paths in the debug information, for output
-@@ -417,7 +423,9 @@
+@@ -417,7 +423,11 @@
    TARGET_CXX:= ccache $(TARGET_CXX)
    HOSTCC:= ccache $(HOSTCC)
    HOSTCXX:= ccache $(HOSTCXX)
 -  export CCACHE_NOCOMPRESS:=true
 +  export CCACHE_COMPILERCHECK:=content
++  unexport CCACHE_NOCOMPRESS
++  export CCACHE_COMPRESS:=true
 +  CCACHE_MAXSIZE ?= 2G
 +  export CCACHE_MAXSIZE
    export CCACHE_BASEDIR:=$(TOPDIR)
