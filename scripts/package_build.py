@@ -15,7 +15,7 @@ import tempfile
 
 from firmware_artifacts import command, output_json, safe_file
 from release_feed import extract_feed
-from release_storage import build_root
+from release_storage import build_root, cleanup
 from release_workflow import GitHub, REPO, TAGS, active_release, digest, eligible, remote_assets
 
 LEGACY = {
@@ -64,7 +64,8 @@ def configure(metadata, openwrt):
 
 def verify_kernel(openwrt, expected, kernel_config=None):
     configs = list(openwrt.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/.vermagic"))
-    if len(configs) != 1 or configs[0].read_text().strip() != expected.split("~")[1].rsplit("-r", 1)[0]:
+    if (len(configs) != 1 or configs[0].parent.name != "linux-" + expected.split("~", 1)[0]
+            or configs[0].read_text().strip() != expected.split("~")[1].rsplit("-r", 1)[0]):
         raise ValueError("Prepared kernel ABI differs from the release")
     if kernel_config is not None and configs[0].with_name(".config").read_text().replace(
         str(openwrt), "${OPENWRT_DIR}"
@@ -86,6 +87,7 @@ def archive(openwrt, metadata, root):
     destination = root / expected["build_id"]
     if destination.exists():
         check_sdk(destination, expected)
+        subprocess.run(["make", "-C", openwrt, "target/sdk/clean"], check=True)
         return
     sdk_dir = openwrt / "bin/targets" / expected["target"]
     with tempfile.TemporaryDirectory(prefix=".sdk-", dir=root) as scratch:
@@ -192,6 +194,7 @@ def package_workspace(root):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             (staging / ".jidu6111-owned").touch()
+            (staging / ".jidu6111-transient").touch()
             yield staging
         finally:
             os.close(fd)
@@ -214,8 +217,15 @@ def compile_package(args):
         raise ValueError("The build root must be private (chmod 700)")
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(root)):
         raise ValueError("Choose a simple Linux path for the package workspace")
+    args.output = args.output.parent.resolve(strict=True) / args.output.name
+    for path in (key, args.output):
+        if path.is_relative_to(root):
+            relative = path.relative_to(root).parts
+            if relative and (relative[0] == "current" or relative[0].startswith(("build.", "package."))):
+                raise ValueError("Signing keys and supplemental output must stay outside disposable build workspaces")
     with (root / "package.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cleanup(root, apply=True, automatic=True)
         with package_workspace(root) as staging:
             tag, manifest, document, feed = resolve_release(GitHub(REPO), args.channel, args.tag, staging)
             expected = identity(document)
@@ -344,9 +354,9 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files):
                 "--no-scripts", "add", "--simulate", "--initdb", f'{args.package}={selected[0]["version"]}')
         output_json(result / "firmware.json", {"tag": tag, "build": expected,
                                              "assets": {path.name: digest(path) for path in result.iterdir()}})
-        if args.output.exists():
+        subprocess.run(["mv", "-nT", "--", result, args.output], check=True)
+        if result.exists():
             raise ValueError("OUTPUT appeared during the build")
-        result.rename(args.output)
     print(f"Signed {tag} supplemental feed at {args.output}. Installation is a separate operation.")
 
 

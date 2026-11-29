@@ -104,6 +104,15 @@ class PublicationTests(unittest.TestCase):
                                 release.asset_receipt(self.old))
         self.github.api.assert_called_once_with("releases/1", method="DELETE")
 
+    def test_automatic_retirement_preserves_predecessor_if_successor_download_fails(self):
+        new = {**self.draft, "draft": False, "immutable": True, "body": release.MANAGED}
+        self.github.releases.return_value = [new, self.old]
+        self.github.verify_public.side_effect = ValueError("download failed")
+        with self.assertRaisesRegex(ValueError, "download failed"):
+            release.delete_archived(self.github, "development", self.old["tag_name"], self.tag,
+                                    release.asset_receipt(self.old))
+        self.github.api.assert_not_called()
+
     def test_retirement_refuses_a_pending_replacement(self):
         with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(ValueError, "active verified"):
             release.retire(self.github, "development", self.old["tag_name"], self.tag,

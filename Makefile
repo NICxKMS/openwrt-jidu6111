@@ -2,6 +2,8 @@
 .NOTPARALLEL:
 
 JOBS ?= 4
+# Prefer native incremental compilation; avoid duplicating both root filesystems by default.
+ROOTFS_CACHE ?= 0
 STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
 JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
 JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
@@ -17,7 +19,7 @@ export JIDU6111_CCACHE := $(CCACHE)
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
-feeds configure menuconfig download build package package-index build-firmware: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
+feeds configure menuconfig download build package package-index build-firmware local-check local-menuconfig local-download local-build local-package local-package-index local-feeds local-configure local-clean: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
 
 help:
 	@printf '%s\n' \
@@ -37,6 +39,7 @@ help:
 	  'make verify-router   Read the installed firmware identity over SSH' \
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
+	  'make clean-local     Explicitly clean local target outputs (save recovery images first).' \
 	  'make storage-report  Report build storage. REMOTE=1 includes GitHub.' \
 	  'make cleanup         Preview cleanup. PRIMARY=1 includes the sealed release workspace. APPLY=1 removes listed workspaces.'
 
@@ -50,26 +53,50 @@ host-deps:
 source:
 	$(LOCAL_LOCK) bash scripts/bootstrap-source.sh
 
-feeds: source
-	$(LOCAL_LOCK) bash scripts/prepare-feeds.sh
+feeds:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-feeds
 
-configure: source
-	$(LOCAL_LOCK) bash scripts/configure.sh
+configure:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-configure
 
-menuconfig: check
-	+$(LOCAL_LOCK) $(MAKE) -C openwrt menuconfig
+.PHONY: local-source local-feeds local-configure
+local-source:
+	@bash scripts/bootstrap-source.sh
 
-check: source
+local-feeds: local-source
+	@bash scripts/prepare-feeds.sh
+
+local-configure: local-source
+	@bash scripts/configure.sh
+
+menuconfig:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-menuconfig
+
+check:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-check
+
+.PHONY: local-check local-menuconfig local-download local-build local-package local-package-index
+local-check: local-source
 	@bash scripts/prepare-feeds.sh --check
 	@grep -Fqx -e '$(BOARD_CONFIG)=y' -e '$(BOARD_CONFIG)-wcss-off=y' openwrt/.config || { echo 'Run make configure to select JIDU6111.' >&2; exit 1; }
 
-download: check
-	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
-	+$(LOCAL_LOCK) $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
+local-menuconfig: local-check
+	+$(MAKE) -C openwrt menuconfig
 
-build: check
+download:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-download
+
+local-download: local-check
 	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
-	+$(LOCAL_LOCK) $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)"
+	+$(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
+
+build:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-build
+
+local-build: local-check
+	@bash scripts/local-space.sh openwrt
+	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	+$(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
 ifdef CHANNEL
@@ -81,23 +108,39 @@ package:
 	  --output "$${JIDU_OP_OUTPUT:?Set OUTPUT to a new directory}" \
 	  --recipe "$$OPENWRT_PACKAGE_RECIPE" "$$OPENWRT_PACKAGE_NAME"
 else
-package: check
+package:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-package
+
+local-package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
+local-package: local-check
 	@set -eu; \
 	  name=$${OPENWRT_PACKAGE_NAME}; \
-	  if [ -z "$$name" ]; then printf '%s\n' 'Usage: make package PACKAGE=<name>' >&2; exit 2; fi; \
+	  if ! printf '%s\n' "$$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.+-]*$$'; then printf '%s\n' 'Usage: make package PACKAGE=<name>' >&2; exit 2; fi; \
 	  if ! grep -Fqx -e "CONFIG_PACKAGE_$$name=m" -e "CONFIG_PACKAGE_$$name=y" openwrt/.config; then \
 	    printf 'Select %s in make menuconfig before building it.\n' "$$name" >&2; exit 2; \
 	  fi; \
 	  recipe=$$(awk -v name="$$name" '$$1 == "Source-Makefile:" { recipe = $$2 } $$1 == "Package:" && $$2 == name { print recipe }' openwrt/tmp/.packageinfo | sort -u); \
-	  if [ -z "$$recipe" ] || [ ! -f "openwrt/$$recipe" ]; then \
+	  if ! printf '%s\n' "$$recipe" | grep -Eq '^package/([A-Za-z0-9_.+-]+/)+Makefile$$' || [ ! -f "openwrt/$$recipe" ]; then \
 	    printf 'No unique recipe for %s. Refresh the package metadata with make menuconfig.\n' "$$name" >&2; exit 2; \
 	  fi; \
 	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
-	  $(LOCAL_LOCK) $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+	  $(DOWNLOAD_LOCK) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
 endif
 
-package-index: check
-	+$(LOCAL_LOCK) $(MAKE) -C openwrt package/index package/merge-index
+package-index:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-package-index
+
+local-package-index: local-check
+	+$(MAKE) -C openwrt package/index package/merge-index
+
+.PHONY: clean-local local-clean
+clean-local:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-clean
+
+# Native cleanup preserves sources, feeds, downloads, host tools and cross-toolchain.
+# Export recovery images before explicitly requesting this target.
+local-clean: local-check
+	+$(MAKE) -C openwrt clean
 
 .PHONY: build-firmware verify-router release-dev promote cleanup storage-report test-release patch-report
 

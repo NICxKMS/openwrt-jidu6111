@@ -20,7 +20,7 @@ def build_root():
     return Path(os.environ.get("JIDU6111_BUILD_ROOT") or state / "jidu6111/builds").resolve()
 
 
-def cleanup(root, *, apply, primary=False):
+def cleanup(root, *, apply, primary=False, automatic=False):
     if not root.is_dir() or root.is_symlink():
         return []
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -28,25 +28,28 @@ def cleanup(root, *, apply, primary=False):
         root_info = os.fstat(root_fd)
         if root_info.st_uid != os.getuid() or root_info.st_mode & 0o077:
             raise ValueError("Build workspace root must be private and owned by your account (chmod 700)")
-        return clean_private_root(root, root_fd, apply=apply, primary=primary)
+        return clean_private_root(root, root_fd, apply=apply, primary=primary, automatic=automatic)
     finally:
         os.close(root_fd)
 
 
 def remove_workspace(root_fd, name, fd):
     for entry in sorted(os.listdir(fd)):
-        if entry == ".jidu6111-owned":
+        if entry in {".jidu6111-owned", ".jidu6111-cleaning", ".jidu6111-transient"}:
             continue
         info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
         if stat.S_ISDIR(info.st_mode):
             shutil.rmtree(Path(f"/proc/self/fd/{fd}") / entry)
         else:
             os.unlink(entry, dir_fd=fd)
+    for marker in (".jidu6111-cleaning", ".jidu6111-transient"):
+        if marker in os.listdir(fd):
+            os.unlink(marker, dir_fd=fd)
     os.unlink(".jidu6111-owned", dir_fd=fd)
     os.rmdir(name, dir_fd=root_fd)
 
 
-def clean_private_root(root, root_fd, *, apply, primary):
+def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
     candidates = []
     for name in sorted(os.listdir(root_fd)):
         if not (primary and name == "current") and not re.fullmatch(r"(?:build|package)\.[A-Za-z0-9_]{8}", name):
@@ -65,8 +68,27 @@ def clean_private_root(root, root_fd, *, apply, primary):
             marker = os.stat(".jidu6111-owned", dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.getuid():
                 continue
+            if automatic:
+                # Only automatically reap scratch explicitly marked disposable
+                # by this version. Older or intentionally retained work stays.
+                if name == "current":
+                    continue
+                transient = os.stat(".jidu6111-transient", dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISREG(transient.st_mode) or transient.st_uid != os.getuid():
+                    continue
             if name == "current":
-                verify_primary(root / name)
+                # Record a successful safety check before starting deletion, so an
+                # interrupted cleanup can resume without inspecting half-deleted sources.
+                try:
+                    cleaning = os.stat(".jidu6111-cleaning", dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    verify_primary(root / name)
+                    if apply:
+                        marker_fd = os.open(".jidu6111-cleaning", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+                        os.close(marker_fd)
+                else:
+                    if not stat.S_ISREG(cleaning.st_mode) or cleaning.st_uid != os.getuid():
+                        raise ValueError("Invalid primary cleanup marker")
             if apply:
                 remove_workspace(root_fd, name, fd)
             candidates.append(root / name)
@@ -147,12 +169,13 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--remote", action="store_true")
     parser.add_argument("--primary", action="store_true")
+    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         if args.operation == "report":
             report(build_root().absolute(), args.remote)
         else:
-            for path in cleanup(build_root(), apply=args.apply, primary=args.primary):
+            for path in cleanup(build_root(), apply=args.apply, primary=args.primary, automatic=args.auto):
                 print(("Removed" if args.apply else "Would remove") + f" {path}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)

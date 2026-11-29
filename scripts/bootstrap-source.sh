@@ -47,27 +47,41 @@ if [[ -n "$reference" ]]; then
         echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
         exit 1
     }
-    git -C "$checkout" fetch --no-tags "$reference" "${parents[0]}"
-    git -C "$checkout" update-ref refs/jidu6111/upstream "${parents[0]}"
+fi
+
+# If the exact reconstructed merge already exists locally, fetch it once.
+# Otherwise reuse whichever parent objects the reference actually contains.
+if [[ -n $reference ]] && git -C "$reference" cat-file -e "$expected_commit^{commit}" 2>/dev/null; then
+    git -C "$checkout" fetch --no-tags "$reference" "$expected_commit"
+    git -C "$checkout" switch --quiet --detach "$expected_commit"
 else
-    git -C "$checkout" fetch --no-tags origin "${parents[0]}"
+    if [[ -n $reference ]] && git -C "$reference" cat-file -e "${parents[0]}^{commit}" 2>/dev/null; then
+        git -C "$checkout" fetch --no-tags "$reference" "${parents[0]}"
+    else
+        git -C "$checkout" fetch --no-tags origin "${parents[0]}"
+    fi
+    if ! git -C "$checkout" cat-file -e "${parents[1]}^{commit}" 2>/dev/null; then
+        if [[ -n $reference ]] && git -C "$reference" cat-file -e "${parents[1]}^{commit}" 2>/dev/null; then
+            git -C "$checkout" fetch --no-tags "$reference" "${parents[1]}"
+        elif ! git -C "$checkout" fetch --no-tags origin "${parents[1]}"; then
+            git -C "$checkout" fetch --no-tags https://github.com/SahilB69/openwrt.git "${parents[1]}"
+        fi
+    fi
+    git -C "$checkout" switch --quiet --detach "${parents[0]}"
+    git -C "$checkout" -c user.name='OpenWrt Source Bootstrap' -c user.email='openwrt-build@localhost' \
+        merge --no-edit --no-commit --no-ff "${parents[1]}"
+    if [[ $(git -C "$checkout" write-tree) != "$expected_tree" ]]; then
+        echo 'The merged OpenWrt sources differ from the pinned tree.' >&2
+        exit 1
+    fi
+    commit=$(git -C "$checkout" hash-object -t commit -w --stdin <"$sources/openwrt.commit")
+    git -C "$checkout" reset --hard "$commit"
 fi
-if [[ -n $reference ]] && git -C "$reference" cat-file -e "${parents[1]}^{commit}" 2>/dev/null; then
-    git -C "$checkout" fetch --no-tags "$reference" "${parents[1]}"
-elif ! git -C "$checkout" fetch --no-tags origin "${parents[1]}"; then
-    git -C "$checkout" fetch --no-tags https://github.com/SahilB69/openwrt.git "${parents[1]}"
-fi
-git -C "$checkout" switch --quiet --detach "${parents[0]}"
-git -C "$checkout" -c user.name='OpenWrt Source Bootstrap' -c user.email='openwrt-build@localhost' \
-    merge --no-edit --no-commit --no-ff "${parents[1]}"
-
-if [[ $(git -C "$checkout" write-tree) != "$expected_tree" ]]; then
-    echo 'The merged OpenWrt sources differ from the pinned tree.' >&2
+[[ $(git -C "$checkout" rev-parse HEAD) == "$expected_commit" &&
+   $(git -C "$checkout" rev-parse 'HEAD^{tree}') == "$expected_tree" ]] || {
+    echo 'The prepared OpenWrt commit differs from the pin.' >&2
     exit 1
-fi
-
-commit=$(git -C "$checkout" hash-object -t commit -w --stdin <"$sources/openwrt.commit")
-git -C "$checkout" reset --hard "$commit"
+}
 git -C "$checkout" apply "$sources/openwrt.patch"
 while IFS= read -r -d '' overlay; do
     relative=${overlay#"$sources/openwrt/"}

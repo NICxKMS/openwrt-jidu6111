@@ -15,6 +15,7 @@ if [[ ${1:-} == --snapshot ]]; then
             (cd "$tree"; git ls-files -z --others --exclude-standard |
                 tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
         done
+        sha256sum feeds.conf
         find package/feeds -type l -printf '%P %l\n' | LC_ALL=C sort
     } | sha256sum | cut -d' ' -f1
     exit

@@ -1410,7 +1410,7 @@ diff --git a/rules.mk b/rules.mk
 diff --git a/package/Makefile b/package/Makefile
 --- a/package/Makefile
 +++ b/package/Makefile
-@@ -150,19 +150,23 @@
+@@ -150,19 +150,24 @@
  	rm -rf $(TARGET_DIR)/run
  	$(CP) $(TARGET_DIR) $(TARGET_DIR_ORIG)
  	$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files)
@@ -1431,6 +1431,7 @@ diff --git a/package/Makefile b/package/Makefile
  	rm -rf $(TARGET_DIR) $(TARGET_DIR_ORIG)
  ifneq ($(CONFIG_USE_APK),)
 +ifneq ($(JIDU6111_NO_ROOTFS_CACHE),)
++	rm -rf $(ROOTFS_CACHE)
 +	$(apk_install_rootfs)
 +else
  	$(eval ROOTFS_KEY:=$(call rootfs_cache_key,$(APK_INSTALL_ARGS)))

@@ -45,6 +45,7 @@ key_mode=$(stat -c %a -- "$key")
 [[ $(git -C "$project" rev-parse --verify "$commit^{commit}") == "$commit" ]] || fail 'Select an exact local Git commit.'
 
 dependencies=(awk flock git gzip make openssl python3 tar zstd)
+[[ -x /usr/bin/time ]] || fail 'Missing build dependency: /usr/bin/time'
 if [[ -z $package_metadata ]]; then dependencies+=(dumpimage fdtget unsquashfs); fi
 for tool in "${dependencies[@]}"; do
     command -v "$tool" >/dev/null || fail "Missing build dependency: $tool"
@@ -72,12 +73,26 @@ for program in gcc ld make; do
     command -v "$program" >/dev/null || fail "Missing build dependency: $program"
 done
 build_inputs=$(
-    printf '%s\n' "$commit" "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
+    printf '%s\n' "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
+    git -C "$project" ls-tree "$commit" -- Makefile config sources scripts .gitignore .gitattributes
+    if [[ -n $package_metadata ]]; then sha256sum < "$package_metadata"; fi
     sha256sum /etc/os-release
     for program in gcc ld make; do "$program" --version; done
     sha256sum < "${BASH_SOURCE[0]}"
 )
 identity=$(printf '%s\n' "$build_inputs" | sha256sum | cut -d' ' -f1)
+case "$key" in
+    "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
+        fail 'Signing keys must stay outside disposable build workspaces.' ;;
+esac
+case "$output" in
+    "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*)
+        fail 'Release output must stay outside disposable build workspaces.' ;;
+    "$scratch"/package.*)
+        [[ -n $package_metadata && $output == "$scratch"/package.????????/reconstructed ]] ||
+            fail 'Release output must stay outside disposable build workspaces.' ;;
+esac
+JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" cleanup --apply --auto
 disposable=${CLEAN:-0}
 if [[ -n $package_metadata ]]; then disposable=1; fi
 if [[ $disposable == 1 ]]; then
@@ -89,14 +104,20 @@ else
 fi
 exec {workspace_lock}<"$workspace"
 flock -xn "$workspace_lock" || fail "Build workspace is busy: $workspace"
+[[ "$workspace" -ef /proc/self/fd/$workspace_lock ]] || fail 'Build workspace changed while acquiring its lock.'
+[[ ! -e $workspace/.jidu6111-cleaning ]] || fail 'Workspace cleanup was interrupted; finish cleanup before building.'
 if [[ -f $workspace/inputs ]]; then
     [[ $(<"$workspace/inputs") == "$identity" ]] ||
         fail "Build inputs changed. Preview cleanup with PRIMARY=1, or use CLEAN=1 for an independent build."
-elif [[ -n $(ls -A -- "$workspace") ]]; then
+elif [[ -n $(find "$workspace" -mindepth 1 -maxdepth 1 ! -name .jidu6111-owned ! -name .jidu6111-transient ! -name inputs.tmp -print -quit) ]]; then
     fail "The build workspace is not empty and has no input identity: $workspace"
 else
-    printf '%s\n' "$identity" > "$workspace/inputs"
     : > "$workspace/.jidu6111-owned"
+    if [[ $disposable == 1 && ${KEEP_FAILED:-0} != 1 ]]; then
+        : > "$workspace/.jidu6111-transient"
+    fi
+    printf '%s\n' "$identity" > "$workspace/inputs.tmp"
+    mv -T -- "$workspace/inputs.tmp" "$workspace/inputs"
 fi
 available=$(df -PB1 -- "$workspace" | awk 'NR==2 { print $4 }')
 if [[ -d $workspace/source/openwrt/build_dir ]]; then
@@ -108,7 +129,7 @@ else
 fi
 if (( available < minimum )); then
     if [[ $disposable == 1 ]]; then
-        rm -- "$workspace/inputs" "$workspace/.jidu6111-owned"
+        rm -f -- "$workspace/inputs" "$workspace/.jidu6111-owned" "$workspace/.jidu6111-transient"
         rmdir -- "$workspace"
     fi
     fail "Only $((available / 1024**3)) GiB free at $workspace. This build needs at least $((minimum / 1024**3)) GiB."
@@ -144,6 +165,11 @@ flock -xn "$log_lock" || fail "Another build is using $log"
 exec > >(tee "$log") 2>&1
 mkdir -p -- "$workspace/tmp" "$workspace/cache"
 downloads=${JIDU6111_DOWNLOAD_CACHE:-"$scratch/downloads"}
+downloads=$(realpath -m -- "$downloads")
+case "$downloads" in
+    "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
+        fail 'Shared downloads must stay outside disposable build workspaces.' ;;
+esac
 mkdir -p -- "$downloads"
 downloads=$(realpath -e -- "$downloads")
 [[ $downloads =~ ^/[A-Za-z0-9_./+-]+$ && -O $downloads ]] || fail 'Use a simple download-cache path owned by your account.'
@@ -161,9 +187,14 @@ if [[ ! -d $source ]]; then
     git -C "$checkout" switch --quiet --detach "$commit"
     mv -T -- "$checkout" "$source"
 fi
-[[ $(git -C "$source" rev-parse HEAD) == "$commit" &&
-   -z $(git -C "$source" status --porcelain --untracked-files=all) ]] ||
-    fail 'Prepared firmware repository differs from the requested commit.'
+source_status=$(git -C "$source" status --porcelain --untracked-files=all)
+[[ -z $source_status ]] || fail 'Prepared firmware repository contains local changes.'
+previous_commit=$(git -C "$source" rev-parse HEAD)
+if [[ $previous_commit != "$commit" ]]; then
+    # The identity check above includes the build recipes, source and config
+    # tree hashes. Only non-build changes may use this path.
+    git -C "$source" switch --quiet --detach --no-overwrite-ignore "$commit"
+fi
 
 # Current tooling can also build the already published Development source.
 collector="$project/scripts/firmware_artifacts.py"
@@ -200,17 +231,28 @@ fi
 ln -s -- "$key" "$openwrt/private-key.pem"
 
 mkdir -p -- "$openwrt/files/etc"
-if [[ ! -f $workspace/build-id ]]; then
-    openssl rand -hex 16 > "$workspace/build-id"
+if [[ ! -f $workspace/build-seed ]]; then
+    openssl rand -hex 16 > "$workspace/build-seed.tmp"
+    mv -T -- "$workspace/build-seed.tmp" "$workspace/build-seed"
 fi
-build_id=$(<"$workspace/build-id")
-[[ $build_id =~ ^[0-9a-f]{32}$ ]] || fail 'Could not read the workspace build identity.'
+seed=$(<"$workspace/build-seed")
+[[ $seed =~ ^[0-9a-f]{32}$ ]] || fail 'Could not read the workspace build identity.'
+build_id=$(printf '%s\n' "$seed" "$commit" | sha256sum | cut -c1-32)
 marker="source_commit=$commit"$'\n'"build_id=$build_id"
-if [[ ! -e $openwrt/files/etc/jidu6111-build ]]; then
-    printf '%s\n' "$marker" > "$openwrt/files/etc/jidu6111-build"
+marker_path="$openwrt/files/etc/jidu6111-build"
+if [[ -e $marker_path ]]; then
+    # A marker from a previous compatible source commit is generated state,
+    # not an arbitrary developer overlay. Verify its ID before replacing it.
+    old_commit=$(sed -n 's/^source_commit=//p' "$marker_path")
+    [[ $old_commit =~ ^[a-f0-9]{40}$ ]] || fail 'The prepared build marker changed.'
+    old_id=$(printf '%s\n' "$seed" "$old_commit" | sha256sum | cut -c1-32)
+    [[ $(<"$marker_path") == "source_commit=$old_commit"$'\n'"build_id=$old_id" ]] ||
+        fail 'The prepared build marker changed.'
 fi
-[[ $(<"$openwrt/files/etc/jidu6111-build") == "$marker" ]] ||
-    fail 'The prepared build marker changed.'
+if [[ ! -e $marker_path || $(<"$marker_path") != "$marker" ]]; then
+    printf '%s\n' "$marker" > "$workspace/build-marker.tmp"
+    mv -T -- "$workspace/build-marker.tmp" "$marker_path"
+fi
 unexpected=$(find "$openwrt/files" ! -path "$openwrt/files" ! -path "$openwrt/files/etc" \
     ! -path "$openwrt/files/etc/jidu6111-build" -print -quit)
 [[ -z $unexpected ]] || fail "Unexpected root filesystem overlay: $unexpected"

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from package_build import LEGACY, check_sdk, compatible_entries, identity
+from package_build import LEGACY, check_sdk, compatible_entries, identity, verify_kernel
 from release_workflow import digest
 
 
@@ -52,3 +52,12 @@ class PackageBuildTests(unittest.TestCase):
             (root / archives[0]).write_text("truncated")
             with self.assertRaisesRegex(ValueError, "SDK check failed"):
                 check_sdk(root, self.dev)
+
+    def test_kernel_release_number_must_match_even_with_same_vermagic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kernel = root / "build_dir/target-test/linux-qualcommbe_ipq95xx/linux-6.18.61"
+            kernel.mkdir(parents=True)
+            (kernel / ".vermagic").write_text("eba97b3f0429a487f7b0fdcbc66d5e11")
+            with self.assertRaisesRegex(ValueError, "Prepared kernel ABI"):
+                verify_kernel(root, self.stable["kernel"])

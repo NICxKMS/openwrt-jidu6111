@@ -95,3 +95,42 @@ class ScratchCleanupTests(unittest.TestCase):
             self.assertEqual(cleanup(root, apply=False), [workspace])
             self.assertEqual(cleanup(root, apply=True), [workspace])
             self.assertFalse(workspace.exists())
+
+    def test_interrupted_primary_cleanup_remembers_the_safety_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "current"
+            workspace.mkdir()
+            (workspace / ".jidu6111-owned").touch()
+            (workspace / "source").mkdir()
+            with patch("release_storage.verify_primary") as verify:
+                with patch("release_storage.shutil.rmtree", side_effect=PermissionError("interrupted")):
+                    with self.assertRaises(PermissionError):
+                        cleanup(root, apply=True, primary=True)
+                verify.assert_called_once_with(workspace)
+            self.assertTrue((workspace / ".jidu6111-cleaning").is_file())
+            with patch("release_storage.verify_primary", side_effect=AssertionError("already checked")):
+                self.assertEqual(cleanup(root, apply=True, primary=True), [workspace])
+            self.assertFalse(workspace.exists())
+
+    def test_automatic_cleanup_only_reaps_marked_disposable_workspaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            primary = root / "current"
+            abandoned = root / "build.abcdef12"
+            retained = root / "build.1234abcd"
+            active = root / "package.1234abcd"
+            for path in (primary, abandoned, retained, active):
+                path.mkdir()
+                (path / ".jidu6111-owned").touch()
+            for path in (abandoned, active):
+                (path / ".jidu6111-transient").touch()
+            fd = os.open(active, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertEqual(cleanup(root, apply=True, automatic=True), [abandoned])
+                self.assertTrue(active.exists())
+                self.assertTrue(primary.exists())
+                self.assertTrue(retained.exists())
+            finally:
+                os.close(fd)

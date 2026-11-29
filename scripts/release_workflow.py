@@ -349,20 +349,21 @@ def retire(github, channel, tag, replacement, *, directory, apply=False):
     backup_receipt = match_download(old, directory, verify_local(directory, old["target_commitish"]))
     if expected != backup_receipt:
         raise ValueError("Retirement requires a verified local copy of the exact superseded release")
-    github.verify_public(new, remote_assets(new))
     if apply:
         delete_archived(github, channel, tag, replacement, expected)
     else:
+        github.verify_public(new, remote_assets(new))
         print(f"Would retire {tag} (release {old['id']}); source tag retained")
 
 
 def delete_archived(github, channel, tag, replacement, expected):
-    old, _ = retirement_target(github, channel, tag, replacement)
+    old, new = retirement_target(github, channel, tag, replacement)
     if old is None:
         print(f"{tag} already retired")
         return
     if asset_receipt(old) != expected:
         raise ValueError("The superseded release differs from its verified local recovery copy")
+    github.verify_public(new, remote_assets(new))
     github.api(f"releases/{old['id']}", method="DELETE")
     if github.tag_commit(tag) != old["target_commitish"]:
         raise ValueError("The release is retired but its source tag could not be verified")
