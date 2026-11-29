@@ -61,6 +61,7 @@ if [[ -n $resolve_output ]]; then
 fi
 
 if cmp -s -- .config "$resolved"; then
+    rm -f -- .git/jidu6111-config-required
     exit 0
 fi
 if [[ -f .config ]]; then
@@ -95,3 +96,4 @@ PYCONFIG
     mv -fT -- "$seed" .config.old
 fi
 mv -fT -- "$resolved" .config
+rm -f -- .git/jidu6111-config-required

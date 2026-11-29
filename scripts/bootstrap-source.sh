@@ -24,7 +24,7 @@ source_seal() {
 
 record_source() {
     local tree=$1 status
-    if git -C "$project" rev-parse --verify HEAD >/dev/null 2>&1; then
+    if [[ $(git -C "$project" rev-parse --show-toplevel 2>/dev/null || true) == "$project" ]]; then
         status=$(git -C "$project" status --porcelain --untracked-files=all -- sources/openwrt.commit sources/openwrt.patch sources/openwrt) || return 1
         [[ -z $status ]] || return 0
         git -C "$project" rev-parse HEAD > "$tree/.git/jidu6111-source-commit" || return 1
@@ -32,89 +32,16 @@ record_source() {
     fi
 }
 
-refresh_overlay() {
-    local tree=$1 new=$2 check_only=${3:-0} old relative patch status seal
-    [[ -f $tree/.git/jidu6111-source-commit && -f $tree/.git/jidu6111-source-seal &&
-       ! -e $tree/.git/jidu6111-refreshing ]] || return 1
-    old=$(<"$tree/.git/jidu6111-source-commit")
-    [[ $old =~ ^[0-9a-f]{40}$ && $new =~ ^[0-9a-f]{40}$ && $new != "$old" ]] || return 1
-    git -C "$project" merge-base --is-ancestor "$old" "$new" || return 1
-    status=$(git -C "$project" status --porcelain --untracked-files=all -- sources/openwrt.commit sources/openwrt.patch sources/openwrt) || return 1
-    [[ -z $status ]] || return 1
-    git -C "$project" diff --quiet "$old" "$new" -- sources/openwrt.commit sources/openwrt.patch sources/feeds.conf sources/feeds || return 1
-    seal=$(source_seal "$tree") || return 1
-    [[ $seal == "$(<"$tree/.git/jidu6111-source-seal")" ]] || return 1
-
-    # Only known target patch/DTS overlays qualify. Unknown source/recipe,
-    # compiler and core build-system changes still require a fresh workspace.
-    local changed mode=clean revision paths add remove affected
-    changed=$(git -C "$project" diff --name-only --no-renames "$old" "$new" -- sources/openwrt) || return 1
-    [[ -n $changed ]] || return 1
-    while IFS= read -r relative; do
-        case "$relative" in
-            sources/openwrt/package/kernel/mac80211/patches/*.patch|\
-            sources/openwrt/package/network/services/hostapd/patches/*.patch|\
-            sources/openwrt/package/network/utils/iw/patches/*.patch|\
-            sources/openwrt/package/network/utils/iwinfo/patches/*.patch|\
-            sources/openwrt/target/linux/generic/hack-*/?*.patch|\
-            sources/openwrt/target/linux/qualcommbe/patches-*/?*.patch|\
-            sources/openwrt/target/linux/qualcommbe/dts/*.dts|\
-            sources/openwrt/target/linux/qualcommbe/dts/*.dtsi) ;;
-            *) return 1 ;;
-        esac
-        # Generic Linux patches are also applied by the toolchain's
-        # kernel-headers recipe. Preserve GCC only for ordinary driver/network
-        # C implementation changes; other kernel changes need fresh headers.
-        case "$relative" in
-            sources/openwrt/target/linux/generic/*/*.patch)
-                for revision in "$old" "$new"; do
-                    if git -C "$project" cat-file -e "$revision:$relative" 2>/dev/null; then
-                        paths=$(git -C "$project" show "$revision:$relative" | git apply --numstat -) || return 1
-                        [[ -n $paths ]] || return 1
-                        while IFS=$'\t' read -r add remove affected; do
-                            case "$affected" in drivers/*.c|net/*.c) ;; *) mode=targetclean ;; esac
-                        done <<<"$paths"
-                    fi
-                done
-                ;;
-        esac
-    done <<<"$changed"
-
-    patch=$(mktemp "$tree/.git/jidu-overlay.XXXXXX") || return 1
-    git -C "$project" diff --binary --no-renames --relative=sources/openwrt "$old" "$new" -- sources/openwrt > "$patch" || { rm -f -- "$patch"; return 1; }
-    if ! git -C "$tree" apply --check "$patch"; then
-        rm -f -- "$patch"
-        return 1
-    fi
-    if [[ $check_only == 1 ]]; then
-        rm -f -- "$patch"
-        return 0
-    fi
-    # An interrupted transition must never silently accept partially updated
-    # sources. The marker is intentionally retained on failure.
-    : > "$tree/.git/jidu6111-refreshing" || return 1
-    if [[ -d $tree/build_dir ]]; then
-        if [[ ! -f $tree/.config ]] || ! make -C "$tree" "$mode"; then
-            rm -f -- "$patch"
-            return 1
-        fi
-    fi
-    if ! git -C "$tree" apply --whitespace=nowarn "$patch"; then
-        rm -f -- "$patch"
-        return 1
-    fi
-    rm -f -- "$patch"
-    record_source "$tree" || return 1
-    [[ $(<"$tree/.git/jidu6111-source-commit") == "$new" ]] || return 1
-    printf '%s\n' "$input_digest" > "$tree/.git/jidu6111-inputs" || return 1
-    rm -- "$tree/.git/jidu6111-refreshing" || return 1
-    printf 'Updated target overlays using native %s; retained compatible build state.\n' "$mode"
-}
-
-if [[ ${1:-} == --check-refresh ]]; then
-    [[ $# == 2 && -d $destination/.git ]] || exit 2
-    refresh_overlay "$destination" "$2" 1
+if [[ ${1:-} == --seal ]]; then
+    [[ $# == 2 ]] || exit 2
+    source_seal "$2"
     exit
+fi
+if [[ ${1:-} == --check-refresh || ${1:-} == --refresh ]]; then
+    [[ $# == 2 && -d $destination/.git ]] || exit 2
+    args=()
+    [[ $1 != --check-refresh ]] || args+=(--check)
+    exec python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/source_transition.py" "$project" "$destination" "$2" "${args[@]}"
 fi
 [[ $# == 0 ]] || exit 2
 
@@ -123,13 +50,12 @@ if [[ -e "$destination/.git" ]]; then
         echo 'A source refresh was interrupted. Preserve and inspect this checkout before retrying.' >&2
         exit 1
     fi
-    if [[ $(git -C "$destination" rev-parse HEAD) != "$expected_commit" ]]; then
-        printf 'The OpenWrt checkout uses a different revision. Preserve local edits and move it aside before running make source.\n' >&2
-        exit 1
-    fi
-    if [[ ! -f "$destination/.git/jidu6111-inputs" || $(<"$destination/.git/jidu6111-inputs") != "$input_digest" ]]; then
-        if refresh_overlay "$destination" "$(git -C "$project" rev-parse HEAD)"; then exit 0; fi
-        printf '%s\n' 'The prepared OpenWrt inputs changed or cannot be identified. Preserve your local work, move openwrt/ aside and run make source again.' >&2
+    if [[ $(git -C "$destination" rev-parse HEAD) != "$expected_commit" ||
+          ! -f "$destination/.git/jidu6111-inputs" || $(<"$destination/.git/jidu6111-inputs") != "$input_digest" ]]; then
+        if python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/source_transition.py" "$project" "$destination" "$(git -C "$project" rev-parse HEAD)"; then
+            exit 0
+        fi
+        printf '%s\n' 'Could not refresh the prepared sources. Preserve local work and inspect the checkout before retrying.' >&2
         exit 1
     fi
     printf 'OpenWrt checkout already exists at %s\n' "$destination"
@@ -157,7 +83,11 @@ if [[ -n "$reference" ]]; then
         echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
         exit 1
     }
-    git clone --quiet --local --no-checkout --no-tags --dissociate "$reference" "$checkout"
+    clone_options=(--local --no-checkout --no-tags --dissociate)
+    if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
+        clone_options+=(--no-hardlinks)
+    fi
+    git clone --quiet "${clone_options[@]}" "$reference" "$checkout"
     git -C "$checkout" remote set-url origin https://github.com/openwrt/openwrt.git
 else
     git -C "$checkout" init --quiet
@@ -192,7 +122,7 @@ fi
     echo 'The prepared OpenWrt commit differs from the pin.' >&2
     exit 1
 }
-git -C "$checkout" apply "$sources/openwrt.patch"
+[[ ! -s $sources/openwrt.patch ]] || git -C "$checkout" apply "$sources/openwrt.patch"
 while IFS= read -r -d '' overlay; do
     relative=${overlay#"$sources/openwrt/"}
     if [[ -e "$checkout/$relative" || -L "$checkout/$relative" ]]; then

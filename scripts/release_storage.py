@@ -219,21 +219,41 @@ def refresh_overlay(workspace, commit, identity):
     openwrt = source / "openwrt"
     current = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
     if subprocess.run(["git", "-C", source, "diff", "--quiet", current, commit, "--",
-                       "config/jidu6111.diffconfig", "sources/openwrt.commit", "sources/openwrt.patch",
                        "sources/feeds.conf", "sources/feeds"], check=False).returncode:
-        raise ValueError("Overlay refresh requires unchanged config, upstream pins and feed inputs")
-    # The same native source refresh is used by interactive and release builds.
-    # A hard interruption leaves the marker so the builder fails closed.
-    if subprocess.run(["bash", source / "scripts/bootstrap-source.sh", "--check-refresh", commit]).returncode:
-        raise ValueError("Source change is outside the supported in-place refresh or contains local edits; use a fresh build workspace")
+        raise ValueError("Source refresh requires unchanged feed inputs")
+    # The helper prepares the exact new source before modifying the live tree.
+    # Keep the transaction marker until source, config and feed seals agree.
     marker = workspace / "source-refresh"
     atomic_text(marker, current + "\n" + commit + "\n")
+    try:
+        subprocess.run(["bash", source / "scripts/bootstrap-source.sh", "--refresh", commit], check=True)
+    except subprocess.CalledProcessError:
+        if not (openwrt / ".git/jidu6111-refreshing").exists():
+            # Refusal before mutation is safe to retry after fixing the pin.
+            marker.unlink()
+        raise
     subprocess.run(["git", "-C", source, "switch", "--quiet", "--detach", "--no-overwrite-ignore", commit], check=True)
-    subprocess.run(["bash", source / "scripts/bootstrap-source.sh"], check=True)
+    # Re-resolve the configuration because new upstream defaults/dependencies
+    # can change it, even when the seed is identical. Never silently accept
+    # incompatible compiler settings.
+    with tempfile.TemporaryDirectory(prefix=".source-config-", dir=workspace) as temp:
+        resolved = Path(temp) / "resolved"
+        subprocess.run(["bash", source / "scripts/configure.sh", "--resolve",
+                        source / "config/jidu6111.diffconfig", resolved], check=True)
+        packages, kernel = package_config_metadata((openwrt / "tmp/.packageinfo").read_text())
+        try:
+            config_transition((openwrt / ".config").read_text(), resolved.read_text(), packages, kernel)
+        except ValueError:
+            # The earlier source transition already removed incompatible
+            # objects where required. Avoid repeating native cleanup if no
+            # compiled state survives (prepare-tmpinfo makes info.mk).
+            compiled = any(openwrt.glob("build_dir/*")) or any(openwrt.glob("staging_dir/toolchain-*/bin/*-gcc"))
+            if compiled:
+                subprocess.run(["make", "-C", openwrt, "dirclean"], check=True)
+        subprocess.run(["bash", source / "scripts/configure.sh"], check=True)
     snapshot = subprocess.check_output(["bash", Path(__file__).with_name("prepare-feeds.sh"),
                                         "--snapshot", openwrt], text=True).strip()
-    if digest(openwrt / ".config") != (workspace / "config.sha256").read_text().strip():
-        raise ValueError("Source refresh changed the resolved configuration")
+    atomic_text(workspace / "config.sha256", digest(openwrt / ".config") + "\n")
     atomic_text(workspace / "prepared", snapshot + "\n")
     atomic_text(workspace / "inputs", identity + "\n")
     marker.unlink()

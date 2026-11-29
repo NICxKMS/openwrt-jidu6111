@@ -74,19 +74,19 @@ for program in gcc ld make; do
 done
 build_inputs=$(
     printf '%s\n' "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
-    git -C "$project" ls-tree "$commit" -- Makefile sources/openwrt.commit sources/openwrt.patch sources/feeds.conf sources/feeds scripts/bootstrap-source.sh scripts/prepare-feeds.sh scripts/configure.sh .gitignore .gitattributes
+    git -C "$project" ls-tree "$commit" -- Makefile sources/feeds.conf sources/feeds scripts/bootstrap-source.sh scripts/source_transition.py scripts/prepare-feeds.sh scripts/configure.sh .gitignore .gitattributes
     if [[ -n $package_metadata ]]; then sha256sum < "$package_metadata"; fi
     sha256sum /etc/os-release
     for program in gcc ld make; do "$program" --version; done
     # Packaging, dashboard, promotion and publication tooling do not change
     # native compiled objects. Include only current source/build preparation.
-    for script in build-firmware.sh bootstrap-source.sh prepare-feeds.sh configure.sh release_storage.py; do
+    for script in build-firmware.sh bootstrap-source.sh source_transition.py prepare-feeds.sh configure.sh release_storage.py; do
         sha256sum < "$project/scripts/$script"
     done
 )
 base_identity=$(printf '%s\n' "$build_inputs" | sha256sum | cut -d' ' -f1)
 identity=$(
-    { printf '%s\n' "$base_identity"; git -C "$project" ls-tree "$commit" -- config/jidu6111.diffconfig sources/openwrt; } |
+    { printf '%s\n' "$base_identity"; git -C "$project" ls-tree "$commit" -- config/jidu6111.diffconfig sources/openwrt.commit sources/openwrt.patch sources/openwrt; } |
         sha256sum | cut -d' ' -f1
 )
 case "$key" in
@@ -212,9 +212,7 @@ previous_commit=$(git -C "$source" rev-parse HEAD)
 if [[ $previous_commit != "$commit" ]] && ! git -C "$source" merge-base --is-ancestor "$previous_commit" "$commit"; then
     fail 'The persistent workspace advances only to descendant commits. Use CLEAN=1 for independent or older builds.'
 fi
-if [[ $refresh == 1 ]] && ! git -C "$source" diff --quiet "$previous_commit" "$commit" -- sources/openwrt; then
-    git -C "$source" diff --quiet "$previous_commit" "$commit" -- config/jidu6111.diffconfig ||
-        fail 'Combined overlay/config changes require an independent clean build.'
+if [[ $refresh == 1 ]] && ! git -C "$source" diff --quiet "$previous_commit" "$commit" -- sources/openwrt.commit sources/openwrt.patch sources/openwrt; then
     JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" refresh-overlay \
         --workspace "$workspace" --commit "$commit" --identity "$identity" --lock-fd "$workspace_lock"
 elif [[ $refresh == 1 ]]; then

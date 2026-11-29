@@ -63,7 +63,11 @@ while read -r kind name location; do
            git -C "$reference/feeds/$name" cat-file -e "$pin^{commit}" 2>/dev/null; then
             mkdir -p feeds
             temporary=$(mktemp -d "feeds/.jidu-feed.XXXXXXXX")
-            if git clone --quiet --local --no-checkout --no-tags --dissociate "$reference/feeds/$name" "$temporary" &&
+            clone_options=(--local --no-checkout --no-tags --dissociate)
+            if [[ $(stat -c %d -- "$reference/feeds/$name/.git/objects") != "$(stat -c %d -- "$temporary")" ]]; then
+                clone_options+=(--no-hardlinks)
+            fi
+            if git clone --quiet "${clone_options[@]}" "$reference/feeds/$name" "$temporary" &&
                git -C "$temporary" switch --quiet --detach "$pin" &&
                git -C "$temporary" remote set-url origin "${location%^*}" &&
                mv -nT -- "$temporary" "$checkout" && [[ ! -d $temporary ]]; then

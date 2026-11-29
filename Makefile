@@ -80,6 +80,7 @@ check:
 
 .PHONY: local-check local-menuconfig local-download local-build local-package local-package-index
 local-check: local-source
+	@test ! -e openwrt/.git/jidu6111-config-required || { echo 'Sources changed; run make configure before compiling.' >&2; exit 1; }
 	@bash scripts/prepare-feeds.sh --check
 	@grep -Fqx -e '$(BOARD_CONFIG)=y' -e '$(BOARD_CONFIG)-wcss-off=y' openwrt/.config || { echo 'Run make configure to select JIDU6111.' >&2; exit 1; }
 
