@@ -37,6 +37,26 @@ class PrebuiltTests(unittest.TestCase):
                 download.assert_not_called()
             self.assertEqual((host / "bin/custom-tool").read_text(), "keep me")
 
+    def test_prerequisite_links_allow_import_but_custom_links_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "staging_dir/host"
+            bin_dir = host / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "gcc").symlink_to("/usr/bin/cc")
+            (bin_dir / "xxd").symlink_to(root / "scripts/xxdi.pl")
+            (bin_dir / "mkhash").touch()
+            (host / ".prereq-build").touch()
+            self.assertTrue(prebuilt.prereq_only(host))
+            custom = bin_dir / "custom-helper"
+            custom.symlink_to(root / "custom-script")
+            self.assertFalse(prebuilt.prereq_only(host))
+            with patch("prebuilt.blob") as download:
+                prebuilt.import_tools(root, root, {})
+                download.assert_not_called()
+            self.assertTrue(custom.is_symlink())
+            self.assertEqual(custom.readlink(), root / "custom-script")
+
     def test_import_rejects_recipe_changes_even_with_same_compiler_version(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

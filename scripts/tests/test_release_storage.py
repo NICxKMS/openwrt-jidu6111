@@ -163,6 +163,30 @@ class ScratchCleanupTests(unittest.TestCase):
 
 
 class ConfigurationRefreshTests(unittest.TestCase):
+    def test_failed_source_refresh_compares_previous_seal_not_project_head(self):
+        import subprocess
+        from release_storage import refresh_overlay
+        for changed in (False, True):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                tree = workspace / "source/openwrt"
+                (tree / ".git").mkdir(parents=True)
+                record = tree / ".git/jidu6111-source-commit"
+                record.write_text("a" * 40)
+                (workspace / "prepared").write_text("snapshot\n")
+                def fail_bootstrap(*args, **kwargs):
+                    if args[0][0] == "git":
+                        return subprocess.CompletedProcess(args[0], 0)
+                    if changed:
+                        record.write_text("c" * 40)
+                    raise subprocess.CalledProcessError(1, args[0])
+                with patch("release_storage.verify_primary"), patch("release_storage.verify_completed_sdk"), \
+                     patch("release_storage.subprocess.check_output", side_effect=["b" * 40, "snapshot\n"]), \
+                     patch("release_storage.subprocess.run", side_effect=fail_bootstrap):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        refresh_overlay(workspace, "c" * 40, "d" * 64)
+                self.assertEqual((workspace / "source-refresh").exists(), changed)
+
     def test_only_known_additive_userspace_packages_reuse_target_objects(self):
         from release_storage import config_transition, package_config_metadata
         packages, kernel = package_config_metadata(

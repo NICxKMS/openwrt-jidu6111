@@ -228,6 +228,8 @@ def refresh_overlay(workspace, commit, identity):
     # The helper prepares the exact new source before modifying the live tree.
     # Keep the transaction marker until source, config and feed seals agree.
     marker = workspace / "source-refresh"
+    source_record = openwrt / ".git/jidu6111-source-commit"
+    previous_seal = source_record.read_text().strip()
     atomic_text(marker, current + "\n" + commit + "\n")
     try:
         subprocess.run(["bash", source / "scripts/bootstrap-source.sh", "--refresh", commit], check=True)
@@ -239,8 +241,8 @@ def refresh_overlay(workspace, commit, identity):
             try:
                 snapshot = subprocess.check_output(["bash", Path(__file__).with_name("prepare-feeds.sh"),
                                                     "--snapshot", openwrt], text=True).strip()
-                sealed_commit = (openwrt / ".git/jidu6111-source-commit").read_text().strip()
-                if snapshot == (workspace / "prepared").read_text().strip() and sealed_commit == current:
+                sealed_commit = source_record.read_text().strip()
+                if snapshot == (workspace / "prepared").read_text().strip() and sealed_commit == previous_seal:
                     marker.unlink()
             except (OSError, subprocess.SubprocessError):
                 pass
