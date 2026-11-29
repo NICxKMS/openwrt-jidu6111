@@ -90,7 +90,9 @@ class LocalBuilderTests(unittest.TestCase):
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(recipe, target_is_directory=True)
             (tree / "tmp/.packageinfo").write_text("Package: demo\n")
-            (tree / "build_dir/target-fixture").mkdir(parents=True)
+            metadata = tree / "staging_dir/toolchain-fixture/info.mk"
+            metadata.parent.mkdir(parents=True)
+            metadata.touch()
             (project / "config").mkdir()
             seed = project / "config/jidu6111.diffconfig"
             current = tree / ".config"
@@ -101,6 +103,14 @@ class LocalBuilderTests(unittest.TestCase):
             def configure(*args):
                 return subprocess.run(["bash", scripts / "configure.sh", *args],
                                       capture_output=True, text=True)
+            # Metadata alone must not force cleaning before a first build.
+            seed.write_text(base.replace("=14", "=15"))
+            result = configure()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((project / "calls").exists())
+            current.write_text(base)
+            seed.write_text(added)
+            (tree / "build_dir/target-fixture").mkdir(parents=True)
             result = configure()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(current.read_text(), added)

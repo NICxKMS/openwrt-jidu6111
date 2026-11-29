@@ -67,7 +67,9 @@ if [[ -f .config ]]; then
     # Resolve before touching the existing configuration. Keep native target
     # objects for additive userspace selections only, as in release builds.
     shopt -s nullglob
-    generated=(build_dir/target-* build_dir/toolchain-* staging_dir/toolchain-* bin/targets/*/* bin/packages/*)
+    # prepare-tmpinfo creates toolchain info.mk even before compiling.
+    # Only actual compiler executables or target/build outputs count.
+    generated=(build_dir/target-* build_dir/toolchain-* staging_dir/toolchain-*/bin/*-gcc bin/targets/*/* bin/packages/*)
     if (( ${#generated[@]} )); then
         mode=$(python3 -B - "$project/scripts" .config "$resolved" tmp/.packageinfo <<'PYCONFIG'
 import sys
