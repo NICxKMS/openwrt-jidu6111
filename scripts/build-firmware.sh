@@ -48,8 +48,8 @@ for tool in awk dumpimage fdtget flock git make openssl python3 unsquashfs; do
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail 'Release builds require Python 3.10 or newer.'
 # Read the key before allocating or fetching build inputs.
-openssl rsa -in "$key" -passin pass: -check -noout >/dev/null 2>&1 \
-    || fail 'Select a valid unencrypted RSA APK signing key.'
+openssl ec -in "$key" -passin pass: -check -noout >/dev/null 2>&1 \
+    || fail 'Select a valid unencrypted OpenWrt EC APK signing key.'
 fingerprint=$(openssl pkey -in "$key" -passin pass: -pubout | sha256sum | cut -d' ' -f1)
 if [[ -n ${FIRMWARE_KEY_SHA256:-} && $fingerprint != "$FIRMWARE_KEY_SHA256" ]]; then
     fail 'Signing key fingerprint differs from the configured release trust.'

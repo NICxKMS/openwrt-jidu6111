@@ -4,7 +4,7 @@ This community firmware targets the JIDU6111 on `qualcommbe/ipq95xx` with Linux 
 
 ## Downloads
 
-Use GitHub **Latest** for the installed and verified Stable build. The **Development** prerelease contains the active build-verified candidate. Check the manifest for each image's actual hardware test status. The installed 6.18.60 baseline and its matching signed feed are available on the router artifact branch. [GitHub Releases](https://github.com/NICxKMS/openwrt-jidu6111/releases) · [Installed baseline](https://github.com/NICxKMS/openwrt-jidu6111/tree/5172b4331899c176ccc9f67ae6f410be91b7b787)
+Use GitHub **Latest** for the installed and verified Stable build. The **Development** prerelease contains the active build-verified candidate. Check the manifest for each image's actual hardware test status. The installed 6.18.60 baseline and its matching signed feed are available in Stable `v1.0.0`. [GitHub Releases](https://github.com/NICxKMS/openwrt-jidu6111/releases) · [Installed baseline](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0)
 
 | Variant | Sysupgrade image | Radio support |
 | --- | --- | --- |
