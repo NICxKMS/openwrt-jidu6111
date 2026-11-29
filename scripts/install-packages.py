@@ -18,7 +18,8 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import unquote, urlsplit
 
-from package_dashboard import Dashboard, apk_operations, expected_inventory, reviewed_changes, serve_dashboard, versions
+from package_dashboard import serve_dashboard
+from package_transactions import PackageSession
 from release_feed import APK_NAME, FEED_LIMIT, ROUTER_REPORT, download_feed, parse_router_report, select_feed
 from release_workflow import digest
 
@@ -57,7 +58,7 @@ def remote(ssh, command, *, capture=False, check=True, stderr=None, on_output=No
     if on_output is not None:
         with subprocess.Popen(
             [*ssh, shlex.join(command)], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1,
         ) as process:
             def drain():
                 for line in process.stdout:
@@ -91,9 +92,11 @@ def packages(ssh, apk, source):
 def resources(ssh):
     result = {}
     try:
-        info = remote(ssh, ["ubus", "call", "system", "info"], capture=True, timeout=10).stdout
+        report = remote(ssh, ["sh", "-c",
+            "ubus call system info; printf '\\n--JIDU-DF--\\n'; df -Pk /overlay"],
+            capture=True, timeout=15).stdout
+        info, output = report.split("\n--JIDU-DF--\n", 1)
         result["memory"] = json.loads(info).get("memory", {})
-        output = remote(ssh, ["df", "-Pk", "/overlay"], capture=True, timeout=10).stdout
         values = output.splitlines()[-1].split()
         result["storage"] = {
             "total": int(values[-5]) * 1024,
@@ -115,104 +118,56 @@ def world_profile(world):
 
 
 def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
-    featured = [name for name in FEATURED if name in available]
-    choices = featured
-    print("\nJIDU6111 package installer")
+    """Use the same transaction engine as the browser, without an HTTP server."""
+    import time
+    kernel = installed.get("kernel", {}).get("version")
+    engine = PackageSession("terminal", kernel, installed, available, FEATURED,
+                       partial(remote, ssh), apk, partial(packages, ssh, APK, "installed"),
+                       partial(resources, ssh), verify_identity=verify_identity)
+    choices = [name for name in FEATURED if name in available]
     while True:
-        print()
+        print("\nJIDU6111 package installer")
         for number, name in enumerate(choices, 1):
-            description = FEATURED.get(name)
-            label = f"{description} ({name})" if description else name
-            status = " [installed]" if name in installed else ""
-            print(f"  {number:3}. {label}{status}")
-
-        answer = input("\nNumbers to install, /search, m for main menu, q to quit: ").strip()
+            label = FEATURED.get(name, name)
+            status = " [installed]" if name in engine.installed else ""
+            print(f"  {number:3}. {label} ({name}){status}")
+        answer = input("Numbers to install, /search, m for main menu, q to quit: ").strip()
         if answer.lower() == "q":
             return
         if answer.lower() == "m":
-            choices = featured
+            choices = [name for name in FEATURED if name in available]
             continue
         if answer.startswith("/"):
-            term = answer[1:].strip().lower()
-            matches = sorted(name for name in available if term in name.lower())
-            if matches:
-                choices = matches
-            else:
-                print(f"No packages match {term!r}.")
+            choices = sorted(name for name in available if answer[1:].strip().lower() in name.lower())
             continue
-
-        numbered_packages = {str(number): name for number, name in enumerate(choices, 1)}
-        selections = answer.split()
-        if not selections or any(number not in numbered_packages for number in selections):
-            print("Enter one or more numbers from the menu, separated by spaces.")
+        numbered = {str(i): name for i, name in enumerate(choices, 1)}
+        selection = answer.split()
+        if not selection or any(value not in numbered for value in selection):
+            print("Select package numbers from the menu.")
             continue
-
-        selected = dict.fromkeys(numbered_packages[number] for number in selections)
-        installed = packages(ssh, APK, "installed")
-        pending = [name for name in selected if name not in installed and name != "kernel"]
-        if not pending:
-            print("Those packages are already installed.")
+        status, plan = engine.review({"names": [numbered[value] for value in selection]})
+        if status != 200:
+            print(plan["message"])
             continue
-
-        pinned = [f"{name}={available[name]['version']}" for name in pending]
-        command = [*apk, "--progress=no"]
-        simulate = [*command, "--simulate", "add", "--", *pinned]
-        if not verify_identity():
-            raise RuntimeError("Router firmware changed. Restart the installer.")
-        preview = remote(ssh, simulate, capture=True, check=False, stderr=subprocess.STDOUT)
-        while True:
-            print(f"Preview for {', '.join(pending)}", flush=True)
-            print(preview.stdout)
-            if preview.returncode:
-                print("APK could not resolve the installation.")
-                break
-            try:
-                changes, size = reviewed_changes(preview.stdout, pending, available)
-            except ValueError as error:
-                print(error)
-                break
-            free = resources(ssh).get("storage", {}).get("free")
-            if free is not None and size > free:
-                print("The selected packages exceed the router's free storage.")
-                break
-            if input("Install these changes? [y/N] ").strip().lower() not in ("y", "yes"):
-                break
-            if not verify_identity():
-                raise RuntimeError("Router firmware changed. Restart the installer.")
-            fresh = remote(ssh, simulate, capture=True, check=False, stderr=subprocess.STDOUT)
-            if fresh.returncode or fresh.stdout != preview.stdout:
-                print("The package plan changed. Review the current plan before confirming.")
-                preview = fresh
-                continue
-            free = resources(ssh).get("storage", {}).get("free")
-            if free is not None and size > free:
-                print("The selected packages exceed the router's current free storage.")
-                break
-            try:
-                before = packages(ssh, APK, "installed")
-                if before != installed:
-                    print("Installed packages changed. Review the queue again.")
-                    break
-                result = remote(ssh, [*command, "add", "--", *pinned], capture=True,
-                                stderr=subprocess.STDOUT, check=False, timeout=900)
-                print(result.stdout)
-                code = result.returncode
-            except (OSError, subprocess.SubprocessError):
-                code = 255
-            if code == 255:
-                raise RuntimeError("The installation outcome is unknown. Reconnect and check the router before retrying.")
-            try:
-                installed = packages(ssh, APK, "installed")
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                raise RuntimeError("Reconnect and check the installed packages before retrying.") from error
-            matched = (versions(installed) == expected_inventory(before, changes)
-                       and apk_operations(result.stdout) == apk_operations(preview.stdout))
-            if code == 0 and matched:
-                print("The requested package versions are installed.")
-            else:
-                print("APK did not verify the reviewed changes. Check the output and installed packages.")
-            break
-
+        print(plan["output"])
+        if input("Install these changes? [y/N] ").strip().lower() not in ("y", "yes"):
+            continue
+        status, job = engine.install({"id": plan["id"]})
+        if status not in (200, 202):
+            print(job["message"])
+            continue
+        try:
+            while engine.busy():
+                time.sleep(.2)
+        except KeyboardInterrupt:
+            print("Waiting for the active transaction before closing…")
+            while engine.busy():
+                time.sleep(.2)
+        job = engine.job_status()
+        print(job["output"])
+        print(job["message"])
+        if job["state"] == "unverified":
+            raise RuntimeError("Verify the router before retrying.")
 
 def snapshot_feed(source, destination):
     index = source / "packages.adb"
@@ -349,11 +304,14 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                          verify_identity=lambda: router_identity(connection) == identity)
             return
         serve_dashboard(
-            Dashboard(
+            PackageSession(
                 router, identity.kernel, installed, available, FEATURED,
                 partial(remote, connection), feed_apk,
                 partial(packages, connection, APK, "installed"),
                 partial(resources, connection), feed_label=label,
+                identity={"board": identity.board, "target": identity.target,
+                          "architecture": identity.architecture, "build_id": identity.build_id,
+                          "source": identity.source, "radio": identity.radio},
                 verify_identity=lambda: router_identity(connection) == identity,
                 profile=lambda: world_profile(remote(connection, ["cat", "/etc/apk/world"], capture=True).stdout),
             ),

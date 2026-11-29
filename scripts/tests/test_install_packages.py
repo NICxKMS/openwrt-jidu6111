@@ -21,7 +21,8 @@ sys.path.insert(0, str(SCRIPTS))
 SPEC = importlib.util.spec_from_file_location("install_packages", SCRIPTS / "install-packages.py")
 INSTALLER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(INSTALLER)
-from package_dashboard import Dashboard, RequestHandler
+from package_dashboard import RequestHandler
+from package_transactions import PackageSession
 from release_feed import RouterIdentity
 
 
@@ -43,6 +44,13 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(user_input.call_count, 2)
                 self.assertEqual(remote.call_count, 1)
                 self.assertIn("--simulate", remote.call_args.args[1])
+
+    def test_resource_metrics_use_one_read_only_command(self):
+        report = '{"memory":{"available":123}}\n--JIDU-DF--\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 100 40 60 40% /overlay\n'
+        with patch.object(INSTALLER, "remote", return_value=subprocess.CompletedProcess([], 0, report)) as remote:
+            self.assertEqual(INSTALLER.resources([]), {
+                "memory": {"available": 123}, "storage": {"total": 102400, "free": 61440}})
+            self.assertEqual(remote.call_count, 1)
 
     def test_profile_uses_names_not_old_version_pins(self):
         world = "luci\nhtop=1.0-r1\nhtop=2.0-r1\nluci-app-sqm@local\nkernel=old\n!blocked\n"
@@ -102,7 +110,7 @@ class InstallerTests(unittest.TestCase):
         installed = {"kernel": {"version": self.identity.kernel}}
         available = {"htop": {"version": "1.0-r1", "installed-size": 100}}
         remote = lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "")
-        dashboard = Dashboard("192.0.2.1", self.identity.kernel, installed, available, {},
+        dashboard = PackageSession("192.0.2.1", self.identity.kernel, installed, available, {},
                               remote, ["apk"], lambda: installed, lambda: {},
                               profile=lambda: ["luci", "htop"])
         handler = partial(RequestHandler, dashboard=dashboard, token="test-token")
@@ -120,6 +128,16 @@ class InstallerTests(unittest.TestCase):
                     "Authorization": "Bearer test-token", "Content-Type": "application/json"
                 })) as response:
                     self.assertEqual(json.load(response)["names"], ["luci", "htop"])
+                for action, payload in (("install", {"id": []}), ("refresh", {"extra": True}),
+                                        ("preview", {"names": ["htop"], "updates": ["htop"]})):
+                    with self.subTest(action=action), self.assertRaises(HTTPError) as error:
+                        urlopen(Request(base + "/api/" + action, data=json.dumps(payload).encode(),
+                                        headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"}))
+                    self.assertEqual(error.exception.code, 400)
+                    error.exception.close()
+                with urlopen(base + "/catalog.js") as response:
+                    self.assertIn(b"filterPackages", response.read())
+
             finally:
                 server.shutdown()
                 worker.join()

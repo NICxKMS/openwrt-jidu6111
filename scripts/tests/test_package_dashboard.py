@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from package_dashboard import Dashboard
+from package_transactions import PackageSession
 
 
 class PackageDashboardTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class PackageDashboardTests(unittest.TestCase):
         self.comparison = "<"
         self.batch_output = None
         self.plan = "(1/1) Installing htop (1.0-r1)\n"
-        self.dashboard = Dashboard(
+        self.dashboard = PackageSession(
             "192.0.2.1", self.installed["kernel"]["version"], self.installed,
             self.available, {}, self.remote, ["apk"], lambda: self.installed,
             lambda: {"storage": {"free": self.free}},
@@ -141,7 +141,7 @@ class PackageDashboardTests(unittest.TestCase):
                 return 0
             return self.remote(args, **kwargs)
         self.dashboard.remote = remote
-        with patch("package_dashboard.Thread", side_effect=lambda target, args, daemon:
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
                    SimpleNamespace(start=lambda: target(*args))):
             status, job = self.dashboard.install({"id": preview["id"]})
         self.assertEqual(status, 202)
@@ -158,7 +158,7 @@ class PackageDashboardTests(unittest.TestCase):
                 return 255
             return original(args, **kwargs)
         self.dashboard.remote = remote
-        with patch("package_dashboard.Thread", side_effect=lambda target, args, daemon:
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
                    SimpleNamespace(start=lambda: target(*args))):
             status, job = self.dashboard.install({"id": preview["id"]})
         self.assertEqual(status, 202)
@@ -191,7 +191,7 @@ class PackageDashboardTests(unittest.TestCase):
 
         self.dashboard.refresh = inventory
         self.dashboard.remote = remote
-        with patch("package_dashboard.Thread", side_effect=lambda target, args, daemon:
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
                    SimpleNamespace(start=lambda: target(*args))):
             status, job = self.dashboard.install({"id": preview["id"]})
         self.assertEqual(status, 202)
@@ -206,6 +206,48 @@ class PackageDashboardTests(unittest.TestCase):
         self.assertEqual(catalog["job"]["state"], "finished")
         self.assertTrue(catalog["job"]["success"])
         self.assertEqual(len(installed_calls), 1)
+
+    def test_plan_expiration_rejects_execution(self):
+        status, plan = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        self.dashboard.preview["expires"] = 0
+        self.assertEqual(self.dashboard.install({"id": plan["id"]})[0], 409)
+        self.assertEqual(len(self.remote_calls), 1)
+
+    def test_duplicate_submission_and_truncated_log(self):
+        status, plan = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        calls = []
+        original = self.remote
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                calls.append(args)
+                kwargs["on_output"]("(1/1) Installing ")
+                kwargs["on_output"]("htop (1.0-r1)\n")
+                kwargs["on_output"]("x" * 270000 + "\n")
+                self.installed["htop"] = {"version": "1.0-r1"}
+                return 0
+            return original(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": plan["id"]})
+        self.assertEqual(status, 202)
+        self.assertTrue(job["success"])
+        self.assertNotIn("Installing", job["output"])
+        status, duplicate = self.dashboard.install({"id": plan["id"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(job["id"], duplicate["id"])
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_sync_preserves_catalog_snapshot(self):
+        self.installed["htop"] = {"version": "1.0-r1"}
+        self.dashboard.resources = lambda: (_ for _ in ()).throw(OSError("lost"))
+        with self.assertRaises(OSError):
+            self.dashboard.sync()
+        catalog = self.dashboard.catalog()
+        self.assertFalse(catalog["connected"])
+        self.assertIsNone(next(p for p in catalog["packages"] if p["name"] == "htop")["installed"])
 
 
 if __name__ == "__main__":

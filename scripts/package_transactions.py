@@ -1,0 +1,376 @@
+"""Shared package planning, inventory snapshots and transaction verification."""
+from copy import deepcopy
+import re
+import secrets
+import subprocess
+from threading import Lock, RLock, Thread
+import time
+
+PLAN_TTL = 300
+
+def apk_operations(output):
+    """Exact native action lines, excluding progress counters."""
+    return sorted(re.findall(r"^\(\s*\d+/\s*\d+\) (\w+) (\S+) \(([^)\n]*)\)$", output, re.MULTILINE))
+
+
+def versions(inventory):
+    return {name: item["version"] for name, item in inventory.items()}
+
+
+def expected_inventory(snapshot, changes):
+    return versions(snapshot) | {item["name"]: item["version"] for item in changes}
+
+
+def reviewed_changes(output, names, available, *, upgrade=False):
+    """Validate native APK's proposed actions; both installer UIs use this."""
+    changes = []
+    for action, name, detail in apk_operations(output):
+        entry = available.get(name, {})
+        size = entry.get("installed-size", 0)
+        if not isinstance(size, int) or size < 0:
+            size = 0
+        changes.append({"action": action, "name": name, "version": detail.split(" -> ")[-1],
+                        "requested": name in names, "size": size})
+    requested = {name: "Upgrading" if upgrade else "Installing" for name in names}
+    actions = {change["name"]: change["action"] for change in changes}
+    if (any(actions.get(name) != action for name, action in requested.items())
+            or any(change["name"] == "kernel" or change["name"] not in available
+                   or change["action"] not in {"Installing", "Upgrading"}
+                   or change["version"] != available[change["name"]]["version"] for change in changes)):
+        raise ValueError("APK could not plan the requested packages without other unexpected changes.")
+    if len(changes) != len({item["name"] for item in changes}):
+        raise ValueError("APK could not plan the requested packages without other unexpected changes.")
+    return changes, sum(change["size"] for change in changes)
+
+
+class PackageSession:
+    def __init__(self, router, kernel, installed, available, featured, remote, apk, refresh, resources,
+                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None):
+        self.router = router
+        self.kernel = kernel
+        self.feed_label = feed_label
+        self.identity = identity or {}
+        self.verify_identity = verify_identity
+        self.profile = profile
+        self.installed = deepcopy(installed)
+        self.available = available
+        self.featured = featured
+        self.remote = remote
+        self.apk = apk
+        self.refresh = refresh
+        self.resources = resources
+        self.metrics = resources()
+        self.checked_at = time.time()
+        self.connected = True
+        self.preview = None
+        self.install_plan = None
+        self.closing = False
+        self.lock = Lock()
+        self.state_lock = RLock()
+        self.history = {}
+        self.operations = []
+        self.operation_tail = ""
+        self.evidence_incomplete = False
+        self.job = None
+        self.update_versions = None
+        self.updates = set()
+        self.refresh_updates()
+
+    def compare_updates(self, installed):
+        pairs = {
+            name: (package["version"], self.available[name]["version"])
+            for name, package in installed.items()
+            if name != "kernel" and name in self.available and package["version"] != self.available[name]["version"]
+        }
+        if pairs == self.update_versions:
+            return self.updates, pairs
+        if not pairs:
+            return set(), pairs
+        compare = 'while [ "$#" -ge 2 ]; do apk version --test -- "$1" "$2" || exit; shift 2; done'
+        arguments = [version for pair in pairs.values() for version in pair]
+        try:
+            result = self.remote(["sh", "-c", compare, "apk-versions", *arguments],
+                                 capture=True, check=False, stderr=subprocess.STDOUT)
+        except (OSError, subprocess.SubprocessError):
+            return set(), None
+        comparisons = result.stdout.splitlines()
+        if result.returncode or len(comparisons) != len(pairs) or set(comparisons) - {"<", "=", ">"}:
+            return set(), None
+        return {name for name, order in zip(pairs, comparisons) if order == "<"}, pairs
+
+    def refresh_updates(self):
+        self.updates, self.update_versions = self.compare_updates(self.installed)
+
+    def catalog(self):
+        with self.state_lock:
+            return self._catalog()
+
+    def _catalog(self):
+        entries = self.available | {
+            name: entry for name, entry in self.installed.items() if name not in self.available
+        }
+        return {
+            "router": self.router,
+            "kernel": self.kernel,
+            "feed_label": self.feed_label,
+            "identity": self.identity,
+            "resources": self.metrics,
+            "checked_at": self.checked_at,
+            "connected": self.connected,
+            "updates_checked": self.update_versions is not None,
+            "history": self.history_status(),
+            "job": self.job_status(),
+            "packages": [
+                {
+                    "name": name,
+                    "version": entry["version"],
+                    "description": entry.get("description", ""),
+                    "installed": self.installed.get(name, {}).get("version"),
+                    "title": self.featured.get(name),
+                    "available": name in self.available,
+                    "update_available": name in self.updates,
+                    "size": entry.get("installed-size"),
+                    "download": entry.get("file-size", 0),
+                    "depends": entry.get("depends", []),
+                    "license": entry.get("license", ""),
+                    "url": entry.get("url", ""),
+                    "arch": entry.get("arch", ""),
+                }
+                for name, entry in sorted(entries.items())
+            ],
+        }
+
+    def sync(self):
+        try:
+            if not self.verify_identity():
+                raise RuntimeError("The router firmware changed. Restart with its matching feed.")
+            installed = deepcopy(self.refresh())
+            if installed.get("kernel", {}).get("version") != self.kernel:
+                raise RuntimeError("The router firmware changed. Restart with its matching feed.")
+            metrics = self.resources()
+            updates, compared = self.compare_updates(installed)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            with self.state_lock:
+                self.connected = False
+            raise
+        with self.state_lock:
+            self.installed = installed
+            self.metrics = metrics
+            self.updates, self.update_versions = updates, compared
+            self.checked_at = time.time()
+            self.connected = True
+
+    def transaction(self, names, *, simulate):
+        options = ["--simulate"] if simulate else []
+        pinned = [f"{name}={self.available[name]['version']}" for name in names]
+        return self.remote(
+            [*self.apk, "--progress=no", *options, "add", "--", *pinned],
+            capture=True, check=False, stderr=subprocess.STDOUT,
+        )
+
+    def has_space(self, size):
+        free = self.metrics.get("storage", {}).get("free")
+        return free is None or size <= free
+
+    def review(self, payload):
+        self.preview = None
+        if self.busy() or (self.job and self.job["state"] == "unverified"):
+            return 409, {"message": "Verify the previous installation before starting another."}
+        names = payload.get("names")
+        upgrade = payload.get("upgrade", False)
+        if (
+            not isinstance(upgrade, bool) or not isinstance(names, list)
+            or not names or len(names) > len(self.available)
+            or any(not isinstance(name, str) or name == "kernel" or name not in self.available for name in names)
+        ):
+            return 400, {"message": "Choose packages from the signed feed."}
+        if upgrade and len(names) != 1:
+            return 400, {"message": "Choose one installed package to update."}
+        self.sync()
+        if upgrade:
+            if names[0] not in self.installed:
+                return 400, {"message": "Choose one installed package to update."}
+            if names[0] not in self.updates:
+                return 400, {"message": "This signed feed has no newer version of the selected package."}
+        else:
+            names = list(dict.fromkeys(name for name in names if name not in self.installed))
+            if not names:
+                return 400, {"message": "Those packages are already installed."}
+        result = self.transaction(names, simulate=True)
+        if result.returncode:
+            return 422, {"message": "APK could not resolve these packages.", "output": result.stdout}
+        preview_id = secrets.token_urlsafe(18)
+        try:
+            changes, size = reviewed_changes(result.stdout, names, self.available, upgrade=upgrade)
+        except ValueError as error:
+            return 422, {"message": str(error), "output": result.stdout}
+        if not self.has_space(size):
+            return 422, {"message": "The selected packages exceed the router's free storage."}
+        self.preview = {
+            "size": size, "upgrade": upgrade,
+            "id": preview_id, "names": names, "output": result.stdout,
+            "snapshot": deepcopy(self.installed),
+            "expires": time.monotonic() + PLAN_TTL,
+            "expires_at": time.time() + PLAN_TTL,
+            "changes": changes,
+        }
+        return 200, {
+            "id": preview_id, "names": names, "output": result.stdout, "changes": changes,
+            "size": size, "expires_at": self.preview["expires_at"],
+            "storage": self.metrics.get("storage"), "catalog": self.catalog(),
+        }
+
+    def install(self, payload):
+        requested_id = payload.get("id")
+        with self.state_lock:
+            if isinstance(requested_id, str) and requested_id in self.history:
+                return 200, deepcopy(self.history[requested_id])
+            if self.busy() or (self.job and self.job["state"] == "unverified"):
+                return 409, {"message": "An installation requires verification first."}
+        if not self.preview or self.preview["id"] != payload.get("id"):
+            return 409, {"message": "Review the packages again to get a current installation plan."}
+        preview = self.preview
+        self.preview = None
+        if time.monotonic() >= preview["expires"]:
+            return 409, {"message": "The plan expired. Review the queue again."}
+        self.sync()
+        if self.installed != preview["snapshot"]:
+            return 409, {"message": "Packages on the router changed. Review the queue again."}
+        if not self.has_space(preview["size"]):
+            return 409, {"message": "The selected packages exceed the router's current free storage."}
+        result = self.transaction(preview["names"], simulate=True)
+        if result.returncode or result.stdout != preview["output"]:
+            return 409, {"message": "The installation plan changed. Review the queue again."}
+        with self.state_lock:
+            self.install_plan = preview
+            self.operations = []
+            self.operation_tail = ""
+            self.evidence_incomplete = False
+            self.job = {
+                "id": secrets.token_urlsafe(12), "state": "running", "output": "",
+                "names": preview["names"], "started": time.time(), "success": None,
+                "preview_id": preview["id"], "apk_exit": None,
+                "versions": {name: self.available[name]["version"] for name in preview["names"]},
+                "upgrade": preview["upgrade"],
+                "message": "Updating the selected package…" if preview["upgrade"] else "Installing packages on the router…",
+            }
+            self.history[preview["id"]] = self.job
+            # Keep bounded session history; old plan IDs cannot be admitted again.
+            if len(self.history) > 20:
+                del self.history[next(iter(self.history))]
+        try:
+            Thread(target=self.run_install, args=(preview["names"],), daemon=True).start()
+        except RuntimeError:
+            with self.state_lock:
+                self.job.update(state="finished", success=False, finished=time.time(),
+                                message="The installation worker could not start. Review again.")
+        return 202, self.job_status()
+
+    def job_status(self):
+        with self.state_lock:
+            return deepcopy(self.job) if self.job else None
+
+    def find_job(self, job_id):
+        with self.state_lock:
+            return next((deepcopy(job) for job in self.history.values() if job["id"] == job_id), None)
+
+    def history_status(self):
+        with self.state_lock:
+            return [{key: value for key, value in job.items() if key != "output"}
+                    for job in reversed(self.history.values())]
+
+    def append_output(self, line):
+        with self.state_lock:
+            self.job["output"] = (self.job["output"] + line)[-262144:]
+            lines = (self.operation_tail + line).split("\n")
+            self.operation_tail = lines.pop()
+            if len(self.operation_tail) > 262144:
+                self.evidence_incomplete = True
+                self.operation_tail = ""
+            operations = apk_operations("\n".join(lines))
+            # A reviewed transaction can contain at most one action per
+            # package. Bound operation evidence independently of UI output.
+            if len(self.operations) + len(operations) > len(self.available):
+                self.evidence_incomplete = True
+            else:
+                self.operations.extend(operations)
+
+    def reconcile_inventory(self):
+        # Called with state_lock held after a successful installed-package read.
+        job = self.job
+        if job["apk_exit"] is None:
+            # The SSH client may have stopped while APK is still running on
+            # the router. A read-only inventory cannot prove completion.
+            job.update(state="unverified", success=None,
+                       message="APK exit status was lost. Check the router, then restart this installer before retrying.")
+            return
+        plan = self.install_plan
+        matched = (not self.evidence_incomplete and versions(self.installed) == expected_inventory(plan["snapshot"], plan["changes"])
+                   and sorted(self.operations + apk_operations(self.operation_tail)) == apk_operations(plan["output"]))
+        success = matched and job["apk_exit"] == 0
+        if success:
+            message = "Package updated." if job["upgrade"] else "Packages installed."
+        elif job["apk_exit"] not in (None, 0):
+            message = "APK reported an error during the reviewed changes. Check the log."
+        else:
+            message = "The transaction could not be verified against the reviewed package changes."
+        job.update(state="finished", success=success, message=message)
+
+    def run_install(self, names):
+        code = None
+        attempted = False
+        verified = False
+        try:
+            plan = self.install_plan
+            self.sync()
+            if (self.installed != plan["snapshot"] or not self.has_space(plan["size"])):
+                raise ValueError("Router state changed before installation. Review the packages again.")
+            check = self.transaction(names, simulate=True)
+            if check.returncode or check.stdout != plan["output"]:
+                raise ValueError("Installation plan changed before execution.")
+            if time.monotonic() >= plan["expires"]:
+                raise ValueError("The reviewed plan expired before execution.")
+            pinned = [f"{name}={self.available[name]['version']}" for name in names]
+            attempted = True
+            result = self.remote(
+                [*self.apk, "--progress=no", "add", "--", *pinned],
+                on_output=self.append_output, timeout=900,
+            )
+            code = None if result == 255 else result
+            self.sync()
+            verified = True
+        except Exception as error:
+            with self.state_lock:
+                self.connected = False
+            self.append_output(f"\n{error}\n")
+        with self.state_lock:
+            self.job.update(apk_exit=code, finished=time.time())
+            if not attempted:
+                self.job.update(state="finished", success=False,
+                                message="The installation did not start. Refresh and review the packages again.")
+            elif code is None:
+                self.job.update(state="unverified", success=None,
+                                message="APK exit status was lost. Check the router, then restart this installer before retrying.")
+            elif verified:
+                self.reconcile_inventory()
+            else:
+                self.job.update(
+                    state="unverified", success=None,
+                    message="The result is unverified. Select Refresh to check the installed package versions.",
+                )
+
+    def busy(self):
+        job = self.job_status()
+        return job and job["state"] == "running"
+
+    def refresh_catalog(self):
+        self.preview = None
+        try:
+            self.sync()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            self.connected = False
+            return 503, {"message": "The router could not be reached. Check its connection, then try Refresh."}
+        with self.state_lock:
+            if self.job and self.job["state"] == "unverified":
+                self.reconcile_inventory()
+        return 200, self.catalog()

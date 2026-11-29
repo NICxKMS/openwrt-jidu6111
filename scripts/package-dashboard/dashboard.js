@@ -1,831 +1,330 @@
-"use strict";
-
-const el = (id) => document.getElementById(id);
-const categories = {
-  network: ["Network & VPN", "↗"],
-  dns: ["DNS & privacy", "◈"],
-  monitoring: ["Monitoring", "≋"],
-  system: ["System & storage", "▤"],
-  drivers: ["Drivers & libraries", "◫"],
-  other: ["Other packages", "·"],
+import {api, read, write, token} from "./api.js";
+import {featured, filterPackages, actionFor} from "./catalog.js";
+const $ = id => document.getElementById(id);
+const node = (tag, text, cls) => {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
 };
-const views = { featured: ["Featured", "✦"], all: ["All packages", "▦"], installed: ["Installed", "✓"] };
-const featured = {
-  "luci-app-nicx-telemetry": {
-    category: "monitoring", description: "Connect the router to your Nicx monitoring dashboard.",
-    note: "Configure the telemetry endpoint and enrollment after installation.",
-  },
-  "vnstat2": {
-    category: "monitoring", description: "Track interface traffic totals over time.",
-  },
-  "luci-app-sqm": {
-    category: "network", description: "Keep calls and games responsive while your connection is busy.",
-    note: "After installation, choose CAKE and enter your measured upload and download speeds in LuCI. Hardware flow offloading bypasses SQM shaping and needs to be disabled.",
-    path: "/cgi-bin/luci/admin/network/sqm", label: "Configure SQM",
-  },
-  "luci-app-adguardhome": {
-    category: "dns", description: "Filter ads and trackers across your network with AdGuard Home.",
-    note: "Complete AdGuard Home setup after installation. Give it a separate DNS listening port if dnsmasq is also serving DNS. Keep dnsmasq responsible for DHCP.",
-    path: "/cgi-bin/luci/admin/services/adguardhome", label: "Open AdGuard Home",
-  },
-  "luci-app-nlbwmon": {
-    category: "monitoring", description: "See which devices use your bandwidth and how much they consume.",
-    path: "/cgi-bin/luci/admin/services/nlbw", label: "View bandwidth usage",
-  },
-  "luci-app-statistics": {
-    category: "monitoring", description: "Keep an eye on CPU, memory and network activity with system graphs.",
-    path: "/cgi-bin/luci/admin/statistics", label: "Open system statistics",
-  },
-  "luci-proto-wireguard": {
-    category: "network", description: "Add WireGuard tunnel configuration to your network settings.",
-    note: "WireGuard needs a peer configuration and keys. This package adds tunnel support. Configure your own peer or a service that provides credentials.",
-    path: "/cgi-bin/luci/admin/network/network", label: "Configure network interfaces",
-  },
-  "luci-app-https-dns-proxy": {
-    category: "dns", description: "Send DNS queries to your chosen provider over HTTPS.",
-    path: "/cgi-bin/luci/admin/services/https-dns-proxy", label: "Configure encrypted DNS",
-  },
-  "luci-app-adblock-fast": {
-    category: "dns", description: "Lightweight DNS filtering for ads and trackers.",
-    note: "Enable a blocklist under Allowed and Blocked Lists URLs, then save and start the service. The gawk, grep, sed and coreutils-sort packages speed up list processing. Choose a single DNS filtering service when setting up AdGuard Home or Adblock Fast.",
-    path: "/cgi-bin/luci/admin/services/adblock-fast", label: "Configure Adblock Fast",
-  },
-  "zram-swap": {
-    category: "system", description: "Use compressed RAM as swap space when memory pressure rises.",
-    note: "zram exchanges some CPU time for additional usable memory under pressure. Check memory and swap usage after installation.",
-  },
-  "htop": {
-    category: "monitoring", description: "Inspect running processes, CPU load and memory from the terminal.",
-    note: "After installation, run htop in your router's SSH session.",
-  },
+const button = (text, handler, kind="secondary") => {
+  const e = node("button", text, "button " + kind);
+  e.type = "button";
+  e.addEventListener("click", handler);
+  return e;
 };
-const pageSize = 18;
-const dialog = el("review-dialog");
-const details = el("detail-dialog");
-const state = {
-  packages: new Map(), selected: new Set(), view: "featured", page: 0,
-  online: false, busy: false, closed: false, preview: null, job: null, submittedPreview: null,
-  data: null, queueKey: "", restored: false, detail: null, pollTimer: null,
+const bytes = n => {
+  if (!Number.isFinite(n) || n < 0) return "Unknown";
+  const power = n ? Math.min(3, Math.floor(Math.log(n)/Math.log(1024))) : 0;
+  return (n/1024**power).toLocaleString(undefined,{maximumFractionDigits:power?1:0}) + " " + ["B","KiB","MiB","GiB"][power];
 };
-
-function readStorage(storage, key, fallback) {
-  try { return JSON.parse(window[storage].getItem(key)) ?? fallback; }
-  catch { return fallback; }
+const time = n => n ? new Date(n*1000).toLocaleString() : "Not checked";
+const pendingKey = "pending:" + token;
+const state = {page:"packages", filter:"all", index:0, data:null, selected:new Map(), preview:null,
+  job:null, viewed:null, reviewError:null, busy:false, closed:false, online:false, pending:read(pendingKey,null), timer:null, restored:false};
+const allowed = () => state.online && !state.busy && !state.closed && !state.pending && !["running","unverified"].includes(state.job?.state);
+const currentPackages = () => state.data?.packages || [];
+const find = name => currentPackages().find(p=>p.name===name);
+function notice(message="", error=false) {
+  $("notice").hidden=!message; $("notice").textContent=message; $("notice").dataset.error=String(error);
 }
-function writeStorage(storage, key, value) {
-  try { window[storage].setItem(key, JSON.stringify(value)); }
-  catch { /* Browsing still works when storage is unavailable. */ }
+function setPending(id) { state.pending=id; write(pendingKey,id); }
+function saveQueue() {if(state.data) write("queue:"+token,[...state.selected]);}
+function controls() {
+  $("connection").dataset.connected=String(state.online && !state.closed);
+  $("connection").textContent=state.closed?"Session ended":state.online?"Router checked · "+state.data.router:"Connection needs refresh";
+  $("refresh").disabled=state.busy||state.closed||state.job?.state==="running";
+  $("end").disabled=state.busy||state.closed||!!state.pending||state.job?.state==="running";
+  $("search").disabled=!state.data;
+  $("export").disabled=!allowed();
+  $("profile-file").disabled=!allowed();
+  $("review").disabled=!allowed()||!state.selected.size;
+  $("clear").disabled=!allowed();
+  $("queue-review").disabled=!allowed()||!state.selected.size;
 }
-const preferences = readStorage("localStorage", "jidu-preferences", {});
-const incomingToken = /^[A-Za-z0-9_-]{32}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : "";
-if (incomingToken) {
-  writeStorage("sessionStorage", "dashboard-token", incomingToken);
-  history.replaceState(null, "", "/");
-}
-const token = incomingToken || readStorage("sessionStorage", "dashboard-token", "");
-const initialTheme = preferences.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-document.documentElement.dataset.theme = initialTheme;
-el("sort").value = ["recommended", "name", "size"].includes(preferences.sort) ? preferences.sort : "recommended";
-el("packages").dataset.layout = preferences.layout === "list" ? "list" : "grid";
-el("layout").setAttribute("aria-pressed", String(preferences.layout === "list"));
-el("layout").setAttribute("aria-label", preferences.layout === "list" ? "Use package cards" : "Use compact list");
-el("theme").setAttribute("aria-label", "Switch to " + (initialTheme === "dark" ? "light" : "dark") + " theme");
-
-function makeElement(tag, text, className) {
-  const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
-  if (className) element.className = className;
-  return element;
-}
-function bytes(value) {
-  if (!Number.isFinite(value) || value < 0) return "—";
-  if (value === 0) return "0 B";
-  const units = ["B", "KiB", "MiB", "GiB"];
-  const power = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  return (value / 1024 ** power).toLocaleString(undefined, { maximumFractionDigits: power ? 1 : 0 }) + " " + units[power];
-}
-async function api(action, payload) {
-  const headers = { Authorization: "Bearer " + token };
-  const options = { headers };
-  if (payload !== undefined) {
-    headers["Content-Type"] = "application/json";
-    options.method = "POST";
-    options.body = JSON.stringify(payload);
+function busy(value) {state.busy=value;controls();renderLibrary();renderTransaction();renderQueueDialog();}
+function route(page, focus=false) {
+  const previous = state.page;
+  state.page=page;
+  if (previous!==page && ["packages","updates"].includes(page)) {
+    $("search").value=""; $("category").value="all";
   }
-  let response;
-  try { response = await fetch("/api/" + action, options); }
-  catch { throw new Error("The dashboard cannot be reached. Check that the installer is still running in WSL."); }
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(data.message);
-    error.output = data.output;
-    error.status = response.status;
-    throw error;
+  for (const id of ["overview","transactions","profiles"]) $(id).hidden=id!==page;
+  $("library").hidden=!["packages","updates"].includes(page);
+  for (const b of $("nav").querySelectorAll("button")) {
+    if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
-  return data;
+  $("library-title").textContent=page==="updates"?"Updates":"Packages";
+  $("library-description").textContent=page==="updates"?"Newer versions confirmed by the router's APK version comparison.":"Find software, inspect versions and queue changes for your router.";
+  $("filters").hidden=page==="updates";
+  state.index=0;
+  if(page==="transactions") renderTransaction();
+  if(["packages","updates"].includes(page))renderLibrary();
+  if(focus)$("main").focus({preventScroll:true});
 }
-function categoryFor(name) {
-  if (Object.hasOwn(featured, name)) return featured[name].category;
-  if (/dns|adblock|adguard|unbound/.test(name)) return "dns";
-  if (/collectd|rrd|nlbw|statistics|iperf|^htop/.test(name)) return "monitoring";
-  if (/^kmod-|^lib/.test(name)) return "drivers";
-  if (/vpn|wireguard|^ip-|^tc-|^sqm|^ppp|^firewall|^nft/.test(name)) return "network";
-  if (/zram|disk|mount|usb|blkid|fdisk|block/.test(name)) return "system";
-  return "other";
-}
-function running() { return state.job?.state === "running"; }
-function routerUrl(path = "/") {
-  const router = state.data.router;
-  return "https://" + (router.includes(":") ? "[" + router + "]" : router) + path;
-}
-function showNotice(message, error = false) {
-  el("notice").hidden = !message;
-  el("notice").textContent = message;
-  el("notice").dataset.error = String(error);
-}
-function setConnection(online, label) {
-  state.online = online;
-  el("connection").dataset.live = String(online);
-  el("connection").lastElementChild.textContent = label;
-  el("search").disabled = !state.data;
-  el("close-session").disabled = state.closed || running() || state.busy;
-  el("refresh").disabled = state.closed || running() || state.busy;
-}
-function saveQueue() {
-  if (state.queueKey) writeStorage("sessionStorage", state.queueKey, [...state.selected]);
-}
-function renderFilters() {
-  const focused = document.activeElement?.dataset.view;
-  for (const [id, items] of [["views", views], ["categories", categories]]) {
-    const buttons = Object.entries(items).map(([key, [label, symbol]]) => {
-      const button = makeElement("button", undefined, "filter");
-      button.type = "button";
-      button.dataset.view = key;
-      button.setAttribute("aria-pressed", String(state.view === key));
-      const icon = makeElement("span", symbol, "filter-symbol");
-      icon.setAttribute("aria-hidden", "true");
-      button.append(icon, label);
-      const count = [...state.packages.values()].filter((pkg) => {
-        if (key === "all") return pkg.available;
-        if (key === "installed") return pkg.installed;
-        if (key === "featured") return pkg.available && Object.hasOwn(featured, pkg.name);
-        return pkg.available && pkg.category === key;
-      }).length;
-      button.append(makeElement("small", count));
-      button.addEventListener("click", () => {
-        state.view = key;
-        state.page = 0;
-        el("search").value = "";
-        renderFilters();
-        renderCatalog();
-      });
-      return button;
-    });
-    el(id).replaceChildren(...buttons);
-  }
-  if (focused) document.querySelector('[data-view="' + focused + '"]')?.focus();
-}
-function toggleSelection(name) {
-  if (running() || state.busy || !state.online) return;
-  if (state.selected.has(name)) state.selected.delete(name);
-  else state.selected.add(name);
-  saveQueue();
-  renderCatalog();
-  renderQueue();
-}
-function hasUpdateCandidate(pkg) {
-  return pkg?.update_available === true;
-}
-function packageCard(pkg) {
-  const card = el("package-card").content.firstElementChild.cloneNode(true);
-  const [category, symbol] = categories[pkg.category];
-  const selected = state.selected.has(pkg.name);
-  card.dataset.category = pkg.category;
-  card.dataset.selected = String(selected);
-  card.querySelector(".package-icon").textContent = symbol;
-  card.querySelector(".package-category").textContent = category;
-  card.querySelector(".installed-badge").hidden = !pkg.installed;
-  const title = card.querySelector(".package-title");
-  title.textContent = pkg.title || pkg.name;
-  title.addEventListener("click", () => showDetails(pkg.name));
-  card.querySelector(".package-name").textContent = pkg.name;
-  card.querySelector(".package-name").hidden = !pkg.title;
-  card.querySelector(".package-description").textContent = pkg.description || "Package information is available in Details.";
-  card.querySelector(".package-size").textContent = bytes(pkg.size);
-  card.querySelector(".package-size").title = "Installed size, excluding dependencies";
-  const detailButton = card.querySelector(".package-details");
-  detailButton.setAttribute("aria-label", "Details for " + pkg.name);
-  detailButton.addEventListener("click", () => showDetails(pkg.name));
-  const action = card.querySelector(".package-action");
-  const update = hasUpdateCandidate(pkg);
-  action.textContent = update ? "Review update" : pkg.installed ? "Installed" : selected ? "✓ Queued" : "+ Add";
-  action.disabled = (!!pkg.installed && !update) || !pkg.available || !state.online || state.busy || running();
-  action.dataset.package = pkg.name;
-  if (!pkg.installed) action.setAttribute("aria-pressed", String(selected));
-  action.setAttribute("aria-label", update ? "Review update for " + pkg.name
-    : pkg.installed ? pkg.name + " is installed"
-    : (selected ? "Remove " : "Add ") + pkg.name + (selected ? " from queue" : " to queue"));
-  action.addEventListener("click", () => update ? reviewChanges(pkg.name) : toggleSelection(pkg.name));
-  if (pkg.name === "luci-app-adblock-fast") {
-    const tools = ["gawk", "grep", "sed", "coreutils-sort"].filter((name) => {
-      const tool = state.packages.get(name);
-      return tool?.available && !tool.installed && !state.selected.has(name);
-    });
-    if (tools.length) {
-      const addTools = makeElement("button", "Add recommended tools", "button package-recommended");
-      addTools.type = "button";
-      addTools.disabled = !state.online || state.busy || running();
-      addTools.addEventListener("click", () => {
-        tools.forEach((name) => state.selected.add(name));
-        saveQueue();
-        renderCatalog();
-        renderQueue();
-      });
-      card.insertBefore(addTools, card.querySelector(".package-bottom"));
+function selectPackage(name) {
+  if(!allowed())return;
+  const action=actionFor(find(name));
+  if(!action)return;
+  if(state.selected.has(name))state.selected.delete(name);
+  else {
+    // Keep updates individually reviewed until mixed transactions are validated
+    // against the native APK version on the supported firmware.
+    if((action==="update" && state.selected.size) || [...state.selected.values()].includes("update")) {
+      notice("Review the existing selection first. Updates are reviewed one at a time.",true);return;
     }
+    state.selected.set(name,action);
   }
-  return card;
+  saveQueue();renderLibrary();controls();renderQueueDialog();
+  document.querySelectorAll("[data-package]").forEach(b=>{if(b.dataset.package===name)b.focus({preventScroll:true});});
 }
-function renderCatalog() {
-  const focus = document.activeElement?.dataset.package;
-  const query = el("search").value.toLowerCase().trim();
-  const matches = [...state.packages.values()].filter((pkg) => {
-    if (state.view !== "installed" && !pkg.available) return false;
-    const searchable = [pkg.title, pkg.name, pkg.description, categories[pkg.category][0]].join(" ").toLowerCase();
-    if (!query.split(/\s+/).every((part) => searchable.includes(part))) return false;
-    if (state.view === "featured") return Object.hasOwn(featured, pkg.name);
-    if (state.view === "installed") return !!pkg.installed;
-    return state.view === "all" || state.view === pkg.category;
-  });
-  const order = Object.keys(featured);
-  const rank = (pkg) => order.includes(pkg.name) ? order.indexOf(pkg.name) : order.length;
-  const sort = el("sort").value;
-  matches.sort((a, b) => {
-    if (sort === "size") return (a.size ?? Infinity) - (b.size ?? Infinity) || a.name.localeCompare(b.name);
-    if (sort === "recommended") return rank(a) - rank(b) || a.name.localeCompare(b.name);
-    return a.name.localeCompare(b.name);
-  });
-  el("catalog-title").textContent = (views[state.view] || categories[state.view])[0];
-  el("mobile-filter").value = state.view;
-  el("result-count").textContent = matches.length + (matches.length === 1 ? " package" : " packages");
-  const pages = Math.ceil(matches.length / pageSize);
-  state.page = Math.max(0, Math.min(state.page, pages - 1));
-  const cards = matches.slice(state.page * pageSize, (state.page + 1) * pageSize).map(packageCard);
-  if (!cards.length) {
-    const empty = makeElement("div", undefined, "empty-state");
-    empty.append(makeElement("p", "No packages match these filters."));
-    const reset = makeElement("button", "Browse all packages", "button secondary");
-    reset.type = "button";
-    reset.addEventListener("click", () => {
-      state.view = "all";
-      el("search").value = "";
-      renderFilters();
-      renderCatalog();
-      el("search").focus();
-    });
-    empty.append(reset);
-    cards.push(empty);
+function packageRow(p) {
+  const row=node("article",undefined,"package-row");
+  row.dataset.selected=String(state.selected.has(p.name));
+  const n=node("div",undefined,"name");
+  const title=node("button",p.title||p.name,"package-title");title.addEventListener("click",()=>showDetails(p.name));
+  n.append(title);
+  if(p.title)n.append(node("code",p.name));
+  n.append(node("p",featured[p.name]?.description||p.description||"No description supplied.","description"));
+  const version=node("div",p.installed||p.version,"version");
+  if(p.installed && p.available && p.installed!==p.version)version.append(node("small","Feed: "+p.version));
+  const status=node("span",p.update_available?"Update available":p.installed?(p.available?"Installed":"Installed only"):"Available","status");
+  status.dataset.kind=p.update_available?"update":p.installed?"installed":"available";
+  const action=actionFor(p);
+  const add=button(state.selected.has(p.name)?"Queued ✓":action==="update"?"Queue update":action?"Add +":"Details",()=>action?selectPackage(p.name):showDetails(p.name));
+  add.dataset.package=p.name;
+  add.disabled=!!action&&!allowed();
+  if(action)add.setAttribute("aria-pressed",String(state.selected.has(p.name)));
+  add.setAttribute("aria-label",add.textContent+" "+p.name);
+  const size=node("span",bytes(p.size),"size");
+  size.title=p.available?"Feed package installed size, excluding dependencies":"Installed package size";
+  row.append(n,version,size,status,add);
+  return row;
+}
+function renderLibrary() {
+  if(!state.data)return;
+  const list=filterPackages(currentPackages(),{query:$("search").value,filter:state.filter,group:$("category").value,sort:$("sort").value,updates:state.page==="updates"});
+  const pageSize=20, pages=Math.max(1,Math.ceil(list.length/pageSize));
+  state.index=Math.min(state.index,pages-1);
+  const head=node("div",undefined,"table-head");
+  for(const label of ["Package","Version","Size","Status","Action"])head.append(node("span",label));
+  $("package-list").replaceChildren();
+  if(list.length)$("package-list").append(head,...list.slice(state.index*pageSize,(state.index+1)*pageSize).map(packageRow));
+  else $("package-list").append(node("p",state.page==="updates"&&!state.data.updates_checked?"Update comparison unavailable. Refresh to retry.":"No matching packages. Try another filter or search.","empty"));
+  $("package-list").setAttribute("aria-busy","false");
+  $("result-count").textContent=list.length+(list.length===1?" package":" packages");
+  $("library-total").textContent=currentPackages().filter(p=>p.available).length+" in matching feed";
+  $("pagination").hidden=pages===1;
+  $("page-count").textContent="Page "+(state.index+1)+" of "+pages;
+  $("prev").disabled=state.index===0;$("next").disabled=state.index===pages-1;
+  $("selection").hidden=!state.selected.size;
+  $("selection-count").textContent=state.selected.size+" selected";
+  $("selection-hint").textContent=[...state.selected.keys()].slice(0,2).join(", ")+(state.selected.size>2?" + "+(state.selected.size-2)+" more":"");
+  controls();
+}
+function renderQueueDialog(){
+  const list=$("queue-items");
+  if(!$("queue-dialog").open)return;
+  list.replaceChildren();
+  for(const [name,action] of state.selected){
+    const row=node("div",undefined,"queue-item"), label=node("div");
+    label.append(node("strong",find(name)?.title||name),node("code",name),node("span",action==="update"?"Update":"Install","muted"));
+    const remove=button("Remove",()=>selectPackage(name),"quiet");remove.disabled=!allowed();remove.setAttribute("aria-label","Remove "+name+" from queue");
+    row.append(label,remove);list.append(row);
   }
-  el("packages").replaceChildren(...cards);
-  el("packages").setAttribute("aria-busy", "false");
-  el("pagination").hidden = pages <= 1;
-  el("page-number").textContent = "Page " + (state.page + 1) + " of " + pages;
-  el("previous").disabled = state.page === 0;
-  el("next").disabled = state.page + 1 >= pages;
-  if (focus) document.querySelector('[data-package="' + CSS.escape(focus) + '"]')?.focus();
+  if(!state.selected.size)list.append(node("p","Nothing selected.","empty"));
 }
-function renderQueue() {
-  const list = el("queued");
-  for (const id of ["export-profile", "import-profile"]) el(id).disabled = !state.online || state.busy || running() || state.closed;
-  list.replaceChildren(...[...state.selected].map((name) => {
-    const item = makeElement("li");
-    const label = makeElement("span", state.packages.get(name)?.title || name);
-    const remove = makeElement("button", "×", "icon-button");
-    remove.type = "button";
-    remove.disabled = running() || state.busy;
-    remove.setAttribute("aria-label", "Remove " + name + " from queue");
-    remove.addEventListener("click", () => {
-      toggleSelection(name);
-      (list.querySelector("button") || el("search")).focus();
-    });
-    item.append(label, remove);
-    return item;
-  }));
-  const count = state.selected.size;
-  list.hidden = !count;
-  el("queue-empty").hidden = !!count;
-  el("queue-count").textContent = count;
-  el("queue-summary").hidden = !count;
-  el("queue-size").textContent = bytes([...state.selected].reduce((size, name) => size + (state.packages.get(name)?.size || 0), 0));
-  const blocking = running() || state.busy;
-  el("review").disabled = !count || !state.online || blocking;
-  el("clear").hidden = !count;
-  el("clear").disabled = blocking;
-  const dnsChosen = ["luci-app-adguardhome", "luci-app-adblock-fast"].filter((name) =>
-    state.selected.has(name) || state.packages.get(name)?.installed);
-  const note = dnsChosen.length > 1 && count
-    ? "AdGuard Home and Adblock Fast both filter DNS. Choose which service will handle filtering when you configure them." : "";
-  el("queue-note").textContent = note;
-  el("queue-note").hidden = !note;
-  document.querySelector(".queue").dataset.empty = String(!count && !state.job);
-  document.querySelector(".queue").dataset.selection = String(!!count);
-  el("active-job").hidden = !state.job;
-  if (state.job) {
-    el("job-label").textContent = running() ? "Installation in progress" : state.job.success ? "Packages installed" : "Check installation";
-    el("job-status").textContent = state.job.message;
-    el("show-job").textContent = running() ? "View progress" : "View result";
-  }
-}
-function updateCatalog(data) {
-  state.data = data;
-  state.packages = new Map(data.packages.map((pkg) => [pkg.name, {
-    ...pkg, category: categoryFor(pkg.name),
-    description: featured[pkg.name]?.description || pkg.description,
-  }]));
-  state.queueKey = "queue:" + data.router + ":" + data.kernel + ":" + data.feed_label;
-  if (!state.restored) {
-    const saved = readStorage("sessionStorage", state.queueKey, []);
-    if (Array.isArray(saved)) state.selected = new Set(saved.filter((name) => typeof name === "string"));
-    state.restored = true;
-  }
-  state.selected.forEach((name) => {
-    const pkg = state.packages.get(name);
-    if (!pkg?.available || pkg.installed) state.selected.delete(name);
-  });
-  saveQueue();
-  el("feed-total").textContent = data.packages.filter((pkg) => pkg.available).length;
-  el("feed-label").textContent = data.feed_label;
-  el("installed-total").textContent = data.packages.filter((pkg) => pkg.installed).length;
-  const storage = data.resources?.storage;
-  el("storage-free").textContent = storage ? bytes(storage.free) : "Unavailable";
-  el("storage-label").textContent = storage ? "free writable storage" : "storage reading unavailable";
-  el("storage-free").title = storage ? bytes(storage.total) + " total overlay storage" : "";
-  el("kernel").textContent = "Linux " + data.kernel.split("~")[0];
-  el("kernel").title = data.kernel;
-  const memory = data.resources?.memory;
-  el("memory-free").textContent = memory?.available
-    ? bytes(memory.available) + " RAM available" : "Matched to your firmware";
-  el("last-checked").textContent = "Checked " + new Date(data.checked_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  el("open-router").href = routerUrl();
-  el("open-router").hidden = false;
-  if (data.job) state.job = data.job;
-  setConnection(data.connected, data.connected ? data.router : "Router disconnected");
-  renderFilters();
-  renderCatalog();
-  renderQueue();
-}
+function routerUrl(path="/"){const host=state.data.router;return "https://"+(host.includes(":")?"["+host+"]":host)+path;}
 function showDetails(name) {
-  const pkg = state.packages.get(name);
-  state.detail = name;
-  el("detail-title").textContent = pkg.title || name;
-  el("detail-name").textContent = name;
-  el("detail-category").textContent = categories[pkg.category][0];
-  el("detail-description").textContent = pkg.description;
-  const rows = [
-    ["Version", pkg.version], ["Status", pkg.installed ? "Installed · " + pkg.installed : "Available"],
-    ["Installed size", bytes(pkg.size)], ["Download size", bytes(pkg.download)],
-    ["Architecture", pkg.arch || "—"], ["License", pkg.license || "—"],
-  ];
-  el("detail-metadata").replaceChildren(...rows.map(([key, value]) => {
-    const entry = makeElement("div");
-    entry.append(makeElement("dt", key), makeElement("dd", value));
-    return entry;
-  }));
-  const note = featured[name]?.note || "";
-  el("detail-note").textContent = note;
-  el("detail-note").hidden = !note;
-  el("dependencies").replaceChildren(...pkg.depends.map((dependency) => {
-    const dependencyName = dependency.split(/[<>=~]/)[0];
-    const installed = !!state.packages.get(dependencyName)?.installed;
-    const item = makeElement("li", dependency + (installed ? " ✓" : ""));
-    item.dataset.installed = String(installed);
-    if (installed) item.title = "Already installed";
-    return item;
-  }));
-  el("detail-dependencies").hidden = !pkg.depends.length;
-  el("upstream").hidden = true;
-  try {
-    const link = new URL(pkg.url);
-    if (["https:", "http:"].includes(link.protocol)) {
-      el("upstream").href = link.href;
-      el("upstream").hidden = false;
-    }
-  } catch { /* Some package recipes provide no website. */ }
-  const update = hasUpdateCandidate(pkg);
-  el("detail-add").textContent = update ? "Review update" : pkg.installed ? "Installed"
-    : state.selected.has(name) ? "Remove from queue" : "Add to queue";
-  el("detail-add").disabled = (!!pkg.installed && !update) || !pkg.available || running() || !state.online;
-  if (!details.open) details.showModal();
-}
-function transactionOutput(output, expanded) {
-  const log = el("transaction-output");
-  const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 25;
-  el("transaction-details").hidden = !output;
-  if (expanded !== undefined) el("transaction-details").open = expanded;
-  log.textContent = output || "";
-  if (atEnd) log.scrollTop = log.scrollHeight;
-}
-function step(current) {
-  for (const name of ["review", "install", "done"]) {
-    const element = el("step-" + name);
-    if (name === current) element.setAttribute("aria-current", "step");
-    else element.removeAttribute("aria-current");
-  }
-}
-function setBusy(busy) {
-  state.busy = busy;
-  el("confirm-install").disabled = busy;
-  el("close-review").disabled = busy;
-  el("back").disabled = busy;
-  setConnection(state.online, el("connection").lastElementChild.textContent);
-  renderQueue();
-  renderCatalog();
-}
-function resetReview() {
-  el("review-packages").replaceChildren();
-  el("planned-changes").replaceChildren();
-  for (const id of ["planned-changes", "review-summary", "next-steps", "confirm-install", "install-progress"]) el(id).hidden = true;
-  el("back").textContent = "Back to packages";
-  transactionOutput("", false);
-}
-async function reviewChanges(upgradeName) {
-  if (state.busy || running()) return;
-  state.preview = null;
-  resetReview();
-  step("review");
-  el("review-title").textContent = upgradeName ? "Review package update" : "Review changes";
-  el("confirm-install").textContent = upgradeName ? "Update package" : "Install packages";
-  el("review-message").textContent = "Checking dependencies and available storage on your router…";
-  setBusy(true);
-  dialog.showModal();
-  try {
-    const request = upgradeName ? { names: [upgradeName], upgrade: true } : { names: [...state.selected] };
-    state.preview = await api("preview", request);
-    updateCatalog(state.preview.catalog);
-    el("review-message").textContent = upgradeName
-      ? "Review the selected version and any changes to its dependencies."
-      : "Your selection and the dependencies APK will install.";
-    el("review-packages").replaceChildren(...state.preview.names.map((name) => makeElement("li", name)));
-    const changes = state.preview.changes;
-    el("planned-changes").replaceChildren(...changes.map((change) => {
-      const item = makeElement("li");
-      item.append(makeElement("span", change.action), makeElement("code", change.name),
-        makeElement("small", change.requested ? "Selected" : "Dependency"));
-      return item;
-    }));
-    el("planned-changes").hidden = !changes.length;
-    const storage = state.preview.storage;
-    el("review-summary").hidden = false;
-    el("review-summary").textContent = changes.length + " package changes · " + bytes(state.preview.size)
-      + " estimated added storage" + (storage ? "\n" + bytes(storage.free) + " free on your router" : "");
-    if (storage && state.preview.size > storage.free) {
-      el("review-summary").textContent += "\nThe estimate exceeds the current free storage.";
-    }
-    transactionOutput(state.preview.output, !changes.length);
-    el("confirm-install").hidden = false;
-  } catch (error) {
-    el("review-title").textContent = upgradeName ? "Unable to prepare package update" : "Unable to prepare installation";
-    el("review-message").textContent = error.message;
-    transactionOutput(error.output, true);
-    if (error.status === 503) setConnection(false, "Router disconnected");
-  } finally {
-    setBusy(false);
-    el("back").focus();
-  }
-}
-function nextSteps(names) {
-  const container = el("next-steps");
-  container.replaceChildren();
-  const configured = names.filter((name) => featured[name]?.path || featured[name]?.note);
-  container.hidden = !configured.length;
-  if (!configured.length) return;
-  container.append(makeElement("h3", "Set up your new features"));
-  for (const name of configured) {
-    const feature = featured[name];
-    const row = makeElement("p");
-    if (feature.note) row.append(feature.note + " ");
-    if (feature.path) {
-      const link = makeElement("a", feature.label + " ↗");
-      link.href = routerUrl(feature.path);
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      row.append(link);
-    }
-    container.append(row);
-  }
-}
-function displayJob() {
-  if (!state.job) return;
-  const job = state.job;
-  const active = job.state === "running";
-  step(active ? "install" : "done");
-  el("review-title").textContent = job.state === "unverified" ? "Check installed package versions" : job.upgrade
-    ? active ? "Updating your package" : job.success ? "Package updated" : "Package update needs attention"
-    : active ? "Installing your packages" : job.success ? "Installation complete" : "Installation needs attention";
-  el("review-message").textContent = active ? "You can keep browsing. Keep the WSL terminal open while installation runs." : job.message;
-  el("back").textContent = active ? "Keep browsing" : "Done";
-  el("confirm-install").hidden = true;
-  el("planned-changes").hidden = true;
-  el("review-summary").hidden = true;
-  el("review-packages").replaceChildren(...job.names.map((name) => makeElement("li", name)));
-  el("install-progress").hidden = !active;
-  const progress = [...job.output.matchAll(/\(\s*(\d+)\/\s*(\d+)\) ([^\n]+)/g)].at(-1);
-  el("progress").removeAttribute("value");
-  if (progress) {
-    el("progress").max = Number(progress[2]);
-    el("progress").value = Number(progress[1]);
-    el("progress-label").textContent = progress[1] + " of " + progress[2] + " · " + progress[3];
-  } else {
-    el("progress-label").textContent = "Contacting the package manager…";
-  }
-  transactionOutput(job.output);
-  el("next-steps").hidden = true;
-  if (!active && job.success) nextSteps(job.names);
-  renderQueue();
-  setConnection(state.online, el("connection").lastElementChild.textContent);
-}
-function schedulePoll() {
-  clearTimeout(state.pollTimer);
-  if (running() && !state.closed) state.pollTimer = setTimeout(pollJob, 700);
-}
-function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-async function refreshCatalogAfterJob() {
-  const jobId = state.job.id;
-  for (const interval of [0, 350, 700]) {
-    if (interval) await delay(interval);
-    if (state.closed || state.job?.id !== jobId) return;
-    try {
-      const catalog = await api("catalog");
-      if (state.closed || state.job?.id !== jobId) return;
-      updateCatalog(catalog);
-      showNotice(state.job.message, state.job.success !== true);
-      return;
-    } catch {
-      // A completed job no longer polls, so catalog recovery has its own retries.
+  const p=find(name);if(!p)return;
+  $("detail-title").textContent=p.title||name;
+  const body=$("detail-content"), dl=node("dl",undefined,"identity");
+  for(const [k,v] of [["Package",name],["Installed",p.installed||"Not installed"],["Feed version",p.available?p.version:"Not in feed"],["Installed size",bytes(p.size)],["Download",bytes(p.download)],["Architecture",p.arch||"Unknown"],["License",p.license||"Unknown"]])dl.append(node("dt",k),node("dd",v));
+  body.replaceChildren(node("p",featured[name]?.description||p.description||"No description supplied."),dl);
+  if(featured[name]?.note)body.append(node("p",featured[name].note,"notice"));
+  if(name==="luci-app-adblock-fast"&&!p.installed){
+    const tools=["gawk","grep","sed","coreutils-sort"].filter(n=>actionFor(find(n))==="install"&&!state.selected.has(n));
+    if(tools.length){
+      const add=button("Queue recommended processing tools",()=>{
+        if(!allowed()||[...state.selected.values()].includes("update"))return;
+        for(const n of tools)if(actionFor(find(n))==="install")state.selected.set(n,"install");
+        saveQueue();$("details").close();renderLibrary();
+      });
+      add.disabled=!allowed()||[...state.selected.values()].includes("update");
+      body.append(add);
     }
   }
-  if (!state.closed && state.job?.id === jobId) {
-    setConnection(false, "Catalog needs refresh");
-    showNotice("Installation status is available. Select Refresh to check the package list.", true);
-  }
+  if(p.depends?.length){const deps=node("ul",undefined,"dependencies");for(const dep of p.depends)deps.append(node("li",dep));body.append(node("h3","Direct dependencies"),deps);}
+  const actions=node("div",undefined,"action-row");
+  try{const u=new URL(p.url);if(["https:","http:"].includes(u.protocol)){const a=node("a","Project website ↗","button secondary");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";actions.append(a);}}catch{}
+  if(actionFor(p)){const b=button(state.selected.has(name)?"Remove from queue":"Add to queue",()=>{$("details").close();selectPackage(name);},"primary");b.disabled=!allowed();actions.append(b);}
+  body.append(actions);if(!$("details").open)$("details").showModal();
 }
-async function pollJob() {
-  try {
-    const job = await api("job");
-    if (job) {
-      state.job = job;
-      displayJob();
-      if (!running()) await refreshCatalogAfterJob();
-    }
-  } catch (error) {
-    showNotice(error.message + " Rechecking installation status…", true);
-  }
-  schedulePoll();
-}
-async function findSubmittedJob(previewId) {
-  for (const interval of [0, 350, 700, 1400]) {
-    if (interval) await delay(interval);
-    try {
-      const job = await api("job");
-      if (job?.preview_id === previewId) return job;
-    } catch {
-      // Reconcile the submitted preview with read-only status. Never resend it.
-    }
-  }
-  return null;
-}
-async function installSelection() {
-  if (!state.preview || state.busy) return;
-  const previewId = state.preview.id;
-  state.preview = null;
-  setBusy(true);
-  el("review-message").textContent = "Checking the reviewed plan before installation…";
-  try {
-    let job;
-    try {
-      job = await api("install", { id: previewId });
-    } catch (error) {
-      if (error.status >= 400 && error.status < 500) {
-        el("review-title").textContent = "Review the queue again";
-        el("review-message").textContent = error.message;
-        el("confirm-install").hidden = true;
-        return;
-      }
-      state.submittedPreview = previewId;
-      el("review-message").textContent = "Checking whether the submitted installation started…";
-      job = await findSubmittedJob(previewId);
-      if (!job) {
-        el("review-title").textContent = "Check installation status";
-        el("review-message").textContent = "The response was interrupted. Select Refresh before reviewing another installation.";
-        el("confirm-install").hidden = true;
-        setConnection(false, "Installation status unknown");
-        return;
-      }
-    }
-    state.submittedPreview = null;
-    state.job = job;
-    displayJob();
-    if (running()) schedulePoll();
-    else await refreshCatalogAfterJob();
-  } finally {
-    setBusy(false);
-    el("back").focus();
-  }
-}
-el("search").addEventListener("input", () => {
-  if (state.view === "featured" && el("search").value.trim()) {
-    state.view = "all";
-    renderFilters();
-  }
-  state.page = 0;
-  renderCatalog();
-});
-el("export-profile").addEventListener("click", async () => {
-  try {
-    const data = await api("profile", {});
-    const url = URL.createObjectURL(new Blob([data.names.join("\n") + "\n"], {type: "text/plain"}));
-    const link = makeElement("a");
-    link.href = url;
-    link.download = "jidu6111-packages.txt";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showNotice("Package list exported. Save router configurations and service data separately.");
-  } catch (error) { showNotice(error.message, true); }
-});
-el("import-profile").addEventListener("click", () => el("profile-file").click());
-el("profile-file").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  event.target.value = "";
-  if (!file || !state.online || state.busy || running() || state.closed) return;
-  if (file.size > 256 * 1024) { showNotice("Package list is too large.", true); return; }
-  try {
-    const names = new Set((await file.text()).split(/\r?\n/).map(line => line.trim()).filter(Boolean));
-    if ([...names].some(name => !/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/.test(name))) throw new Error("Use a plain text list with one package name per line.");
-    if (!state.online || state.busy || running() || state.closed) return;
-    const missing = [];
-    let queued = 0;
-    for (const name of names) {
-      if (name === "kernel" || state.packages.get(name)?.installed) continue;
-      if (state.packages.get(name)?.available) { state.selected.add(name); queued++; }
-      else missing.push(name);
-    }
-    saveQueue(); renderQueue(); renderCatalog();
-    showNotice(queued + " package(s) queued for review." + (missing.length ? " Not available in this feed: " + missing.join(", ") : ""), !!missing.length);
-  } catch (error) { showNotice(error.message, true); }
-});
-el("clear").addEventListener("click", () => {
-  state.selected.clear();
+function applyCatalog(data) {
+  state.data=data;state.online=data.connected;state.job=data.job||null;
+  if(state.pending && state.job?.preview_id===state.pending)setPending(null);
+  if(!state.restored){const saved=read("queue:"+token,[]);if(Array.isArray(saved))for(const item of saved)if(Array.isArray(item)&&item.length===2&&actionFor(find(item[0]))===item[1])state.selected.set(...item);state.restored=true;}
+  for(const [name,action] of state.selected)if(actionFor(find(name))!==action)state.selected.delete(name);
   saveQueue();
-  renderQueue();
-  renderCatalog();
-  el("search").focus();
-});
-el("mobile-filter").addEventListener("change", () => {
-  state.view = el("mobile-filter").value;
-  el("search").value = "";
-  state.page = 0;
-  renderFilters();
-  renderCatalog();
-});
-const queuePanel = document.querySelector(".queue");
-const mainArea = document.querySelector(".main-area");
-new ResizeObserver(() => {
-  const height = Math.ceil(queuePanel.getBoundingClientRect().height);
-  mainArea.style.setProperty("--mobile-queue-height", height + "px");
-}).observe(queuePanel, { box: "border-box" });
-el("toggle-queue").addEventListener("click", () => {
-  const expanded = el("toggle-queue").getAttribute("aria-expanded") !== "true";
-  el("toggle-queue").setAttribute("aria-expanded", String(expanded));
-  el("toggle-queue").textContent = expanded ? "Hide selection" : "Show selection";
-  document.querySelector(".queue").dataset.expanded = String(expanded);
-});
-el("theme").addEventListener("click", () => {
-  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = theme;
-  preferences.theme = theme;
-  writeStorage("localStorage", "jidu-preferences", preferences);
-  el("theme").setAttribute("aria-label", "Switch to " + (theme === "dark" ? "light" : "dark") + " theme");
-});
-el("layout").addEventListener("click", () => {
-  const compact = el("packages").dataset.layout !== "list";
-  el("packages").dataset.layout = compact ? "list" : "grid";
-  el("layout").setAttribute("aria-pressed", String(compact));
-  el("layout").setAttribute("aria-label", compact ? "Use package cards" : "Use compact list");
-  preferences.layout = compact ? "list" : "grid";
-  writeStorage("localStorage", "jidu-preferences", preferences);
-});
-el("sort").addEventListener("change", () => {
-  preferences.sort = el("sort").value;
-  writeStorage("localStorage", "jidu-preferences", preferences);
-  state.page = 0;
-  renderCatalog();
-});
-for (const [id, direction] of [["previous", -1], ["next", 1]]) {
-  el(id).addEventListener("click", () => {
-    state.page += direction;
-    renderCatalog();
-    el("catalog-title").scrollIntoView({ block: "nearest" });
-    if (el(id).disabled) el(direction === 1 ? "previous" : "next").focus({ preventScroll: true });
-  });
+  $("router-address").textContent=data.router;$("feed-name").textContent=data.feed_label;
+  $("luci").href=routerUrl();$("luci").hidden=false;
+  $("update-count").textContent=data.updates_checked===false?"?":data.packages.filter(p=>p.update_available).length;
+  $("checked").textContent="Checked "+time(data.checked_at);
+  const metrics=$("metrics");metrics.replaceChildren();
+  for(const [label,value,sub] of [
+    ["Installed packages",data.packages.filter(p=>p.installed).length,data.feed_label],
+    ["Writable storage",bytes(data.resources?.storage?.free),"Free on /overlay"],
+    ["Available memory",bytes(data.resources?.memory?.available),"At last refresh"]
+  ]){const m=node("div",undefined,"metric");m.append(node("span",label),node("strong",value),node("span",sub));metrics.append(m);}
+  $("identity").replaceChildren();
+  for(const [key,value] of Object.entries({...data.identity,kernel:data.kernel}))if(value)$("identity").append(node("dt",key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase())),node("dd",value));
+  $("trust-copy").textContent=data.feed_label+" · kernel compatibility checked at startup. "+(data.feed_label.startsWith("Local")?"A manually supplied feed is not equivalent to a verified release manifest.":"The release feed is matched to the router identity.");
+  controls();renderLibrary();renderTransaction();
 }
-el("close-detail").addEventListener("click", () => details.close());
-el("detail-add").addEventListener("click", () => {
-  if (hasUpdateCandidate(state.packages.get(state.detail))) {
-    details.close();
-    reviewChanges(state.detail);
-    return;
-  }
-  toggleSelection(state.detail);
-  showDetails(state.detail);
-});
-for (const id of ["back", "close-review"]) el(id).addEventListener("click", () => dialog.close());
-dialog.addEventListener("cancel", (event) => { if (state.busy) event.preventDefault(); });
-dialog.addEventListener("close", () => { if (el("review").disabled) el("search").focus(); });
-el("review").addEventListener("click", () => reviewChanges());
-el("confirm-install").addEventListener("click", installSelection);
-el("show-job").addEventListener("click", () => {
-  resetReview();
-  displayJob();
-  dialog.showModal();
-});
-el("download-log").addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([el("transaction-output").textContent], { type: "text/plain" }));
-  const link = makeElement("a");
-  link.href = url;
-  link.download = "jidu6111-installation.log";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-el("refresh").addEventListener("click", async () => {
-  if (state.busy || running()) return;
-  setBusy(true);
-  try {
-    if (state.submittedPreview) {
-      const job = await api("job");
-      if (job?.preview_id === state.submittedPreview) {
-        state.submittedPreview = null;
-        state.job = job;
-        displayJob();
-        if (running()) {
-          schedulePoll();
-          return;
-        }
+function download(text,name){const url=URL.createObjectURL(new Blob([text],{type:"text/plain"}));const a=node("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function logView(parent, output) {
+  if(!output)return;
+  const details=node("details"), pre=node("pre",output);pre.tabIndex=0;
+  details.append(node("summary","APK output"),button("Save log ↓",()=>download(output,"jidu6111-transaction.log")),pre);parent.append(details);
+}
+function renderTransaction() {
+  const content=$("transaction-content");
+  if(state.page!=="transactions")return;
+  const plan=state.preview, job=state.viewed||state.job;
+  const oldLog=content.querySelector("details")?.open;
+  const focused = content.contains(document.activeElement) ? document.activeElement.textContent : null;
+  const oldPre = content.querySelector("pre");
+  const oldScroll = oldPre ? oldPre.scrollTop : 0;
+  const atEnd = oldPre ? oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 20 : true;
+  content.replaceChildren();
+  if(plan){
+    content.append(node("h2","Review package changes"),node("p","The native APK solver selected these exact versions. Confirm only if the changes are expected.","muted"));
+    content.append(node("p","Target: "+state.data.router+" · "+state.data.feed_label,"transaction-target"));
+    const summary=node("div",undefined,"plan-summary");
+    for(const [k,v] of [["Operations",plan.changes.length],["Estimated installed size",bytes(plan.size)],["Free storage",bytes(plan.storage?.free)]]){const cell=node("div");cell.append(node("span",k),node("strong",v));summary.append(cell);}
+    content.append(summary,node("p","Estimate includes full installed sizes, not the net storage difference. Plan expires at "+time(plan.expires_at)+".","muted"));
+    for(const change of plan.changes){const row=node("div",undefined,"change-row");const name=node("div");name.append(node("code",change.name),node("small",change.version));row.append(node("strong",change.action),name,node("span",(change.requested?"Requested":"Dependency")+" · "+bytes(change.size)));content.append(row);}
+    logView(content,plan.output);
+    const actions=node("div",undefined,"action-row");
+    const confirm=button("Confirm and apply",submit,"primary");confirm.disabled=!allowed()||Date.now()/1000>=plan.expires_at;confirm.id="confirm";
+    const back=button("Back to selection",()=>{state.preview=null;route("packages",true);});back.disabled=state.busy;
+    actions.append(confirm,back);content.append(actions);
+  }else if(state.pending){
+    content.append(node("h2","Checking submitted transaction"),node("p","Waiting for the installer to acknowledge the reviewed plan. Do not submit another transaction."));
+    const refreshButton=button("Refresh status",refresh);
+    refreshButton.disabled=state.busy||state.job?.state==="running";
+    content.append(refreshButton);
+  }else if(state.reviewError){
+    content.append(node("h2","Review could not complete"),node("p",state.reviewError.message));
+    logView(content,state.reviewError.output);
+    content.append(button("Back to selection",()=>{state.reviewError=null;route("packages",true);}));
+  }else if(state.busy && !job?.state?.includes("running")){
+    content.append(node("h2","Checking router state"),node("p","Waiting for the installer to complete the request.","muted"));
+  }else if(job){
+    const running=job.state==="running";
+    content.append(node("h2",running?"Applying package changes":job.success?"Transaction verified":job.state==="unverified"?"Verification required":"Transaction not verified"),node("p",job.message));
+    if(running){
+      const progress=node("progress");
+      progress.setAttribute("aria-label","APK package operation progress");
+      const last=[...(job.output||"").matchAll(/\(\s*(\d+)\/\s*(\d+)\) ([^\n]+)/g)].at(-1);
+      if(last && Number(last[2])>0 && Number(last[1])<=Number(last[2])){
+        progress.max=Number(last[2]);progress.value=Number(last[1]);
+        content.append(node("p",last[1]+" of "+last[2]+" · "+last[3],"muted"));
       }
+      content.append(progress,node("p","Keep the WSL terminal open. You can continue browsing.","muted"));
     }
-    const previous = state.job;
-    updateCatalog(await api("refresh", {}));
-    state.submittedPreview = null;
-    if (state.job && (state.job !== previous || previous?.state === "unverified")) {
-      displayJob();
+    content.append(node("p",job.names.join(", "),"muted"));
+    logView(content,job.output);
+    const actions=node("div",undefined,"action-row");
+    actions.append(button("Browse packages",()=>route("packages",true)));
+    if(!running)actions.append(button("Save receipt ↓",()=>download(JSON.stringify({
+      transaction:job.id, started:job.started, finished:job.finished, state:job.state, success:job.success,
+      apk_exit:job.apk_exit, names:job.names, versions:job.versions, message:job.message,
+      firmware:state.data.identity, feed:state.data.feed_label
+    },null,2)+"\n","jidu6111-transaction.json")));
+    if(job.state==="unverified"){const b=button("Refresh verification",refresh,"primary");b.disabled=state.busy;actions.append(b);}
+    content.append(actions);
+    if(job.success&&!running)for(const name of job.names){
+      const feature=featured[name];if(!feature?.note)continue;
+      const next=node("p",feature.note,"notice");
+      if(feature.path){const link=node("a"," "+feature.label+" ↗");link.href=routerUrl(feature.path);link.target="_blank";link.rel="noopener noreferrer";next.append(link);}
+      content.append(next);
     }
-    if (previous?.state === "unverified" && state.job?.state === "finished") {
-      showNotice(state.job.message, state.job.success !== true);
-    } else {
-      showNotice("Router status refreshed.");
-    }
-  } catch (error) {
-    setConnection(false, "Router disconnected");
-    showNotice(error.message, true);
-  } finally { setBusy(false); }
-});
-el("close-session").addEventListener("click", async () => {
-  el("close-session").disabled = true;
+  }else content.append(node("h2","No active transaction"),node("p","Select packages in the library to review a transaction.","muted"),button("Browse packages",()=>route("packages",true),"primary"));
+  if(oldLog&&content.querySelector("details"))content.querySelector("details").open=true;
+  const pre=content.querySelector("pre");
+  if(pre)pre.scrollTop=atEnd?pre.scrollHeight:oldScroll;
+  if(focused)for(const b of content.querySelectorAll("button,summary"))if(b.textContent===focused&&!b.disabled){b.focus({preventScroll:true});break;}
+  $("history").replaceChildren();
+  for(const item of state.data?.history||[]){const row=node("div",undefined,"history-row");row.append(node("span",item.names.join(", ")),node("span",item.state==="running"?"Running":item.success?"Verified":item.state==="unverified"?"Unverified":"Failed"),button("View",async()=>{try{state.viewed=await api("job/"+item.id);state.preview=null;state.reviewError=null;renderTransaction();}catch(e){notice(e.message,true);}}));$("history").append(row);}
+  if(!$("history").childElementCount)$("history").append(node("p","No completed or active transactions yet.","muted"));
+}
+async function review() {
+  if(!allowed()||!state.selected.size)return;
+  state.preview=null;state.viewed=null;state.reviewError=null;busy(true);route("transactions",true);notice("Checking native package dependencies and router state…");
   try {
-    await api("close", {});
-    state.closed = true;
-    writeStorage("sessionStorage", "dashboard-token", "");
-    setConnection(false, "Session ended");
-    showNotice("Session ended. You can close this tab.");
-    renderCatalog();
-    renderQueue();
-  } catch (error) {
-    showNotice(error.message, true);
-    el("close-session").disabled = false;
-  }
+    const names=[...state.selected.keys()], updates=[...state.selected].filter(([,a])=>a==="update").map(([n])=>n);
+    const plan=await api("preview",{names,upgrade:updates.length===1});
+    applyCatalog(plan.catalog);state.preview=plan;notice("");
+  }catch(e){state.reviewError=e;notice(e.message,true);if(e.status===503)state.online=false;}
+  finally{busy(false);}
+}
+async function submit() {
+  if(!allowed()||!state.preview)return;
+  const id=state.preview.id;setPending(id);state.preview=null;busy(true);notice("Submitting reviewed plan…");
+  try{state.job=await api("install",{id});setPending(null);state.viewed=null;notice("");}
+  catch(e){if(e.status===400||e.status===422){setPending(null);}notice(e.message+" Refresh to verify whether the request started.",true);}
+  finally{busy(false);schedule(300);}
+}
+async function refresh() {
+  if(state.busy||state.closed||state.job?.state==="running")return;
+  busy(true);
+  try {
+    const data=await api("refresh",{});
+    applyCatalog(data);setPending(null);state.preview=null;state.viewed=null;state.reviewError=null;
+    notice(data.job?.state==="unverified"?data.job.message:"Router inventory refreshed.",data.job?.state==="unverified");
+  } catch(e){state.online=false;notice(e.message,true);}
+  finally{busy(false);}
+}
+function schedule(ms=1200){clearTimeout(state.timer);if(!state.closed&&(state.job?.state==="running"||state.pending))state.timer=setTimeout(poll,ms);}
+async function poll(){
+  try{
+    const job=await api("job");
+    if(job && (!state.pending || state.pending===job.preview_id)){if(job.state!=="running")state.online=false;state.job=job;if(state.pending===job.preview_id)setPending(null);
+      if(job.state!=="running"){applyCatalog(await api("catalog"));notice(job.message,!job.success);}
+      else{controls();renderTransaction();}
+    }
+  }catch(e){state.online=false;notice(e.message,true);controls();}
+  if(state.job?.state==="running"||state.pending)schedule(1500);
+}
+$("nav").addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(b)route(b.dataset.page,true);});
+$("filters").addEventListener("click",e=>{const b=e.target.closest("[data-filter]");if(!b)return;state.filter=b.dataset.filter;state.index=0;for(const f of $("filters").querySelectorAll("button"))f.setAttribute("aria-pressed",String(f===b));renderLibrary();});
+for(const id of ["search","category","sort"])$(id).addEventListener(id==="search"?"input":"change",()=>{state.index=0;renderLibrary();});
+for(const [id,n] of [["prev",-1],["next",1]])$(id).addEventListener("click",()=>{state.index+=n;renderLibrary();$("library-title").scrollIntoView({block:"nearest"});});
+$("clear").addEventListener("click",()=>{if(allowed()){state.selected.clear();saveQueue();renderLibrary();}});
+$("review").addEventListener("click",review);
+$("show-selection").addEventListener("click",()=>{$("queue-dialog").showModal();renderQueueDialog();});
+$("close-queue").addEventListener("click",()=>$("queue-dialog").close());
+$("queue-review").addEventListener("click",()=>{$("queue-dialog").close();review();});
+$("refresh").addEventListener("click",refresh);
+$("close-details").addEventListener("click",()=>$("details").close());
+$("end").addEventListener("click",async()=>{busy(true);try{await api("close",{});state.closed=true;state.online=false;clearTimeout(state.timer);write("dashboard-token","");notice("Session ended. You can close this tab.");}catch(e){notice(e.message,true);}finally{busy(false);}});
+$("export").addEventListener("click",async()=>{if(!allowed())return;busy(true);try{const data=await api("profile",{});download(data.names.join("\n")+"\n","jidu6111-packages.txt");notice("Package list exported.");}catch(e){notice(e.message,true);}finally{busy(false);}});
+$("profile-file").addEventListener("change",async e=>{
+  const file=e.target.files[0];e.target.value="";if(!file||!allowed())return;
+  try{
+    if(file.size>262144)throw new Error("Package list is too large.");
+    const names=[...new Set((await file.text()).split(/\r?\n/).map(s=>s.trim()).filter(Boolean))];
+    if(names.some(n=>!/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/.test(n)))throw new Error("Choose a plain text file containing one package name per line.");
+    const installed=names.filter(n=>find(n)?.installed), available=names.filter(n=>actionFor(find(n))==="install"), missing=names.filter(n=>!installed.includes(n)&&!available.includes(n));
+    const panel=$("restore-result");panel.hidden=false;panel.replaceChildren(node("h2","Restore preview"));
+    for(const [label,items] of [["Already installed",installed],["Available to install",available],["Unavailable or protected",missing]]){const d=node("details");d.append(node("summary",label+" ("+items.length+")"),node("p",items.join(", ")||"None","muted"));panel.append(d);}
+    const add=button("Queue "+available.length+" available packages",()=>{if(!allowed())return;if([...state.selected.values()].includes("update")){notice("Review or clear the queued update first.",true);return;}for(const n of available)if(actionFor(find(n))==="install")state.selected.set(n,"install");saveQueue();route("packages",true);},"primary");add.disabled=!available.length;panel.append(add);
+  }catch(error){notice(error.message,true);}
 });
-document.addEventListener("keydown", (event) => {
-  if (event.key === "/" && !dialog.open && !details.open && state.data && !event.target.matches("input, textarea, select")) {
-    event.preventDefault();
-    el("search").focus();
-  }
-});
-window.addEventListener("beforeunload", (event) => {
-  if (running()) {
-    event.preventDefault();
-    event.returnValue = "";
-  }
-});
-api("catalog").then((data) => {
-  updateCatalog(data);
-  if (running()) {
-    displayJob();
-    schedulePoll();
-    showNotice("Your installation is still running. Select View progress to follow it.");
-  }
-}).catch((error) => {
-  setConnection(false, "Disconnected");
-  showNotice(error.message, true);
-  el("packages").firstElementChild.textContent = "Open the dashboard URL from the WSL terminal.";
-});
+const theme=read("theme",matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light",true);
+function setTheme(value){document.documentElement.dataset.theme=value==="dark"?"dark":"light";$("theme").textContent=value==="dark"?"Light":"Dark";$("theme").setAttribute("aria-label","Switch to "+(value==="dark"?"light":"dark")+" theme");}
+setTheme(theme);
+$("theme").addEventListener("click",()=>{const value=document.documentElement.dataset.theme==="dark"?"light":"dark";setTheme(value);write("theme",value,true);});
+document.addEventListener("keydown",e=>{if(e.key==="/"&&!$("details").open&&!$("queue-dialog").open&&!e.target.matches("input,textarea,select")){e.preventDefault();if(!["packages","updates"].includes(state.page))route("packages");$("search").focus();}});
+api("catalog").then(data=>{applyCatalog(data);if(state.job?.state==="running"||state.pending){route("transactions");schedule();}}).catch(e=>{notice(e.message,true);$("package-list").replaceChildren(node("p","Open the dashboard URL printed in WSL.","empty"));controls();});

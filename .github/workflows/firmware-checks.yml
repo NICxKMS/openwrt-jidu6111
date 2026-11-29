@@ -68,7 +68,7 @@ jobs:
           python3 -B scripts/check_sources.py --report
           python3 -B -m unittest discover -s scripts/tests -v
           for script in scripts/*.sh; do bash -n "$script"; done
-          node --check scripts/package-dashboard/dashboard.js
+          for script in scripts/package-dashboard/*.js; do node --check "$script"; done
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then git diff --check "$BASE" HEAD; fi
 
   verify-feed:

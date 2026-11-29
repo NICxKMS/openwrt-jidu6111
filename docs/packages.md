@@ -27,6 +27,29 @@ make install-packages ROUTER=192.168.50.1
 
 Replace the address with your router's IP. The launcher reads firmware identity, selects the matching managed release (preferring Stable when it matches), verifies the assets and serves the feed privately through an SSH tunnel. It opens a local browser dashboard. Review dependency changes and confirm each operation. The installer does not rewrite the router's configured repositories.
 
+The browser workspace provides:
+
+| View | Purpose |
+| --- | --- |
+| Overview | Last checked router identity, matched feed, memory and writable storage |
+| Packages | Search names and descriptions, filter by status/category and queue available packages |
+| Updates | Review one explicitly selected newer version confirmed by native APK |
+| Transactions | Review exact versions and dependencies, confirm, follow the result and inspect recent transactions |
+| Package lists | Export requested package names and preview restoration against the current feed |
+
+Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
+
+The transaction page retains up to 20 recent jobs for the running session and allows saving a receipt or the bounded APK log to a file. The displayed storage estimate sums full installed sizes and is not a net change estimate. External router package managers may still change state between native simulation and execution; do not run them concurrently.
+
+The installer uses native web modules, local assets and the Python standard library. For optional local browser regression testing with an existing Puppeteer installation, run:
+
+```sh
+PUPPETEER_MODULE=/path/to/puppeteer node scripts/tests/dashboard_browser.mjs
+```
+
+This test uses a synthetic local router fixture, not live SSH or package installation.
+
+
 | Option on `scripts/install-packages.py` | Purpose |
 | --- | --- |
 | `--router ADDRESS` | Target an authorized router |
