@@ -1,7 +1,9 @@
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
 
-JOBS ?= 4
+JOBS ?= 8
+# Show native warnings without retaining verbose per-package logs.
+V ?= w
 # Prefer native incremental compilation; avoid duplicating both root filesystems by default.
 ROOTFS_CACHE ?= 0
 STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
@@ -34,7 +36,7 @@ help:
 	  '                     Use CCACHE=1 for an incremental build with ccache installed.' \
 	  'make menuconfig      Customize this local build' \
 	  'make download        Prefetch source archives' \
-	  'make build           Build the configured images and packages (JOBS=4 by default)' \
+	  'make build           Build the configured images and packages (JOBS=8 by default)' \
 	  'make package PACKAGE=<name> CHANNEL=stable|development SIGNING_KEY=<file> OUTPUT=<new-dir>' \
 	  '                     Without CHANNEL, compile a selected package in the local checkout.' \
 	  'make package-index   Rebuild the signed APK index' \
@@ -105,7 +107,7 @@ local-build: local-check
 	@bash scripts/local-space.sh openwrt
 	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
 	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json
-	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
+	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
 ifdef CHANNEL
@@ -134,7 +136,7 @@ local-package: local-check
 	  fi; \
 	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
 	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json; \
-	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
 endif
 
 package-index:

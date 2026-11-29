@@ -13,7 +13,7 @@ Use the operator commands and the protected workflow as the sole writers to mana
 ## Build and publish Development
 
 ```sh
-make build-firmware SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/dev-assets JOBS=4
+make build-firmware SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/dev-assets JOBS=8
 make release-dev TAG=v1.1.0-dev.1 OUTPUT=/linux/path/dev-assets NOTES=/path/dev-notes.md
 ```
 
@@ -68,3 +68,7 @@ Run `make storage-report` to see workspace, download and SDK usage. `make cleanu
 
 
 The GitHub workflow remains verification-only. It checks the pinned precompiled resources and native toolchain preparation when relevant inputs change. Full release compilation on standard hosted runners has not yet been benchmarked end to end with the new strategy, so no new cloud build infrastructure is introduced. The repository has no Actions caches; a full build-tree cache would exceed the default 10 GB cache allowance and would add compression and restore work. Native local reuse is preferable. Documentation-only CI skips native tool installation and feed preparation; build-related changes retain the relevant checks. See [runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [cache limits](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching), and [artifact retention](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository). No paid cache or runner is required.
+
+### Build parallelism and diagnostics
+
+Eight jobs completed a fresh pinned-GCC build in 13m32s (22m44s at four jobs). The full operation took 15m21s. Two-second process-tree sampling observed 1.56 GiB peak PSS and 1.80 GiB peak RSS; minimum system MemAvailable was 7.67 GiB on a 10.44 GiB WSL host. This is one measured workload, not a guarantee for other hosts. Override JOBS for limited memory. Native warning mode exposes stderr without verbose per-package logs. Fresh builds intentionally have separate build IDs; exact-byte promotion and matching SDK/feed verification remain required. The external compiler prefix-map overlay addresses observed source-path differences, but full fresh-build reproducibility is not yet established.

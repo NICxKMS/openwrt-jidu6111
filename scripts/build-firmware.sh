@@ -15,7 +15,7 @@ PATH=$(printf '%s' "$PATH" | command -p awk -v RS=: '/^\// && !/[[:space:]]/ { p
 export PATH
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-commit= output= key= jobs=4 package_metadata=
+commit= output= key= jobs=8 package_metadata=
 while (( $# )); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
@@ -302,15 +302,15 @@ if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$openwrt/.config"; then
 fi
 if [[ -n $package_metadata ]]; then
     # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
-    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" prepare
-    "${guard[@]}" make -C "$openwrt" -j"$jobs" package/system/apk/host/compile
-    "${guard[@]}" make -C "$openwrt" -j"$jobs" package/kernel/linux/compile
+    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V=w prepare
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V=w package/system/apk/host/compile
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V=w package/kernel/linux/compile
     "${guard[@]}" python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
 else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
-"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" JIDU6111_NO_ROOTFS_CACHE=1
+"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V=w JIDU6111_NO_ROOTFS_CACHE=1
 [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'
 

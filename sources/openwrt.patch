@@ -1396,7 +1396,24 @@ index fa3f81ddf2..307db82b79 100644
 diff --git a/rules.mk b/rules.mk
 --- a/rules.mk
 +++ b/rules.mk
-@@ -417,7 +417,9 @@
+@@ -177,8 +177,14 @@
+   TOOLCHAIN_DIR_NAME:=toolchain-$(GNU_TARGET_NAME)
+ endif
+ 
+-ifeq ($(or $(CONFIG_EXTERNAL_TOOLCHAIN),$(CONFIG_TARGET_uml)),)
+-  iremap = -f$(if $(CONFIG_REPRODUCIBLE_DEBUG_INFO),file,macro)-prefix-map=$(1)=$(2)
++# The official GCC imported by the JIDU builder supports prefix mapping.
++# Keep upstream's conservative behavior for unrelated external compilers.
++ifeq ($(CONFIG_TARGET_uml),)
++  ifeq ($(CONFIG_EXTERNAL_TOOLCHAIN),)
++    iremap = -f$(if $(CONFIG_REPRODUCIBLE_DEBUG_INFO),file,macro)-prefix-map=$(1)=$(2)
++  else ifeq ($(notdir $(call qstrip,$(CONFIG_TOOLCHAIN_ROOT))),jidu6111-external-toolchain)
++    iremap = -f$(if $(CONFIG_REPRODUCIBLE_DEBUG_INFO),file,macro)-prefix-map=$(1)=$(2)
++  endif
+ endif
+ 
+ # Unlike iremap, always rewrite the paths in the debug information, for output
+@@ -417,7 +423,9 @@
    TARGET_CXX:= ccache $(TARGET_CXX)
    HOSTCC:= ccache $(HOSTCC)
    HOSTCXX:= ccache $(HOSTCXX)

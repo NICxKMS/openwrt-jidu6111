@@ -61,19 +61,22 @@ class LocalBuilderTests(unittest.TestCase):
                 "\t@! flock -n .. true\n"
                 "\t@! flock -n \"$(DL_DIR)\" true\n"
                 "\t@echo \"$@ $(JIDU6111_NO_ROOTFS_CACHE)\" >> ../calls\n"
+                "\t@echo \"$(V)\" >> ../verbosity\n"
                 "clean:\n\t@! flock -n .. true\n\t@echo clean >> ../calls\n"
             )
             cache = project / "cache"
             env = dict(os.environ, JIDU6111_BUILD_ROOT=str(project / "state"),
                        JIDU6111_DOWNLOAD_CACHE=str(cache))
             env.pop("CHANNEL", None)
-            for args in (["build"], ["build", "ROOTFS_CACHE=1"],
+            for args in (["build"], ["build", "ROOTFS_CACHE=1", "V=s"],
                          ["package", "PACKAGE=demo"], ["clean-local"]):
                 result = subprocess.run(["make", *args], cwd=project, env=env,
                                         text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((project / "calls").read_text().splitlines(),
                              ["all 1", "all ", "package/test/compile ", "clean"])
+            self.assertEqual((project / "verbosity").read_text().splitlines(),
+                             ["w", "s", "w"])
 
     def test_local_configure_cleans_only_incompatible_package_selections(self):
         with tempfile.TemporaryDirectory() as temp:
