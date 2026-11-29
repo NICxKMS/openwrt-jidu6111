@@ -91,3 +91,42 @@ class SpaceTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
+
+
+class BuildLogTests(unittest.TestCase):
+    def test_received_line_deltas_and_native_duration(self):
+        import io
+        output = io.StringIO()
+        with patch.object(space.time, "monotonic", side_effect=[10.125, 12.625, 12.75, 13, 13.1]):
+            log = space.BuildLog(10, output)
+            log.feed(b"first\r")
+            log.feed(b"\nsecond\n")
+            log.feed(b"time: tools/demo/compile#0.12#0.04#2.00")
+            log.finish()
+        lines = output.getvalue().splitlines()
+        self.assertIn("[+0.125s] [elapsed 0.125s] first", lines[0])
+        self.assertIn("[+2.500s] [elapsed 2.625s] second", lines[1])
+        self.assertIn("wall 2.00s; CPU user 0.12s, system 0.04s", lines[2])
+        self.assertIn("parallel tasks overlap", lines[3])
+        self.assertIn("2.00s  tools/demo/compile", lines[4])
+
+    def test_streams_stdout_stderr_partial_line_and_exit_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--path", temp, "--", sys.executable, "-u", "-c",
+                 "import sys; print('first'); print('error', file=sys.stderr); "
+                 "sys.stdout.write('final partial'); sys.exit(7)"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            lines = result.stdout.splitlines()
+            self.assertEqual(len(lines), 3, result.stdout)
+            for line, message in zip(lines, ("first", "error", "final partial")):
+                self.assertRegex(line, r"^\[.*\] \[\+\d+\.\d{3}s\] \[elapsed \d+\.\d{3}s\] " + message + "$")
+
+    def test_large_output_drained_without_deadlock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--path", temp, "--", sys.executable, "-c",
+                 "for i in range(3000): print('x' * 100)"],
+                capture_output=True, text=True, timeout=15, check=True)
+            self.assertEqual(len(result.stdout.splitlines()), 3000)

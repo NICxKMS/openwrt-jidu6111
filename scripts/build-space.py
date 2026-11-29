@@ -4,8 +4,12 @@ No estimated total-size threshold, no automatic deletion of compiler state.
 Poll each distinct filesystem and terminate only this command's process group.
 """
 import argparse
+from datetime import datetime
+import heapq
 import os
 from pathlib import Path
+import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -70,6 +74,60 @@ def stop(process):
     process.wait()
 
 
+# OpenWrt's native time.pl emits this when its verbose mode exposes timing.
+NATIVE_TIME = re.compile(r"^\s*time: (.+)#(\d+\.\d+)#(\d+\.\d+)#(\d+\.\d+)$")
+
+
+class BuildLog:
+    """Timestamp received lines, not inferred task start/finish events."""
+    def __init__(self, started, output=None):
+        self.started = self.previous = started
+        self.output = output if output is not None else sys.stdout
+        self.partial = b""
+        self.after_cr = False
+        self.slowest = []
+        self.sequence = 0
+
+    def emit(self, line):
+        now = time.monotonic()
+        stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        elapsed = now - self.started
+        delta = now - self.previous
+        self.previous = now
+        match = NATIVE_TIME.fullmatch(line)
+        if match:
+            task, user, system, wall = match.groups()
+            self.sequence += 1
+            heapq.heappush(self.slowest, (float(wall), self.sequence, task, user, system))
+            if len(self.slowest) > 10:
+                heapq.heappop(self.slowest)
+            line += f" [wall {wall}s; CPU user {user}s, system {system}s]"
+        print(f"[{stamp}] [+{delta:.3f}s] [elapsed {elapsed:.3f}s] {line}",
+              file=self.output, flush=True)
+
+    def feed(self, data):
+        if self.after_cr and data.startswith(b"\n"):
+            data = data[1:]
+        if not data:
+            return
+        self.after_cr = data.endswith(b"\r")
+        data = self.partial + data
+        pos = 0
+        for match in re.finditer(rb"\r\n|\r|\n", data):
+            self.emit(data[pos:match.start()].decode("utf-8", errors="replace"))
+            pos = match.end()
+        self.partial = data[pos:]
+
+    def finish(self):
+        if self.partial:
+            self.emit(self.partial.decode("utf-8", errors="replace"))
+            self.partial = b""
+        if self.slowest:
+            self.emit("Longest observed native OpenWrt tasks (inclusive wall time; parallel tasks overlap):")
+            for wall, _, task, user, system in sorted(self.slowest, reverse=True):
+                self.emit(f"  {wall:9.2f}s  {task} (CPU user {user}s, system {system}s)")
+
+
 def run(paths, command, minimum):
     initial = check(paths, minimum)
     if not command:
@@ -81,6 +139,8 @@ def run(paths, command, minimum):
     previous = {}
     lowest = dict(initial or {})
     started = time.monotonic()
+    log = BuildLog(started)
+    selector = selectors.DefaultSelector()
 
     def sample():
         for path, free in (check(paths, minimum) or {}).items():
@@ -97,16 +157,31 @@ def run(paths, command, minimum):
             previous[sig] = signal.signal(sig, interrupted)
         if pending is not None:
             return 128 + pending
-        process = subprocess.Popen(command, start_new_session=True, close_fds=False)
+        process = subprocess.Popen(command, start_new_session=True, close_fds=False,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        selector.register(process.stdout, selectors.EVENT_READ)
+        next_sample = started
         while True:
             if pending is not None:
                 raise InterruptedError(pending, "Build interrupted")
             status = process.poll()
-            if status is not None:
+            now = time.monotonic()
+            if now >= next_sample or status is not None:
                 sample()
+                next_sample = now + 1
+            # Keep sampling even during quiet builds. Drain already queued
+            # output after exit, without hanging on a stray inherited pipe.
+            events = selector.select(0 if status is not None else max(0, next_sample - now)) if selector.get_map() else []
+            for key, _ in events:
+                data = os.read(key.fd, 65536)
+                if data:
+                    log.feed(data)
+                else:
+                    selector.unregister(key.fileobj)
+            if status is not None and not events:
                 return status if status >= 0 else 128 - status
-            sample()
-            time.sleep(1)
+            if status is None and not selector.get_map():
+                time.sleep(min(0.1, max(0, next_sample - time.monotonic())))
     except (RuntimeError, OSError, KeyboardInterrupt) as error:
         # Avoid a second termination signal interrupting process-group cleanup.
         for sig in previous:
@@ -116,6 +191,10 @@ def run(paths, command, minimum):
         print(error, file=sys.stderr, flush=True)
         return 128 + error.errno if isinstance(error, InterruptedError) else 1
     finally:
+        selector.close()
+        if process is not None and process.stdout is not None:
+            process.stdout.close()
+        log.finish()
         for path, free in lowest.items():
             print(f"Build space sample {path}: start {initial[path] // MIB} MiB, "
                   f"lowest {free // MIB} MiB; elapsed {time.monotonic() - started:.1f}s",
