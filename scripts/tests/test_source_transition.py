@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -14,6 +15,10 @@ from source_transition import cleanup_level
 
 class TransitionTests(unittest.TestCase):
     def setUp(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        clean_env = patch.dict(os.environ, env, clear=True)
+        clean_env.start()
+        self.addCleanup(clean_env.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -190,6 +195,15 @@ class TransitionTests(unittest.TestCase):
         self.assertIn("native cleanup: dirclean", result.stdout)
         self.assertFalse((self.tree / "staging_dir").exists())
         self.assertTrue((self.tree / "dl/sentinel").exists())
+
+    def test_make_expression_reference_prevents_isolation(self):
+        self.generated()
+        self.update_pin({"include/fixture.mk": "DATA:=$(shell cat $(TOPDIR)/target/linux/mediatek/config-6.18)\n",
+                         "target/linux/mediatek/config-6.18": "old\n"})
+        self.run_source()
+        self.generated()
+        self.update_pin({"target/linux/mediatek/config-6.18": "new\n"})
+        self.assertIn("native cleanup: dirclean", self.run_source().stdout)
 
     def test_symlink_into_other_target_prevents_no_clean_reuse(self):
         self.generated()

@@ -94,7 +94,7 @@ def isolated_target_paths(root, trees, paths):
         # and interpolated paths remain conservative.
         scopes = "|".join(re.escape(scope) for scope in sorted(candidates[board]))
         prefix = rf"(target/linux/|\.\./){re.escape(board)}"
-        pattern = prefix + rf'''($|[[:space:]"']|/($|[[:space:]"'$*?]|({scopes})(/|$|[[:space:]"'])))'''
+        pattern = prefix + rf'''($|[[:space:]"'),;}}]|/($|[[:space:]"'$*?),;}}]|({scopes})(/|$|[[:space:]"'),;}}])))'''
         for tree in trees:
             result = subprocess.run(
                 ["git", "-C", root, "grep", "-q", "-E", "-e", pattern, tree, "--",
@@ -201,6 +201,17 @@ def transition(project, destination, commit, *, check=False):
         new = candidate / "openwrt"
         old_tree = effective_tree(destination, temporary)
         new_tree = effective_tree(new, temporary)
+        # An older bootstrap could have copied a downstream overlay into a
+        # Git-ignored path. It is not represented in the source seal or diff.
+        # Refuse instead of retaining obsolete ignored data or deleting it.
+        previous_paths = git(project, "ls-tree", "-r", "--name-only", "-z",
+                             f"{old}:sources/openwrt")
+        for raw in previous_paths.split(b"\0"):
+            if raw:
+                relative = os.fsdecode(raw)
+                if subprocess.run(["git", "-C", destination, "cat-file", "-e", f"{old_tree}:{relative}"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                    raise ValueError(f"Old downstream overlay is not represented in the effective tree: {relative}")
         # Every explicit downstream overlay must appear in the candidate
         # tree, including paths that could be hidden by Git ignore rules.
         overlay = candidate / "sources/openwrt"

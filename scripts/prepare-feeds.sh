@@ -9,6 +9,10 @@ if [[ ${1:-} == --snapshot ]]; then
     {
         for tree in . feeds/*/.git; do
             tree=${tree%/.git}
+            if git -C "$tree" show-ref --verify --quiet refs/stash; then
+                echo "Preserve stashed changes in $tree before sealing the workspace." >&2
+                exit 1
+            fi
             printf '%s\n' "$tree"
             git -C "$tree" rev-parse HEAD
             git -C "$tree" for-each-ref --format="%(refname) %(objectname)" refs/heads refs/tags
@@ -18,6 +22,8 @@ if [[ ${1:-} == --snapshot ]]; then
                 tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
         done
         sha256sum feeds.conf
+        unexpected=$(find package/feeds ! -type d ! -type l -print -quit)
+        [[ -z $unexpected ]] || { echo "Unexpected local recipe in generated feed link tree: $unexpected" >&2; exit 1; }
         find package/feeds -type l -printf '%P %l\n' | LC_ALL=C sort
     } | sha256sum | cut -d' ' -f1
     exit
@@ -25,6 +31,10 @@ fi
 if [[ ${1:-} == --exclude-conflicts ]]; then
     cd "${2:?Select a prepared OpenWrt tree}"
     exec ./scripts/feeds uninstall qt5base qt6base fwknop luci-app-fwknopd
+fi
+reference=${JIDU6111_OPENWRT_REFERENCE:-}
+if [[ -n $reference ]]; then
+    reference=$(cd "$project"; realpath -e -- "$reference")
 fi
 cd "$project/openwrt"
 shopt -s nullglob
@@ -58,12 +68,11 @@ while read -r kind name location; do
             echo "Feed $name is missing. Run make feeds." >&2
             exit 1
         fi
-        reference=${JIDU6111_OPENWRT_REFERENCE:-}
         if [[ -n $reference && -d $reference/feeds/$name/.git ]] &&
            git -C "$reference/feeds/$name" cat-file -e "$pin^{commit}" 2>/dev/null; then
             mkdir -p feeds
             temporary=$(mktemp -d "feeds/.jidu-feed.XXXXXXXX")
-            clone_options=(--local --no-checkout --no-tags --dissociate)
+            clone_options=(--no-checkout --no-tags --dissociate)
             if [[ $(stat -c %d -- "$reference/feeds/$name/.git/objects") != "$(stat -c %d -- "$temporary")" ]]; then
                 clone_options+=(--no-hardlinks)
             fi
@@ -75,7 +84,8 @@ while read -r kind name location; do
             else
                 # Temporary clone is ours, and never replaces an existing feed.
                 rm -rf -- "$temporary"
-                exit 1
+                [[ ! -e $checkout && ! -L $checkout ]] || exit 1
+                missing+=("$name")
             fi
         else
             missing+=("$name")

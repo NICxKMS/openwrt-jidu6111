@@ -125,6 +125,19 @@ class PackageBuildTests(unittest.TestCase):
             receipt.write_text(self.stable["kernel"])
             verify_kernel(root, self.stable["kernel"])
 
+    def test_recipe_symlink_is_refused_before_replacement(self):
+        from package_build import replace_recipe
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            recipe = root / "recipe"
+            recipe.mkdir()
+            external = root / "external"
+            external.write_text("keep")
+            (recipe / "Makefile").symlink_to(external)
+            with self.assertRaisesRegex(ValueError, "regular"):
+                replace_recipe(root / "sdk", root / "recipes", "demo", recipe)
+            self.assertEqual(external.read_text(), "keep")
+
     def test_recipe_update_replaces_existing_feed_recipe_without_duplicates(self):
         from package_build import replace_recipe
         with tempfile.TemporaryDirectory() as directory:

@@ -115,6 +115,18 @@ flock -xn "$workspace_lock" || fail "Build workspace is busy: $workspace"
 [[ "$workspace" -ef /proc/self/fd/$workspace_lock ]] || fail 'Build workspace changed while acquiring its lock.'
 [[ ! -e $workspace/source-refresh ]] || fail 'An overlay refresh was interrupted; preserve and inspect the workspace.'
 [[ ! -e $workspace/.jidu6111-cleaning ]] || fail 'Workspace cleanup was interrupted; finish cleanup before building.'
+operation=firmware
+[[ -z $package_metadata ]] || operation=prepare
+# Fresh builds need room before allocating/fetching inputs. For a retained
+# workspace, defer the stage check until incompatible target state is cleaned.
+if [[ ! -d $workspace/source/openwrt ]] &&
+   ! bash "$project/scripts/local-space.sh" "$workspace/source/openwrt" "$operation"; then
+    if [[ $disposable == 1 ]]; then
+        # This newly allocated disposable directory is empty.
+        rmdir -- "$workspace"
+    fi
+    exit 1
+fi
 refresh=0
 if [[ -f $workspace/inputs ]]; then
     [[ -f $workspace/base-inputs && $(<"$workspace/base-inputs") == "$base_identity" ]] ||
@@ -134,18 +146,6 @@ else
     mv -T -- "$workspace/base-inputs.tmp" "$workspace/base-inputs"
     printf '%s\n' "$identity" > "$workspace/inputs.tmp"
     mv -T -- "$workspace/inputs.tmp" "$workspace/inputs"
-fi
-operation=firmware
-[[ -z $package_metadata ]] || operation=prepare
-# Fresh builds need room before allocating/fetching inputs. For a retained
-# workspace, defer the stage check until incompatible target state is cleaned.
-if [[ ! -d $workspace/source/openwrt ]] &&
-   ! bash "$project/scripts/local-space.sh" "$workspace/source/openwrt" "$operation"; then
-    if [[ $disposable == 1 ]]; then
-        rm -f -- "$workspace/inputs" "$workspace/base-inputs" "$workspace/.jidu6111-owned" "$workspace/.jidu6111-transient"
-        rmdir -- "$workspace"
-    fi
-    exit 1
 fi
 # The lock makes these safe to reap after a killed build.
 shopt -s nullglob
@@ -190,7 +190,7 @@ downloads=$(realpath -e -- "$downloads")
 exec {download_lock}<"$downloads"
 flock -xn "$download_lock" || fail "Shared download cache is in use: $downloads"
 export TMPDIR="$workspace/tmp" XDG_CACHE_HOME="$workspace/cache" CCACHE_DISABLE=1
-unset JIDU6111_RADIO JIDU6111_CCACHE
+unset JIDU6111_RADIO JIDU6111_CCACHE JIDU6111_OPENWRT_PROJECT
 export MAKEFLAGS= MFLAGS=
 
 if [[ -z ${JIDU6111_OPENWRT_REFERENCE:-} && -d $project/openwrt/.git ]] &&
@@ -214,6 +214,7 @@ if [[ $previous_commit != "$commit" ]] && ! git -C "$source" merge-base --is-anc
     fail 'The persistent workspace advances only to descendant commits. Use CLEAN=1 for independent or older builds.'
 fi
 if [[ $refresh == 1 ]] && ! git -C "$source" diff --quiet "$previous_commit" "$commit" -- sources/openwrt.commit sources/openwrt.patch sources/openwrt; then
+    [[ ! -e $workspace/config-refresh.json ]] || fail 'Resume the pending configuration refresh before changing source pins.'
     JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" refresh-overlay \
         --workspace "$workspace" --commit "$commit" --identity "$identity" --lock-fd "$workspace_lock"
 elif [[ $refresh == 1 ]]; then

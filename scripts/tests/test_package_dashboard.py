@@ -130,17 +130,31 @@ class PackageDashboardTests(unittest.TestCase):
         self.assertFalse(self.dashboard.connected)
         self.assertEqual(self.remote_calls, [])
 
+    def test_unreviewed_inventory_change_is_not_success(self):
+        status, preview = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                kwargs["on_output"](self.plan)
+                self.installed = {**self.installed, "htop": {"version": "1.0-r1"},
+                                  "unexpected": {"version": "1"}}
+                return 0
+            return self.remote(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_dashboard.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": preview["id"]})
+        self.assertEqual(status, 202)
+        self.assertFalse(job["success"])
+
     def test_successful_apk_is_unverified_until_inventory_can_be_read(self):
         status, preview = self.dashboard.review({"names": ["htop"]})
         self.assertEqual(status, 200)
         current = {"kernel": self.installed["kernel"], "htop": {"version": "1.0-r1"}}
-        first = True
         installed_calls = []
 
         def inventory():
-            nonlocal first
-            if first:
-                first = False
+            if not installed_calls:
                 return self.installed
             if len(installed_calls) == 1:
                 raise subprocess.TimeoutExpired("ssh", 90)
@@ -149,6 +163,7 @@ class PackageDashboardTests(unittest.TestCase):
         def remote(args, **kwargs):
             if "on_output" in kwargs:
                 installed_calls.append(args)
+                kwargs["on_output"](self.plan)
                 return 0
             return self.remote(args, **kwargs)
 

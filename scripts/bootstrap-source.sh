@@ -83,7 +83,7 @@ if [[ -n "$reference" ]]; then
         echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
         exit 1
     }
-    clone_options=(--local --no-checkout --no-tags --dissociate)
+    clone_options=(--no-checkout --no-tags --dissociate)
     if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
         clone_options+=(--no-hardlinks)
     fi
@@ -125,6 +125,10 @@ fi
 [[ ! -s $sources/openwrt.patch ]] || git -C "$checkout" apply "$sources/openwrt.patch"
 while IFS= read -r -d '' overlay; do
     relative=${overlay#"$sources/openwrt/"}
+    if git -C "$checkout" check-ignore --no-index -q -- "$relative"; then
+        printf 'Downstream overlay is Git-ignored and cannot be sealed: %s\n' "$relative" >&2
+        exit 1
+    fi
     if [[ -e "$checkout/$relative" || -L "$checkout/$relative" ]]; then
         printf 'Downstream overlay overlaps the pinned source at %s. Verify upstream equivalence before continuing.\n' "$relative" >&2
         exit 1

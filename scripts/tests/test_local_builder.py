@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -12,6 +13,12 @@ SCRIPTS = PROJECT / "scripts"
 
 
 class LocalBuilderTests(unittest.TestCase):
+    def setUp(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        clean_env = patch.dict(os.environ, env, clear=True)
+        clean_env.start()
+        self.addCleanup(clean_env.stop)
+
     def test_local_build_and_package_hold_both_locks(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)
@@ -20,8 +27,10 @@ class LocalBuilderTests(unittest.TestCase):
             scripts.mkdir()
             for name in ("bootstrap-source.sh", "prepare-feeds.sh"):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
-            for name in ("local-space.sh", "build-space.py"):
-                shutil.copyfile(SCRIPTS / name, scripts / name)
+            (scripts / "local-space.sh").write_text("exit 0\n")
+            (scripts / "build-space.py").write_text(
+                "import os, sys\nargs=sys.argv[sys.argv.index('--')+1:]\nos.execvp(args[0], args)\n")
+
             tree = project / "openwrt"
             tree.mkdir()
             kernel = tree / "build_dir/target-fixture/linux-qualcommbe_ipq95xx/linux-6.18.65"

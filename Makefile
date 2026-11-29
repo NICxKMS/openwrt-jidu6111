@@ -7,7 +7,10 @@ ROOTFS_CACHE ?= 0
 STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
 JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
 JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
-override JIDU6111_DOWNLOAD_CACHE := $(abspath $(JIDU6111_DOWNLOAD_CACHE))
+override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(JIDU6111_DOWNLOAD_CACHE))')
+ifneq ($(.SHELLSTATUS),0)
+$(error Cannot resolve the download cache path)
+endif
 export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
 # Mutating operations on the local checkout serialize on its directory inode.
 LOCAL_LOCK := flock -n .
@@ -55,7 +58,7 @@ host-deps:
 	  wget xz-utils zlib1g-dev zstd openssl squashfs-tools u-boot-tools
 
 source:
-	$(LOCAL_LOCK) bash scripts/bootstrap-source.sh
+	$(LOCAL_LOCK) env -u JIDU6111_OPENWRT_PROJECT bash scripts/bootstrap-source.sh
 
 feeds:
 	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-feeds
@@ -65,7 +68,7 @@ configure:
 
 .PHONY: local-source local-feeds local-configure
 local-source:
-	@bash scripts/bootstrap-source.sh
+	@env -u JIDU6111_OPENWRT_PROJECT bash scripts/bootstrap-source.sh
 
 local-feeds: local-source
 	@bash scripts/prepare-feeds.sh

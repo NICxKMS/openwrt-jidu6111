@@ -105,6 +105,8 @@ def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
 
 def verify_source_history(source, project=None):
     project = project or Path(__file__).resolve().parents[1]
+    if subprocess.run(["git", "-C", source, "show-ref", "--verify", "--quiet", "refs/stash"]).returncode == 0:
+        raise ValueError("Primary source contains stashed changes. Preserve them before refreshing or cleaning.")
     revisions = subprocess.check_output(["git", "-C", source, "for-each-ref",
                                          "--format=%(objectname)", "refs/heads", "refs/tags"], text=True).splitlines()
     revisions.append(subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip())
@@ -213,6 +215,8 @@ def verify_completed_sdk(workspace):
 
 
 def refresh_overlay(workspace, commit, identity):
+    if (workspace / "config-refresh.json").exists():
+        raise ValueError("Resume the pending configuration refresh before changing source pins")
     verify_primary(workspace)
     verify_completed_sdk(workspace)
     source = workspace / "source"
@@ -228,9 +232,18 @@ def refresh_overlay(workspace, commit, identity):
     try:
         subprocess.run(["bash", source / "scripts/bootstrap-source.sh", "--refresh", commit], check=True)
     except subprocess.CalledProcessError:
+        # A failure after the inner marker was removed can still mean that
+        # the new source was installed. Verify the old full source snapshot
+        # before clearing the outer transaction marker.
         if not (openwrt / ".git/jidu6111-refreshing").exists():
-            # Refusal before mutation is safe to retry after fixing the pin.
-            marker.unlink()
+            try:
+                snapshot = subprocess.check_output(["bash", Path(__file__).with_name("prepare-feeds.sh"),
+                                                    "--snapshot", openwrt], text=True).strip()
+                sealed_commit = (openwrt / ".git/jidu6111-source-commit").read_text().strip()
+                if snapshot == (workspace / "prepared").read_text().strip() and sealed_commit == current:
+                    marker.unlink()
+            except (OSError, subprocess.SubprocessError):
+                pass
         raise
     subprocess.run(["git", "-C", source, "switch", "--quiet", "--detach", "--no-overwrite-ignore", commit], check=True)
     # Re-resolve the configuration because new upstream defaults/dependencies

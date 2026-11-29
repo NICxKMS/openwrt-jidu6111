@@ -42,6 +42,11 @@
         <div><span class="overview-icon" aria-hidden="true">▤</span><div><strong id="storage-free">—</strong><span id="storage-label">checking writable storage</span></div></div>
         <div class="firmware"><span class="status-dot" aria-hidden="true"></span><div><strong id="kernel">Checking firmware</strong><span id="last-checked">Signed feed</span></div></div>
       </section>
+      <div class="profile-actions" aria-label="Package profile">
+            <button id="export-profile" class="button secondary" type="button" disabled>Export package list</button>
+            <button id="import-profile" class="button secondary" type="button" disabled>Restore package list</button>
+            <input id="profile-file" type="file" accept=".txt,text/plain" hidden>
+      </div>
       <div id="notice" class="notice" role="status" hidden></div>
       <div class="workspace">
         <section class="catalog" aria-labelledby="catalog-title">
@@ -78,9 +83,7 @@
           <div class="queue-actions">
             <button id="review" class="button primary" type="button" disabled>Review changes <span aria-hidden="true">→</span></button>
             <button id="clear" class="button ghost" type="button" hidden>Clear selection</button>
-            <button id="export-profile" class="button secondary" type="button" disabled>Export package list</button>
-            <button id="import-profile" class="button secondary" type="button" disabled>Restore package list</button>
-            <input id="profile-file" type="file" accept=".txt,text/plain" hidden>
+
           </div>
           <div id="active-job" class="active-job" hidden><strong id="job-label">Installation in progress</strong><p id="job-status" role="status"></p><button id="show-job" class="button secondary" type="button">View progress</button></div>
         </aside>

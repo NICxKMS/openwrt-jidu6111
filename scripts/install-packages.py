@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import unquote, urlsplit
 
-from package_dashboard import Dashboard, reviewed_changes, serve_dashboard
+from package_dashboard import Dashboard, apk_operations, expected_inventory, reviewed_changes, serve_dashboard, versions
 from release_feed import APK_NAME, FEED_LIMIT, ROUTER_REPORT, download_feed, parse_router_report, select_feed
 from release_workflow import digest
 
@@ -59,9 +59,19 @@ def remote(ssh, command, *, capture=False, check=True, stderr=None, on_output=No
             [*ssh, shlex.join(command)], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         ) as process:
-            for line in process.stdout:
-                on_output(line)
-            return process.wait()
+            def drain():
+                for line in process.stdout:
+                    on_output(line)
+            reader = Thread(target=drain, daemon=True)
+            reader.start()
+            try:
+                return process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                return 255
+            finally:
+                reader.join()
     return subprocess.run(
         [*ssh, shlex.join(command)], stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE if capture else None, stderr=stderr, text=True, check=check,
@@ -138,6 +148,7 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
             continue
 
         selected = dict.fromkeys(numbered_packages[number] for number in selections)
+        installed = packages(ssh, APK, "installed")
         pending = [name for name in selected if name not in installed and name != "kernel"]
         if not pending:
             print("Those packages are already installed.")
@@ -156,7 +167,7 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
                 print("APK could not resolve the installation.")
                 break
             try:
-                _, size = reviewed_changes(preview.stdout, pending, available)
+                changes, size = reviewed_changes(preview.stdout, pending, available)
             except ValueError as error:
                 print(error)
                 break
@@ -178,18 +189,25 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
                 print("The selected packages exceed the router's current free storage.")
                 break
             try:
-                result = remote(ssh, [*command, "add", "--", *pinned], check=False, timeout=None)
+                before = packages(ssh, APK, "installed")
+                if before != installed:
+                    print("Installed packages changed. Review the queue again.")
+                    break
+                result = remote(ssh, [*command, "add", "--", *pinned], capture=True,
+                                stderr=subprocess.STDOUT, check=False, timeout=900)
+                print(result.stdout)
                 code = result.returncode
             except (OSError, subprocess.SubprocessError):
                 code = 255
             if code == 255:
-                print("The connection was interrupted. Checking installed package versions before another attempt.")
+                raise RuntimeError("The installation outcome is unknown. Reconnect and check the router before retrying.")
             try:
                 installed = packages(ssh, APK, "installed")
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 raise RuntimeError("Reconnect and check the installed packages before retrying.") from error
-            matched = all(installed.get(name, {}).get("version") == available[name]["version"] for name in pending)
-            if code in (0, 255) and matched:
+            matched = (versions(installed) == expected_inventory(before, changes)
+                       and apk_operations(result.stdout) == apk_operations(preview.stdout))
+            if code == 0 and matched:
                 print("The requested package versions are installed.")
             else:
                 print("APK did not verify the reviewed changes. Check the output and installed packages.")

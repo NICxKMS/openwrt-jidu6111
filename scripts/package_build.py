@@ -357,8 +357,8 @@ def replace_recipe(source, recipes, name, replacement):
     Never write to the caller's source checkout or create duplicate names.
     """
     replacement = replacement.resolve(strict=True)
-    if not (replacement / "Makefile").is_file():
-        raise ValueError("RECIPE must be a directory containing an OpenWrt package Makefile")
+    if (replacement / "Makefile").is_symlink() or not (replacement / "Makefile").is_file():
+        raise ValueError("RECIPE must be a directory containing a regular OpenWrt package Makefile")
     existing = package_recipe(source, name, allow_missing=True)
     destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local"
     if not (destination.is_relative_to(recipes.resolve()) or destination.is_relative_to((source / "package").resolve())):

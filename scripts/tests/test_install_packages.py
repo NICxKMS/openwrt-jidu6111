@@ -37,6 +37,7 @@ class InstallerTests(unittest.TestCase):
                      "(1/1) Installing htop (1.0-r1)\n"):
             with self.subTest(plan=plan), patch("builtins.input", side_effect=["1", "q"]) as user_input, \
                  patch.object(INSTALLER, "remote", return_value=subprocess.CompletedProcess([], 0, plan)) as remote, \
+                 patch.object(INSTALLER, "packages", return_value={}), \
                  patch.object(INSTALLER, "resources", return_value={"storage": {"free": 50}}):
                 INSTALLER.package_menu([], ["apk"], {}, available)
                 self.assertEqual(user_input.call_count, 2)

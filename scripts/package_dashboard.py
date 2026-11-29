@@ -21,20 +21,36 @@ PAGES = {
 }
 
 
+def apk_operations(output):
+    """Exact native action lines, excluding progress counters."""
+    return sorted(re.findall(r"^\(\s*\d+/\s*\d+\) (\w+) (\S+) \(([^)\n]*)\)$", output, re.MULTILINE))
+
+
+def versions(inventory):
+    return {name: item["version"] for name, item in inventory.items()}
+
+
+def expected_inventory(snapshot, changes):
+    return versions(snapshot) | {item["name"]: item["version"] for item in changes}
+
+
 def reviewed_changes(output, names, available, *, upgrade=False):
     """Validate native APK's proposed actions; both installer UIs use this."""
     changes = []
-    for action, name in re.findall(r"^\(\s*\d+/\s*\d+\) (\w+) (\S+)", output, re.MULTILINE):
+    for action, name, detail in apk_operations(output):
         entry = available.get(name, {})
         size = entry.get("installed-size", 0)
         if not isinstance(size, int) or size < 0:
             size = 0
-        changes.append({"action": action, "name": name, "version": entry.get("version"),
+        changes.append({"action": action, "name": name, "version": detail.split(" -> ")[-1],
                         "requested": name in names, "size": size})
     requested_action = "Upgrading" if upgrade else "Installing"
     if (not set(names) <= {change["name"] for change in changes if change["action"] == requested_action}
             or any(change["name"] == "kernel" or change["name"] not in available
-                   or change["action"] not in {"Installing", "Upgrading"} for change in changes)):
+                   or change["action"] not in {"Installing", "Upgrading"}
+                   or change["version"] != available[change["name"]]["version"] for change in changes)):
+        raise ValueError("APK could not plan the requested packages without other unexpected changes.")
+    if len(changes) != len({item["name"] for item in changes}):
         raise ValueError("APK could not plan the requested packages without other unexpected changes.")
     return changes, sum(change["size"] for change in changes)
 
@@ -58,6 +74,7 @@ class Dashboard:
         self.checked_at = time.time()
         self.connected = True
         self.preview = None
+        self.install_plan = None
         self.closing = False
         self.lock = Lock()
         self.state_lock = Lock()
@@ -151,6 +168,8 @@ class Dashboard:
 
     def review(self, payload):
         self.preview = None
+        if self.job and self.job["state"] == "unverified":
+            return 409, {"message": "Verify the previous installation before starting another."}
         names = payload.get("names")
         upgrade = payload.get("upgrade", False)
         if (
@@ -185,6 +204,7 @@ class Dashboard:
             "size": size, "upgrade": upgrade,
             "id": preview_id, "names": names, "output": result.stdout,
             "snapshot": self.installed.copy(),
+            "changes": changes,
         }
         return 200, {
             "id": preview_id, "names": names, "output": result.stdout, "changes": changes,
@@ -206,6 +226,7 @@ class Dashboard:
         if result.returncode or result.stdout != preview["output"]:
             return 409, {"message": "The installation plan changed. Review the queue again."}
         with self.state_lock:
+            self.install_plan = preview
             self.job = {
                 "id": secrets.token_urlsafe(12), "state": "running", "output": "",
                 "names": preview["names"], "started": time.time(), "success": None,
@@ -228,25 +249,33 @@ class Dashboard:
     def reconcile_inventory(self):
         # Called with state_lock held after a successful installed-package read.
         job = self.job
-        matched = all(self.installed.get(name, {}).get("version") == version
-                      for name, version in job["versions"].items())
-        success = matched and job["apk_exit"] in (None, 0)
+        plan = self.install_plan
+        matched = (versions(self.installed) == expected_inventory(plan["snapshot"], plan["changes"])
+                   and apk_operations(job["output"]) == apk_operations(plan["output"]))
+        success = matched and job["apk_exit"] == 0
         if success:
             message = "Package updated." if job["upgrade"] else "Packages installed."
         elif job["apk_exit"] not in (None, 0):
             message = "APK reported an error during the reviewed changes. Check the log."
         else:
-            message = "The router does not report all the requested package versions."
+            message = "The transaction could not be verified against the reviewed package changes."
         job.update(state="finished", success=success, message=message)
 
     def run_install(self, names):
         code = None
         verified = False
         try:
+            plan = self.install_plan
+            self.sync()
+            if (self.installed != plan["snapshot"] or not self.has_space(plan["size"])):
+                raise ValueError("Router state changed before installation. Review the packages again.")
+            check = self.transaction(names, simulate=True)
+            if check.returncode or check.stdout != plan["output"]:
+                raise ValueError("Installation plan changed before execution.")
             pinned = [f"{name}={self.available[name]['version']}" for name in names]
             result = self.remote(
                 [*self.apk, "--progress=no", "add", "--", *pinned],
-                on_output=self.append_output,
+                on_output=self.append_output, timeout=900,
             )
             code = None if result == 255 else result
             self.sync()
@@ -276,7 +305,7 @@ class Dashboard:
     def refresh_catalog(self):
         try:
             self.sync()
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             self.connected = False
             return 503, {"message": "The router could not be reached. Check its connection, then try Refresh."}
         with self.state_lock:

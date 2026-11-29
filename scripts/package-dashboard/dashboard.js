@@ -69,20 +69,20 @@ const state = {
 };
 
 function readStorage(storage, key, fallback) {
-  try { return JSON.parse(storage.getItem(key)) ?? fallback; }
+  try { return JSON.parse(window[storage].getItem(key)) ?? fallback; }
   catch { return fallback; }
 }
 function writeStorage(storage, key, value) {
-  try { storage.setItem(key, JSON.stringify(value)); }
+  try { window[storage].setItem(key, JSON.stringify(value)); }
   catch { /* Browsing still works when storage is unavailable. */ }
 }
-const preferences = readStorage(localStorage, "jidu-preferences", {});
-const incomingToken = location.hash.slice(1);
+const preferences = readStorage("localStorage", "jidu-preferences", {});
+const incomingToken = /^[A-Za-z0-9_-]{32}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : "";
 if (incomingToken) {
-  writeStorage(sessionStorage, "dashboard-token", incomingToken);
+  writeStorage("sessionStorage", "dashboard-token", incomingToken);
   history.replaceState(null, "", "/");
 }
-const token = incomingToken || readStorage(sessionStorage, "dashboard-token", "");
+const token = incomingToken || readStorage("sessionStorage", "dashboard-token", "");
 const initialTheme = preferences.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 document.documentElement.dataset.theme = initialTheme;
 el("sort").value = ["recommended", "name", "size"].includes(preferences.sort) ? preferences.sort : "recommended";
@@ -152,7 +152,7 @@ function setConnection(online, label) {
   el("refresh").disabled = state.closed || running() || state.busy;
 }
 function saveQueue() {
-  if (state.queueKey) writeStorage(sessionStorage, state.queueKey, [...state.selected]);
+  if (state.queueKey) writeStorage("sessionStorage", state.queueKey, [...state.selected]);
 }
 function renderFilters() {
   const focused = document.activeElement?.dataset.view;
@@ -344,7 +344,7 @@ function updateCatalog(data) {
   }]));
   state.queueKey = "queue:" + data.router + ":" + data.kernel + ":" + data.feed_label;
   if (!state.restored) {
-    const saved = readStorage(sessionStorage, state.queueKey, []);
+    const saved = readStorage("sessionStorage", state.queueKey, []);
     if (Array.isArray(saved)) state.selected = new Set(saved.filter((name) => typeof name === "string"));
     state.restored = true;
   }
@@ -705,7 +705,7 @@ el("theme").addEventListener("click", () => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
   preferences.theme = theme;
-  writeStorage(localStorage, "jidu-preferences", preferences);
+  writeStorage("localStorage", "jidu-preferences", preferences);
   el("theme").setAttribute("aria-label", "Switch to " + (theme === "dark" ? "light" : "dark") + " theme");
 });
 el("layout").addEventListener("click", () => {
@@ -714,11 +714,11 @@ el("layout").addEventListener("click", () => {
   el("layout").setAttribute("aria-pressed", String(compact));
   el("layout").setAttribute("aria-label", compact ? "Use package cards" : "Use compact list");
   preferences.layout = compact ? "list" : "grid";
-  writeStorage(localStorage, "jidu-preferences", preferences);
+  writeStorage("localStorage", "jidu-preferences", preferences);
 });
 el("sort").addEventListener("change", () => {
   preferences.sort = el("sort").value;
-  writeStorage(localStorage, "jidu-preferences", preferences);
+  writeStorage("localStorage", "jidu-preferences", preferences);
   state.page = 0;
   renderCatalog();
 });
@@ -795,7 +795,7 @@ el("close-session").addEventListener("click", async () => {
   try {
     await api("close", {});
     state.closed = true;
-    writeStorage(sessionStorage, "dashboard-token", "");
+    writeStorage("sessionStorage", "dashboard-token", "");
     setConnection(false, "Session ended");
     showNotice("Session ended. You can close this tab.");
     renderCatalog();
