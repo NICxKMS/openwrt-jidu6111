@@ -74,6 +74,27 @@ class PackageBuildTests(unittest.TestCase):
         prior = {**self.package, "arch": "noarch"}
         self.assertEqual(list(compatible_entries([self.package], [prior], self.dev)), [])
 
+    def test_dependency_simulation_initializes_private_user_database_first(self):
+        from unittest.mock import patch
+        from package_build import simulate_install
+        apk = ("apk", "--root", "/private/fixture", "--keys-dir", "etc/apk/keys")
+        baseline = Path("/private/canonical/packages.adb")
+        supplement = Path("/private/supplement/packages.adb")
+        with patch("package_build.command") as command:
+            simulate_install(apk, self.dev["architecture"], baseline, supplement, "htop=1.0-r2")
+        first, second = [call.args for call in command.call_args_list]
+        self.assertEqual(first[-2:], ("add", "--initdb"))
+        self.assertNotIn("--simulate", first)
+        self.assertNotIn("--repository", first)
+        self.assertNotIn("--initdb", second)
+        self.assertEqual(second[-3:], ("add", "--simulate", "htop=1.0-r2"))
+        for args in (first, second):
+            self.assertEqual(args[:len(apk)], apk)
+            for flag in ("--usermode", "--no-network", "--no-scripts"):
+                self.assertIn(flag, args)
+        self.assertIn(baseline.as_uri(), second)
+        self.assertIn(supplement.as_uri(), second)
+
     def test_sdk_binds_exact_release_and_archive_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

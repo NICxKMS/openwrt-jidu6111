@@ -373,6 +373,17 @@ def replace_recipe(source, recipes, name, replacement):
     (destination / "Makefile").touch()
 
 
+def simulate_install(apk, architecture, baseline, supplement, package):
+    # APK's --simulate cannot create the initial database. Initialize a
+    # private, empty user-mode root first, without repositories or scripts.
+    # Then solve dependencies offline against the two signed indexes.
+    options = (*apk, "--arch", architecture, "--repositories-file", "/dev/null",
+               "--no-network", "--no-scripts", "--usermode")
+    command(*options, "add", "--initdb")
+    command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
+            "add", "--simulate", package)
+
+
 def build_feed(args, source, staging, tag, expected, feed, key, public, files):
     canonical = staging / "canonical"
     extract_feed(feed, canonical)
@@ -406,9 +417,8 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files):
         index = result / "packages.adb"
         command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
         command(*apk, "verify", index)
-        command(*apk, "--arch", expected["architecture"], "--repositories-file", "/dev/null",
-                "--repository", baseline.as_uri(), "--repository", index.as_uri(), "--no-network",
-                "--no-scripts", "add", "--simulate", "--initdb", f'{args.package}={selected[0]["version"]}')
+        simulate_install(apk, expected["architecture"], baseline, index,
+                         f'{args.package}={selected[0]["version"]}')
         output_json(result / "firmware.json", {"tag": tag, "build": expected,
                                              "assets": {path.name: digest(path) for path in result.iterdir()}})
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)
