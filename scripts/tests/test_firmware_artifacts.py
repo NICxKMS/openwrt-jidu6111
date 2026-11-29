@@ -77,7 +77,7 @@ class FirmwareArtifactTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn('signing key must be private', result.stderr)
 
-    def test_failed_source_preparation_cleans_its_workspace(self):
+    def test_openwrt_signing_key_reaches_source_preparation_and_failure_cleans_workspace(self):
         commit = subprocess.check_output(['git', '-C', str(SCRIPTS.parent), 'rev-parse', 'HEAD'], text=True).strip()
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
@@ -98,7 +98,7 @@ class FirmwareArtifactTests(unittest.TestCase):
                 helper.write_text('#!/bin/sh\nexit 99\n', encoding='utf-8')
                 helper.chmod(0o700)
             signing_key = parent / 'key.pem'
-            subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-out', str(signing_key)],
+            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(signing_key)],
                            check=True, capture_output=True)
             output = parent / 'release'
             builds = parent / 'builds'
