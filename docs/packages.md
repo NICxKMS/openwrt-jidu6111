@@ -8,7 +8,7 @@ Use the feed for the exact installed build. Before running the helper, verify th
 python3 scripts/release_feed.py download --router ROUTER_ADDRESS --output /path/to/existing-directory
 ```
 
-The helper writes a `feed/` subdirectory. It matches the read-only firmware marker, board, target, architecture, full kernel APK version and installed public key. It checks the release and file digests. When an exact build is unavailable, use the original verified local feed. The older production installation uses its original [router archive](release-operations.md#installed-production-baseline).
+The helper writes a `feed/` subdirectory. It matches the read-only firmware marker, board, target, architecture, full kernel APK version and installed public key. It checks the release and file digests. When an exact build is unavailable, use the original verified local feed. For the installed 6.18.60 baseline, download the [signed APK feed from Stable v1.0.0](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Verify the archive against the release's `SHA256SUMS`, extract it, and serve its `packages/` directory as the feed. Replace any saved branch-based repository URL with the verified local feed.
 
 Serve the matching feed from a trusted local system or copy it to the router for offline use. APK verifies repository and package signatures using the installed key.
 
