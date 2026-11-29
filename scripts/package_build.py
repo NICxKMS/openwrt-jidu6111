@@ -199,14 +199,29 @@ def compatible_entries(packages, canonical, expected):
 
 @contextmanager
 def package_workspace(root):
-    with tempfile.TemporaryDirectory(prefix="package.", dir=root) as workspace:
-        staging = Path(workspace)
-        fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+    staging = Path(tempfile.mkdtemp(prefix="package.", dir=root))
+    fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+    retain = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (staging / ".jidu6111-owned").touch()
+        (staging / ".jidu6111-transient").touch()
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            (staging / ".jidu6111-owned").touch()
-            (staging / ".jidu6111-transient").touch()
             yield staging
+        except BaseException:
+            if os.environ.get("KEEP_FAILED") == "1":
+                (staging / ".jidu6111-transient").unlink()
+                # Only a symlink to the external signing key was created.
+                link = staging / "openwrt/private-key.pem"
+                if link.is_symlink():
+                    link.unlink()
+                retain = True
+                print(f"Failed package workspace retained at {staging}", file=sys.stderr)
+            raise
+    finally:
+        try:
+            if not retain:
+                shutil.rmtree(staging)
         finally:
             os.close(fd)
 
@@ -324,7 +339,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
         raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
     recipe = package_recipe(source, args.package)
     run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
-        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", f"{recipe}/compile")
+        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", "V=w", f"{recipe}/compile")
     files = sorted((source / "bin").rglob("*.apk"))
     if not files:
         raise ValueError("The package build did not produce any APKs")

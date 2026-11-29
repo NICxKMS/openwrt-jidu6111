@@ -51,11 +51,29 @@ class SpaceTests(unittest.TestCase):
             self.assertEqual(len(space.filesystems([temp, Path(temp) / "not-yet"])), 1)
             self.assertEqual(space.run([Path(temp)], [sys.executable, "-c", "raise SystemExit(7)"], 1), 7)
 
+    def test_signal_during_spawn_stops_the_new_child(self):
+        original = subprocess.Popen
+        def spawn(*args, **kwargs):
+            child = original(*args, **kwargs)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return child
+        with patch.object(space, "check", return_value={}), \
+             patch.object(space.subprocess, "Popen", side_effect=spawn), \
+             patch.object(space, "stop", wraps=space.stop) as stop:
+            self.assertEqual(space.run([Path("/")], [sys.executable, "-c", "import time; time.sleep(30)"], 1), 143)
+            self.assertEqual(stop.call_count, 1)
+            self.assertIsNotNone(stop.call_args.args[0].poll())
+
     def test_external_interrupt_stops_child(self):
         import time
         with tempfile.TemporaryDirectory() as temp:
             child = Path(temp) / "child.pid"
-            command = [sys.executable, str(SCRIPT), "--path", temp, "--", sys.executable,
+            launcher = (
+                "import runpy, sys; m=runpy.run_path(sys.argv.pop(1)); "
+                "m['run'].__globals__['check']=lambda paths, minimum: {}; "
+                "raise SystemExit(m['main']())"
+            )
+            command = [sys.executable, "-c", launcher, str(SCRIPT), "--path", temp, "--", sys.executable,
                        "-c", "import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(30)", str(child)]
             proc = subprocess.Popen(command, stderr=subprocess.PIPE)
             try:

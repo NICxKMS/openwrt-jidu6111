@@ -76,7 +76,8 @@ def run(paths, command, minimum):
         return 0
     # Preserve GNU make's jobserver descriptors, if present. The callers
     # normally set explicit -j, but inherited locks must survive the wrapper.
-    process = subprocess.Popen(command, start_new_session=True, close_fds=False)
+    process = None
+    pending = None
     previous = {}
     lowest = dict(initial or {})
     started = time.monotonic()
@@ -86,12 +87,20 @@ def run(paths, command, minimum):
             lowest[path] = min(lowest.get(path, free), free)
 
     def interrupted(signum, frame):
-        raise InterruptedError(signum, "Build interrupted")
+        nonlocal pending
+        # Do not raise between spawning the child and storing its handle.
+        # The main loop can safely terminate the group once Popen returns.
+        pending = signum
 
     try:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[sig] = signal.signal(sig, interrupted)
+        if pending is not None:
+            return 128 + pending
+        process = subprocess.Popen(command, start_new_session=True, close_fds=False)
         while True:
+            if pending is not None:
+                raise InterruptedError(pending, "Build interrupted")
             status = process.poll()
             if status is not None:
                 sample()
@@ -102,7 +111,8 @@ def run(paths, command, minimum):
         # Avoid a second termination signal interrupting process-group cleanup.
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)
-        stop(process)
+        if process is not None:
+            stop(process)
         print(error, file=sys.stderr, flush=True)
         return 128 + error.errno if isinstance(error, InterruptedError) else 1
     finally:

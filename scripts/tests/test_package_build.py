@@ -125,6 +125,34 @@ class PackageBuildTests(unittest.TestCase):
             receipt.write_text(self.stable["kernel"])
             verify_kernel(root, self.stable["kernel"])
 
+    def test_failed_package_diagnostics_are_opt_in_and_keep_external_key(self):
+        import os
+        from unittest.mock import patch
+        from package_build import package_workspace
+        from release_storage import cleanup
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "test-key"
+            key.write_text("fixture")
+            for keep in ("0", "1"):
+                with self.subTest(keep=keep), patch.dict(os.environ, {"KEEP_FAILED": keep}):
+                    with self.assertRaisesRegex(RuntimeError, "compile failed"):
+                        with package_workspace(root) as staging:
+                            (staging / "openwrt").mkdir()
+                            (staging / "openwrt/private-key.pem").symlink_to(key)
+                            raise RuntimeError("compile failed")
+                    self.assertEqual(staging.exists(), keep == "1")
+                    self.assertEqual(key.read_text(), "fixture")
+                    if keep == "1":
+                        self.assertFalse((staging / "openwrt/private-key.pem").is_symlink())
+                        self.assertEqual(cleanup(root, apply=True, automatic=True), [])
+                        self.assertEqual(cleanup(root, apply=False), [staging])
+                        cleanup(root, apply=True)
+            with patch.dict(os.environ, {"KEEP_FAILED": "1"}):
+                with package_workspace(root) as staging:
+                    pass
+                self.assertFalse(staging.exists())
+
     def test_recipe_symlink_is_refused_before_replacement(self):
         from package_build import replace_recipe
         with tempfile.TemporaryDirectory() as directory:
