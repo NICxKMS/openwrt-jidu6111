@@ -104,7 +104,6 @@ jobs:
           python3 -B scripts/release_workflow.py publish --channel "$CHANNEL" \
             --tag "$TAG" --commit "$SOURCE" --receipt "$RECEIPT"
 
-
       - name: Retire the superseded candidate after publication
         if: inputs.channel == 'development' && inputs.retire_tag != ''
         env:

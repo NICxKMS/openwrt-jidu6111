@@ -19,6 +19,10 @@ if [[ ${1:-} == --snapshot ]]; then
     } | sha256sum | cut -d' ' -f1
     exit
 fi
+if [[ ${1:-} == --exclude-conflicts ]]; then
+    cd "${2:?Select a prepared OpenWrt tree}"
+    exec ./scripts/feeds uninstall qt5base qt6base fwknop luci-app-fwknopd
+fi
 cd "$project/openwrt"
 shopt -s nullglob
 check_only=${1:-}
@@ -104,4 +108,4 @@ done
 if [[ $check_only ]]; then exit 0; fi
 ./scripts/feeds update -ai
 ./scripts/feeds install -a
-./scripts/feeds uninstall qt5base qt6base fwknop luci-app-fwknopd
+bash "$project/scripts/prepare-feeds.sh" --exclude-conflicts "$PWD"

@@ -31,7 +31,15 @@ Use `TAG` for an exact release and `RECIPE=/path/to/package` to try a trusted lo
 
 The result is a **supplemental** signed index and APK set, with `firmware.json` naming the exact build. Keep the canonical feed alongside it and use the existing local-feed installation flow. Confirm the installed firmware matches before adding the supplementary repository. Use a new package version for changed package bytes. The offline APK dependency check validates declared requirements against the canonical signed index. Test runtime behavior separately. A kernel package must use the selected build's complete ABI, and the SDK can only build against available kernel options and symbols.
 
-Stable `v1.0.0` uses its recorded image source and five pinned feeds. Its archived collectd update also references an independent source revision. The exact historical resolved kernel configuration and module symbol records were not retained. The package command rejects new kernel-dependent Stable `v1.0.0` builds and uses its original APKs as the dependency baseline. Userspace reconstruction also requires the prepared source and ABI checks to pass.
+When serving both indexes from a USB drive, use the router's APK with both repositories.
+
+```sh
+apk --repositories-file /dev/null \
+  -X file:///mnt/usb/canonical/packages.adb \
+  -X file:///mnt/usb/supplemental/packages.adb add htpdate
+```
+
+Stable `v1.0.0` uses its recorded image source and five pinned feeds. Its archived collectd update also references an independent source revision. The published inventory identifies GCC runtime `14.4.0-r5`, musl `1.2.6-r5` and APK `3.0.5-r4`. The exact historical resolved kernel configuration and module symbol records were not retained. The package command rejects new kernel-dependent Stable `v1.0.0` builds and uses its original APKs as the dependency baseline. Userspace reconstruction also requires the prepared source and ABI checks to pass.
 
 For a locally configured experimental build, use `make menuconfig`, `make package PACKAGE=name` and `make package-index`. Serve `openwrt/staging_dir/packages/qualcommbe/` directly so the APK links resolve. [OpenWrt SDK and build system](https://openwrt.org/docs/guide-developer/toolchain/start)
 

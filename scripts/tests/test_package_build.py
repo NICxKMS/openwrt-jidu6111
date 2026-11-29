@@ -33,6 +33,10 @@ class PackageBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "architecture"):
             list(compatible_entries([{**new, "arch": "x86_64"}], [], self.dev))
 
+    def test_architecture_change_cannot_overwrite_an_existing_version(self):
+        prior = {**self.package, "arch": "noarch"}
+        self.assertEqual(list(compatible_entries([self.package], [prior], self.dev)), [])
+
     def test_sdk_binds_exact_release_and_archive_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

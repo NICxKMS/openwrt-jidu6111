@@ -103,7 +103,12 @@ def active_release(entries, channel):
 def current_release(github, entries, channel):
     current = active_release(entries, channel)
     if channel == "stable" and any(not item.get("draft") and not item.get("prerelease") for item in entries):
-        latest = github.api("releases/latest")
+        try:
+            latest = github.api("releases/latest")
+        except subprocess.CalledProcessError as error:
+            if "HTTP 404" in (error.stderr or ""):
+                return current
+            raise
         if not TAGS["stable"].fullmatch(latest["tag_name"]):
             raise ValueError("GitHub Latest has an unrecognized Stable version")
         if current is None or version_key(latest["tag_name"]) > version_key(current["tag_name"]):
@@ -352,7 +357,7 @@ def retire(github, channel, tag, replacement, *, directory, apply=False):
 
 
 def delete_archived(github, channel, tag, replacement, expected):
-    old, new = retirement_target(github, channel, tag, replacement)
+    old, _ = retirement_target(github, channel, tag, replacement)
     if old is None:
         print(f"{tag} already retired")
         return

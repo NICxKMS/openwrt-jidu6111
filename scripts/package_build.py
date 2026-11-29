@@ -95,10 +95,12 @@ def archive(openwrt, metadata, root):
             subprocess.run(["make", "-C", openwrt, "target/sdk/compile"], check=True)
             sdk, = sdk_dir.glob("*-sdk-*.tar.zst")
             shutil.move(sdk, staging / "sdk.tar.zst")
+            kernel_dir, = openwrt.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/.vermagic")
+            builtin = kernel_dir.with_name("modules.builtin.modinfo").relative_to(openwrt)
             feeds = [f"feeds/{line.split()[1]}" for line in (openwrt / "feeds.conf").read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith("#")]
-            subprocess.run(["tar", "-C", openwrt, "--exclude-vcs", "--exclude=package/feeds",
-                            "-I", "zstd -T2 -3", "-cf", staging / "recipes.tar.zst", "package", *feeds], check=True)
+            subprocess.run(["tar", "-C", openwrt, "--exclude=.git", "--exclude=package/feeds",
+                            "-I", "zstd -T2 -3", "-cf", staging / "recipes.tar.zst", "package", builtin, *feeds], check=True)
             artifacts = {name: digest(staging / name) for name in ("sdk.tar.zst", "recipes.tar.zst")}
             output_json(staging / "identity.json", {"build": expected, "artifacts": artifacts})
             staging.rename(destination)
@@ -168,7 +170,7 @@ def package_entries(apk, path):
 
 
 def compatible_entries(packages, canonical, expected):
-    baseline = {(entry["name"], entry["version"], entry["arch"]) for entry in canonical}
+    baseline = {(entry["name"], entry["version"]) for entry in canonical}
     for entry in packages:
         name, version, arch = (entry[k] for k in ("name", "version", "arch"))
         if arch not in {expected["architecture"], "noarch", "all"}:
@@ -178,7 +180,7 @@ def compatible_entries(packages, canonical, expected):
             raise ValueError("The archived Stable kernel configuration is unverified. Use its original kernel APKs.")
         if (abi or name.startswith("kmod-")) and abi != [f'kernel={expected["kernel"]}']:
             raise ValueError(f"APK kernel dependency does not match the release: {name}")
-        if name != "kernel" and (name, version, arch) not in baseline:
+        if name != "kernel" and (name, version) not in baseline:
             yield entry
 
 
@@ -243,6 +245,9 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     for name, directory, options in (("sdk.tar.zst", source, ["--strip-components=1"]),
                                      ("recipes.tar.zst", recipes, [])):
         subprocess.run(["tar", "--zstd", "-xf", sdk / name, "-C", directory, *options], check=True)
+    # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
+    for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
+        shutil.move(builtin, source / builtin.relative_to(recipes))
     feeds = [f"src-link base {recipes / 'package'}"]
     feeds += [f"src-link {path.name} {path}" for path in sorted((recipes / "feeds").iterdir())]
     (source / "feeds.conf").write_text("\n".join(feeds) + "\n")
@@ -266,6 +271,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
         shutil.copytree(recipe, source / "package/jidu6111-local", symlinks=True, ignore=shutil.ignore_patterns(".git"))
     run("./scripts/feeds", "update", "-a")
     run("./scripts/feeds", "install", "-a")
+    run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
     symbol = f"CONFIG_PACKAGE_{args.package}"
     with (source / ".config").open("w") as config:
         config.write(f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
@@ -275,12 +281,29 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     config = (source / ".config").read_text().splitlines()
     if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
         raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
-    # SDK world builds selected packages only. No firmware image or new cross-toolchain targets exist here.
-    run("flock", "-n", cache, "make", f"-j{args.jobs}", "package/compile")
+    recipe = package_recipe(source, args.package)
+    run("flock", "-n", cache, "make", f"-j{args.jobs}", f"{recipe}/compile")
     files = sorted((source / "bin").rglob("*.apk"))
     if not files:
         raise ValueError("The package build did not produce any APKs")
     build_feed(args, source, staging, tag, expected, feed, key, public, files)
+
+
+def package_recipe(source, name):
+    recipe = ""
+    recipes = set()
+    for line in (source / "tmp/.packageinfo").read_text().splitlines():
+        if line.startswith("Source-Makefile: "):
+            recipe = line.removeprefix("Source-Makefile: ")
+        elif line == f"Package: {name}":
+            recipes.add(recipe)
+    if len(recipes) != 1:
+        raise ValueError(f"Expected exactly one OpenWrt recipe for {name}")
+    recipe, = recipes
+    if (not re.fullmatch(r"package/(?:[A-Za-z0-9_.+-]+/)+Makefile", recipe)
+            or {"..", "."} & set(Path(recipe).parts) or not (source / recipe).is_file()):
+        raise ValueError(f"Invalid OpenWrt recipe path for {name}")
+    return recipe.removesuffix("/Makefile")
 
 
 def build_feed(args, source, staging, tag, expected, feed, key, public, files):
