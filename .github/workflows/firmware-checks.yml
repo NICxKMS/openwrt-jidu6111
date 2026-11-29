@@ -91,6 +91,7 @@ jobs:
           grep -Fx 'CONFIG_EXTERNAL_TOOLCHAIN=y' openwrt/.config
           grep -Fx 'CONFIG_EXTERNAL_TOOLCHAIN_SDK=y' openwrt/.config
           grep -Fx 'CONFIG_AUTOREMOVE=y' openwrt/.config
+          grep -Fx '# CONFIG_USE_LTO is not set' openwrt/.config
           gcc=$(python3 -c 'import json; print(json.load(open("sources/prebuilt.json"))["gcc"])')
           grep -Fx "CONFIG_GCC_VERSION=\"$gcc\"" openwrt/.config
           python3 -B -c 'import json, sys; from pathlib import Path; sys.path.insert(0, "scripts"); from prebuilt import check_toolchain; check_toolchain(Path("openwrt"), json.load(open("sources/prebuilt.json")))'

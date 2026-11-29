@@ -76,7 +76,8 @@ CONFIG_LIBATOMIC_FILE_SPEC="./aarch64-openwrt-linux-musl/lib/libatomic.so ./aarc
 # musl integrates pthread and rt; the compatibility APKs contain no shared objects.
 CONFIG_LIBPTHREAD_FILE_SPEC=""
 CONFIG_LIBRT_FILE_SPEC=""
-CONFIG_USE_LTO=y
+# Use upstream default userspace optimization; leave package-specific flags intact.
+# CONFIG_USE_LTO is not set
 
 # Enable pressure stalls, IRQ accounting, process PSS and slab counters.
 CONFIG_KERNEL_PSI=y
