@@ -94,6 +94,14 @@ class SpaceTests(unittest.TestCase):
 
 
 class BuildLogTests(unittest.TestCase):
+    # Keep real subprocesses and pipe behavior, but do not depend on the
+    # machine running the tests having the production free-space reserve.
+    launcher = (
+        "import runpy, sys; m=runpy.run_path(sys.argv.pop(1)); "
+        "m['run'].__globals__['check']=lambda paths, minimum: {}; "
+        "raise SystemExit(m['main']())"
+    )
+
     def test_received_line_deltas_and_native_duration(self):
         import io
         output = io.StringIO()
@@ -113,7 +121,7 @@ class BuildLogTests(unittest.TestCase):
     def test_streams_stdout_stderr_partial_line_and_exit_code(self):
         with tempfile.TemporaryDirectory() as temp:
             result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--path", temp, "--", sys.executable, "-u", "-c",
+                [sys.executable, "-c", self.launcher, str(SCRIPT), "--path", temp, "--", sys.executable, "-u", "-c",
                  "import sys; print('first'); print('error', file=sys.stderr); "
                  "sys.stdout.write('final partial'); sys.exit(7)"],
                 capture_output=True, text=True, check=False)
@@ -126,7 +134,50 @@ class BuildLogTests(unittest.TestCase):
     def test_large_output_drained_without_deadlock(self):
         with tempfile.TemporaryDirectory() as temp:
             result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--path", temp, "--", sys.executable, "-c",
+                [sys.executable, "-c", self.launcher, str(SCRIPT), "--path", temp, "--", sys.executable, "-c",
                  "for i in range(3000): print('x' * 100)"],
                 capture_output=True, text=True, timeout=15, check=True)
             self.assertEqual(len(result.stdout.splitlines()), 3000)
+
+    def test_continuous_inherited_pipe_writer_cannot_block_exit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            child = """
+import os, sys, time
+if os.fork() == 0:
+    end = time.monotonic() + 5
+    try:
+        while time.monotonic() < end:
+            os.write(1, b"background\\n")
+            time.sleep(0.01)
+    except BrokenPipeError:
+        pass
+    os._exit(0)
+else:
+    print("parent done", flush=True)
+    sys.exit(7)
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", self.launcher, str(SCRIPT), "--path", temp,
+                 "--", sys.executable, "-u", "-c", child],
+                capture_output=True, text=True, timeout=4, check=False)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertIn("parent done", result.stdout)
+
+    def test_post_exit_drain_deadline_even_when_pipe_always_ready(self):
+        import io
+        import contextlib
+        child = Mock()
+        child.poll.return_value = 7
+        selector = Mock()
+        selector.get_map.return_value = {1: True}
+        selector.select.return_value = [(Mock(fd=1), None)]
+        # Started, first exit observation, next iteration after the deadline.
+        clock = iter([0.0, 0.1, 0.2, 1.2, 1.3])
+        with patch.object(space, "check", return_value={}), \
+             patch.object(space.subprocess, "Popen", return_value=child), \
+             patch.object(space.selectors, "DefaultSelector", return_value=selector), \
+             patch.object(space.os, "read", return_value=b"trailing output\n"), \
+             patch.object(space.time, "monotonic", side_effect=lambda: next(clock)), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(space.run([Path("/")], ["fixture"], 1), 7)
+        self.assertEqual(selector.select.call_count, 1)

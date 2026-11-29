@@ -161,12 +161,19 @@ def run(paths, command, minimum):
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         selector.register(process.stdout, selectors.EVENT_READ)
         next_sample = started
+        drain_deadline = None
         while True:
             if pending is not None:
                 raise InterruptedError(pending, "Build interrupted")
             status = process.poll()
             now = time.monotonic()
-            if now >= next_sample or status is not None:
+            just_exited = status is not None and drain_deadline is None
+            if status is not None:
+                if just_exited:
+                    drain_deadline = now + 1.0
+                elif now >= drain_deadline:
+                    return status if status >= 0 else 128 - status
+            if now >= next_sample or just_exited:
                 sample()
                 next_sample = now + 1
             # Keep sampling even during quiet builds. Drain already queued

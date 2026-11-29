@@ -68,6 +68,7 @@ class LocalBuilderTests(unittest.TestCase):
             env = dict(os.environ, JIDU6111_BUILD_ROOT=str(project / "state"),
                        JIDU6111_DOWNLOAD_CACHE=str(cache))
             env.pop("CHANNEL", None)
+            env.pop("V", None)
             for args in (["build"], ["build", "ROOTFS_CACHE=1", "V=s"],
                          ["package", "PACKAGE=demo"], ["clean-local"]):
                 result = subprocess.run(["make", *args], cwd=project, env=env,
