@@ -64,6 +64,64 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertEqual((project / "calls").read_text().splitlines(),
                              ["all 1", "all ", "package/test/compile ", "clean"])
 
+    def test_local_configure_cleans_only_incompatible_package_selections(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            scripts = project / "scripts"
+            scripts.mkdir()
+            for name in ("configure.sh", "release_storage.py", "release_workflow.py"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
+            (scripts / "prepare-feeds.sh").write_text("#!/bin/sh\nexit 0\n")
+            tree = project / "openwrt"
+            (tree / "tmp").mkdir(parents=True)
+            (tree / "scripts/config").mkdir(parents=True)
+            conf = tree / "scripts/config/conf"
+            conf.write_text('#!/bin/sh\ncp "${1#--defconfig=}" "$3"\n')
+            conf.chmod(0o755)
+            (tree / "Makefile").write_text(
+                ".PHONY: scripts/config/conf prepare-tmpinfo clean\n"
+                "scripts/config/conf prepare-tmpinfo:\n\t@true\n"
+                "clean:\n\t@echo clean >> ../calls\n"
+            )
+            for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+                recipe = tree / "feeds/nicx_monitor/openwrt" / name
+                recipe.mkdir(parents=True)
+                link = tree / "package/feeds/nicx_monitor" / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(recipe, target_is_directory=True)
+            (tree / "tmp/.packageinfo").write_text("Package: demo\n")
+            (tree / "build_dir/target-fixture").mkdir(parents=True)
+            (project / "config").mkdir()
+            seed = project / "config/jidu6111.diffconfig"
+            current = tree / ".config"
+            base = "CONFIG_GCC_VERSION=14\n# CONFIG_PACKAGE_demo is not set\n"
+            added = base.replace("# CONFIG_PACKAGE_demo is not set", "CONFIG_PACKAGE_demo=m")
+            current.write_text(base)
+            seed.write_text(added)
+            def configure(*args):
+                return subprocess.run(["bash", scripts / "configure.sh", *args],
+                                      capture_output=True, text=True)
+            result = configure()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(current.read_text(), added)
+            self.assertFalse((project / "calls").exists())
+            seed.write_text(base)
+            preview = project / "preview.config"
+            result = configure("--resolve", str(seed), str(preview))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(current.read_text(), added)
+            self.assertFalse((project / "calls").exists())
+            result = configure()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(current.read_text(), base)
+            self.assertEqual((project / "calls").read_text(), "clean\n")
+            seed.write_text(base.replace("=14", "=15"))
+            result = configure()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FULL=1", result.stderr)
+            self.assertEqual(current.read_text(), base)
+            self.assertEqual((project / "calls").read_text(), "clean\n")
+
     def test_committed_overlay_refresh_preserves_tools_and_rejects_edits(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

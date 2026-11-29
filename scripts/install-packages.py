@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import unquote, urlsplit
 
-from package_dashboard import Dashboard, serve_dashboard
+from package_dashboard import Dashboard, reviewed_changes, serve_dashboard
 from release_feed import APK_NAME, FEED_LIMIT, ROUTER_REPORT, download_feed, parse_router_report, select_feed
 from release_workflow import digest
 
@@ -155,6 +155,15 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
             if preview.returncode:
                 print("APK could not resolve the installation.")
                 break
+            try:
+                _, size = reviewed_changes(preview.stdout, pending, available)
+            except ValueError as error:
+                print(error)
+                break
+            free = resources(ssh).get("storage", {}).get("free")
+            if free is not None and size > free:
+                print("The selected packages exceed the router's free storage.")
+                break
             if input("Install these changes? [y/N] ").strip().lower() not in ("y", "yes"):
                 break
             if not verify_identity():
@@ -164,6 +173,10 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
                 print("The package plan changed. Review the current plan before confirming.")
                 preview = fresh
                 continue
+            free = resources(ssh).get("storage", {}).get("free")
+            if free is not None and size > free:
+                print("The selected packages exceed the router's current free storage.")
+                break
             try:
                 result = remote(ssh, [*command, "add", "--", *pinned], check=False, timeout=None)
                 code = result.returncode

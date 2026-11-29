@@ -21,6 +21,24 @@ PAGES = {
 }
 
 
+def reviewed_changes(output, names, available, *, upgrade=False):
+    """Validate native APK's proposed actions; both installer UIs use this."""
+    changes = []
+    for action, name in re.findall(r"^\(\s*\d+/\s*\d+\) (\w+) (\S+)", output, re.MULTILINE):
+        entry = available.get(name, {})
+        size = entry.get("installed-size", 0)
+        if not isinstance(size, int) or size < 0:
+            size = 0
+        changes.append({"action": action, "name": name, "version": entry.get("version"),
+                        "requested": name in names, "size": size})
+    requested_action = "Upgrading" if upgrade else "Installing"
+    if (not set(names) <= {change["name"] for change in changes if change["action"] == requested_action}
+            or any(change["name"] == "kernel" or change["name"] not in available
+                   or change["action"] not in {"Installing", "Upgrading"} for change in changes)):
+        raise ValueError("APK could not plan the requested packages without other unexpected changes.")
+    return changes, sum(change["size"] for change in changes)
+
+
 class Dashboard:
     def __init__(self, router, kernel, installed, available, featured, remote, apk, refresh, resources,
                  *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None):
@@ -157,20 +175,10 @@ class Dashboard:
         if result.returncode:
             return 422, {"message": "APK could not resolve these packages.", "output": result.stdout}
         preview_id = secrets.token_urlsafe(18)
-        changes = []
-        for action, name in re.findall(r"^\(\s*\d+/\s*\d+\) (\w+) (\S+)", result.stdout, re.MULTILINE):
-            entry = self.available.get(name, {})
-            changes.append({
-                "action": action, "name": name, "version": entry.get("version"),
-                "requested": name in names, "size": entry.get("installed-size", 0),
-            })
-        requested_action = "Upgrading" if upgrade else "Installing"
-        if (not set(names) <= {change["name"] for change in changes if change["action"] == requested_action}
-                or any(change["name"] == "kernel" or change["name"] not in self.available
-                       or change["action"] not in {"Installing", "Upgrading"} for change in changes)):
-            return 422, {"message": "APK could not plan the requested packages without other unexpected changes.",
-                         "output": result.stdout}
-        size = sum(change["size"] for change in changes if change["action"] in {"Installing", "Upgrading"})
+        try:
+            changes, size = reviewed_changes(result.stdout, names, self.available, upgrade=upgrade)
+        except ValueError as error:
+            return 422, {"message": str(error), "output": result.stdout}
         if not self.has_space(size):
             return 422, {"message": "The selected packages exceed the router's free storage."}
         self.preview = {

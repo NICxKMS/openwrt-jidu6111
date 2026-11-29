@@ -41,7 +41,7 @@ help:
 	  'make install-packages Open the local browser package manager (ROUTER=<address>)' \
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
-	  'make clean-local     Explicitly clean local target outputs (save recovery images first).' \
+	  'make clean-local     Explicitly clean local target outputs; FULL=1 also removes tools/toolchain.' \
 	  'make prune-sdk      Preview removal of retired Development SDKs; APPLY=1 confirms.' \
 	  'make storage-report  Report build storage. REMOTE=1 includes GitHub.' \
 	  'make cleanup         Preview cleanup. PRIMARY=1 includes the sealed release workspace. APPLY=1 removes listed workspaces.'
@@ -144,7 +144,7 @@ clean-local:
 # Export recovery images before explicitly requesting this target.
 local-clean:
 	@test -f openwrt/.config || { echo "No configured local tree to clean." >&2; exit 1; }
-	+$(MAKE) -C openwrt clean
+	+$(MAKE) -C openwrt $(if $(filter 1,$(FULL)),dirclean,clean)
 
 .PHONY: build-firmware verify-router release-dev promote cleanup prune-sdk storage-report test-release patch-report
 

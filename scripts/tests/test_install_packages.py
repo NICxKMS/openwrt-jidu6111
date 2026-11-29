@@ -31,6 +31,18 @@ class InstallerTests(unittest.TestCase):
                                        "aarch64_cortex-a53", "6.18.65~" + "a" * 32 + "-r1",
                                        frozenset({"b" * 64}), "c" * 40, "d" * 32, "dual-band")
 
+    def test_terminal_rejects_unsafe_or_oversized_plan_before_confirmation(self):
+        available = {"htop": {"version": "1.0-r1", "installed-size": 100}}
+        for plan in ("(1/2) Installing htop (1.0-r1)\n(2/2) Purging dependency (1.0-r1)\n",
+                     "(1/1) Installing htop (1.0-r1)\n"):
+            with self.subTest(plan=plan), patch("builtins.input", side_effect=["1", "q"]) as user_input, \
+                 patch.object(INSTALLER, "remote", return_value=subprocess.CompletedProcess([], 0, plan)) as remote, \
+                 patch.object(INSTALLER, "resources", return_value={"storage": {"free": 50}}):
+                INSTALLER.package_menu([], ["apk"], {}, available)
+                self.assertEqual(user_input.call_count, 2)
+                self.assertEqual(remote.call_count, 1)
+                self.assertIn("--simulate", remote.call_args.args[1])
+
     def test_profile_uses_names_not_old_version_pins(self):
         world = "luci\nhtop=1.0-r1\nhtop=2.0-r1\nluci-app-sqm@local\nkernel=old\n!blocked\n"
         self.assertEqual(INSTALLER.world_profile(world), ["htop", "luci", "luci-app-sqm"])

@@ -64,6 +64,31 @@ if cmp -s -- .config "$resolved"; then
     exit 0
 fi
 if [[ -f .config ]]; then
+    # Resolve before touching the existing configuration. Keep native target
+    # objects for additive userspace selections only, as in release builds.
+    shopt -s nullglob
+    generated=(build_dir/target-* build_dir/toolchain-* staging_dir/toolchain-* bin/targets/*/* bin/packages/*)
+    if (( ${#generated[@]} )); then
+        mode=$(python3 -B - "$project/scripts" .config "$resolved" tmp/.packageinfo <<'PYCONFIG'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from release_storage import config_transition, package_config_metadata
+packages, kernel = package_config_metadata(Path(sys.argv[4]).read_text())
+try:
+    print(config_transition(Path(sys.argv[2]).read_text(), Path(sys.argv[3]).read_text(), packages, kernel))
+except ValueError:
+    print("full")
+PYCONFIG
+)
+        if [[ $mode == full ]]; then
+            echo 'Non-package configuration changed. Export needed outputs, run make clean-local FULL=1, then retry configure.' >&2
+            exit 1
+        elif [[ $mode == clean ]]; then
+            echo 'Package selection changed; cleaning obsolete target outputs (host tools and toolchain retained).'
+            make clean
+        fi
+    fi
     cp -p -- .config "$seed"
     mv -fT -- "$seed" .config.old
 fi
