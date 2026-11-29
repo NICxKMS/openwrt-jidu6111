@@ -166,14 +166,42 @@ class TransitionTests(unittest.TestCase):
         self.assertTrue((self.tree / "build_dir/toolchain-test/sentinel").exists())
         self.assertTrue((self.tree / "staging_dir/host/sentinel").exists())
 
+    def test_unrelated_image_reference_does_not_invalidate_other_target_patches(self):
+        self.generated()
+        self.update_pin({"target/linux/mediatek/image/fixture.txt": "fixture\n",
+                         "target/linux/mediatek/patches-6.18/001-test.patch": "patch\n"})
+        # Unknown image content changes still take the conservative fallback.
+        self.assertIn("native cleanup: dirclean", self.run_source().stdout)
+        self.generated()
+        # Establish an unrelated shared reference in the preceding pin, then
+        # change only the other target's independent data.
+        self.update_pin({"include/fixture.mk": "# target/linux/mediatek/image/*.mk\n"})
+        self.run_source()
+        self.generated()
+        self.update_pin({"target/linux/mediatek/patches-6.18/001-test.patch": "updated patch\n"})
+        self.assertIn("native cleanup: none", self.run_source().stdout)
+        self.assertTrue((self.tree / "build_dir/target-test/sentinel").exists())
+
     def test_cross_target_reference_prevents_assuming_independence(self):
         self.generated()
-        self.update_pin({"target/linux/mediatek/patches-6.18/001-test.patch": "patch\n",
+        self.update_pin({"target/linux/mediatek/dts/shared.dtsi": "device data\n",
                          "target/linux/qualcommbe/dts/demo.dts": '#include "../../mediatek/dts/shared.dtsi"\n'})
         result = self.run_source()
         self.assertIn("native cleanup: dirclean", result.stdout)
         self.assertFalse((self.tree / "staging_dir").exists())
         self.assertTrue((self.tree / "dl/sentinel").exists())
+
+    def test_symlink_into_other_target_prevents_no_clean_reuse(self):
+        self.generated()
+        self.git(self.upstream, "switch", "board")
+        target = self.upstream / "target/linux/qualcommbe/dts"
+        target.mkdir(parents=True)
+        (target / "shared.dtsi").symlink_to("../../mediatek/dts/shared.dtsi")
+        self.git(self.upstream, "add", "-A")
+        self.git(self.upstream, "commit", "-m", "cross-target symlink")
+        self.git(self.upstream, "switch", "main")
+        self.update_pin({"target/linux/mediatek/dts/shared.dtsi": "device data\n"})
+        self.assertIn("native cleanup: dirclean", self.run_source().stdout)
 
     def test_other_target_makefile_is_not_assumed_independent(self):
         self.generated()

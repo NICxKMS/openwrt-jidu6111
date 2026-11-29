@@ -4,6 +4,7 @@ Compare effective Git trees (upstream plus downstream patches), not commit IDs.
 Only generated target state is cleaned; never copy compiled trees or delete dl.
 """
 import os
+import posixpath
 from pathlib import Path
 import re
 import subprocess
@@ -33,27 +34,71 @@ def other_target(path):
     return None
 
 
+def target_data_scope(path):
+    board = other_target(path)
+    if not board:
+        return None
+    relative = path.removeprefix(f"target/linux/{board}/")
+    if re.fullmatch(r"(?:dts/.+\.dtsi?|patches-[^/]+/.+\.patch)", relative):
+        return relative.split("/", 1)[0]
+    if re.fullmatch(r"(?:[^/]+/)?config-(?:default|[0-9.]+)", relative):
+        return relative
+    return None
+
+
+BUILD_SOURCE_PATHS = (
+    "target/linux/qualcommbe", "target/linux/generic", "target/image",
+    "target/sdk", "target/toolchain", "include", "package", "tools",
+    "toolchain", "scripts", "config", "Makefile", "rules.mk", "Config.in",
+)
+
+
+def cross_target_links(root, tree):
+    """Git grep does not inspect symlink blobs; check their destinations."""
+    targets = set()
+    entries = git(root, "ls-tree", "-r", "-z", tree, "--", *BUILD_SOURCE_PATHS)
+    for entry in entries.split(b"\0"):
+        if not entry.startswith(b"120000 "):
+            continue
+        header, path = entry.split(b"\t", 1)
+        blob = header.split()[2].decode()
+        link = os.fsdecode(git(root, "cat-file", "blob", blob))
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(os.fsdecode(path)), link))
+        match = re.search(r"(?:^|/)target/linux/([^/]+)(?:/|$)", resolved)
+        if match:
+            targets.add(match[1])
+    return targets
+
+
 def isolated_target_paths(root, trees, paths):
     """Check for explicit cross-target references in relevant build sources.
 
     Restrict no-clean reuse to target-local data. Makefiles and scripts are
     executable during metadata scanning and are not assumed independent.
     """
-    candidates = {other_target(path) for path in paths if other_target(path)}
+    candidates = {}
+    for path in paths:
+        scope = target_data_scope(path)
+        if scope:
+            candidates.setdefault(other_target(path), set()).add(scope)
     isolated = set()
+    if not candidates:
+        return isolated
+    linked = set().union(*(cross_target_links(root, tree) for tree in trees))
     for board in candidates:
-        # Match literal paths (including relative DTS includes and symlinks).
-        # Do not search unrelated target directories, which may share data
-        # with one another without involving Qualcomm BE.
-        # Do not confuse package-internal paths (e.g. ARM Trusted
-        # Firmware's plat/mediatek/) with OpenWrt target-tree references.
-        pattern = rf"(target/linux/|\.\./){re.escape(board)}/"
+        if board in linked:
+            continue
+        # Restrict direct references to the affected data directories/files.
+        # A reference to another board's image folder does not imply that
+        # its independent kernel patch directory is used. Root references
+        # and interpolated paths remain conservative.
+        scopes = "|".join(re.escape(scope) for scope in sorted(candidates[board]))
+        prefix = rf"(target/linux/|\.\./){re.escape(board)}"
+        pattern = prefix + rf'''($|[[:space:]"']|/($|[[:space:]"'$*?]|({scopes})(/|$|[[:space:]"'])))'''
         for tree in trees:
             result = subprocess.run(
                 ["git", "-C", root, "grep", "-q", "-E", "-e", pattern, tree, "--",
-                 "target/linux/qualcommbe", "target/linux/generic", "target/image",
-                 "target/sdk", "target/toolchain", "include", "package", "tools",
-                 "toolchain", "scripts", "config", "Makefile", "rules.mk", "Config.in"],
+                 *BUILD_SOURCE_PATHS],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             if result.returncode not in (0, 1):
                 raise ValueError("Cannot verify other-target references")
@@ -86,8 +131,7 @@ def cleanup_level(paths, isolated=()):
     for path in paths:
         if path in {"README.md", "CONTRIBUTING.md"} or path.startswith(".github/"):
             required = 0
-        elif other_target(path) in isolated and re.fullmatch(
-                r"target/linux/[^/]+/(?:dts/.+\.dtsi?|patches-[^/]+/.+\.patch|(?:[^/]+/)?config-(?:default|[0-9.]+))", path):
+        elif other_target(path) in isolated and target_data_scope(path):
             required = 0
         elif re.fullmatch(r"target/linux/qualcommbe/(?:dts/.+\.dtsi?|patches-[^/]+/.+\.patch)", path):
             required = 1
