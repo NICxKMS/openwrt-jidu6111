@@ -285,6 +285,19 @@ def compile_package(args):
             build_supplement(args, sdk, staging, tag, expected, feed, key, public)
 
 
+def native_environment():
+    """Keep absolute shell-safe PATH entries for OpenWrt recipe expansion."""
+    env = os.environ.copy()
+    entries = env.get("PATH", os.defpath).split(os.pathsep)
+    # In particular, WSL imports Windows paths with spaces and parentheses.
+    # Some native package recipes interpolate PATH without shell quoting.
+    env["PATH"] = os.pathsep.join(entry for entry in entries
+                                 if re.fullmatch(r"/[A-Za-z0-9_./+@%=-]+", entry))
+    if not env["PATH"]:
+        raise ValueError("No usable absolute Linux directories in PATH")
+    return env
+
+
 def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     source = staging / "openwrt"
     source.mkdir()
@@ -315,8 +328,10 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     (source / "private-key.pem").symlink_to(key)
     (source / "public-key.pem").write_bytes(public)
 
+    env = native_environment()
+
     def run(*arguments):
-        subprocess.run(arguments, cwd=source, check=True)
+        subprocess.run(arguments, cwd=source, env=env, check=True)
 
     def prepare_feeds():
         run("./scripts/feeds", "update", "-a")

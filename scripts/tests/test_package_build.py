@@ -125,6 +125,19 @@ class PackageBuildTests(unittest.TestCase):
             receipt.write_text(self.stable["kernel"])
             verify_kernel(root, self.stable["kernel"])
 
+    def test_sdk_native_environment_filters_windows_and_shell_metacharacters(self):
+        import os
+        from unittest.mock import patch
+        from package_build import native_environment
+        path = "/usr/bin:/home/test/@npmcli/bin:/mnt/c/Program Files (x86)/bin:/tmp/(bad):.:relative::/tmp/unsafe;echo:/bin"
+        with patch.dict(os.environ, {"PATH": path}):
+            env = native_environment()
+            self.assertEqual(env["PATH"], "/usr/bin:/home/test/@npmcli/bin:/bin")
+            self.assertEqual(os.environ["PATH"], path)
+        with patch.dict(os.environ, {"PATH": ".:/tmp/has spaces"}):
+            with self.assertRaisesRegex(ValueError, "No usable"):
+                native_environment()
+
     def test_failed_package_diagnostics_are_opt_in_and_keep_external_key(self):
         import os
         from unittest.mock import patch
