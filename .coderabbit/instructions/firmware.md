@@ -12,7 +12,7 @@ paths:
 
 # Firmware source and integration
 
-- Review against the pinned OpenWrt and feed revisions and targeted kernel, currently documented as Linux 6.18.60. Verify patch application, ordering, upstream/backport semantics and compatibility after revision changes.
+- Review against the pinned OpenWrt and feed revisions and targeted kernel; derive versions from the source pin and resolved configuration. Verify patch application, ordering, upstream/backport semantics and compatibility after revision changes.
 - Inspect embedded changes to DTS/DTSI, kernel config, image recipes and package code in `sources/openwrt.patch` according to their original file types. Check bindings, memory regions, interrupts, clocks, regulators, resets, PHYs, Ethernet and USB initialization.
 - Preserve JIDU6111 (qualcommbe/ipq95xx, IPQ9574 and QCN9074) board identifiers, flash partitions, calibration data (ART), image metadata, upgrade validation and recovery. Check other JIDU6J11 variants where shared code changes. Never suggest bypassing image validation to force installation.
 - Verify board-data selection, firmware compatibility, provenance and redistribution notices. Opaque board binaries require external extraction/provenance/checksum evidence, not inferred correctness.

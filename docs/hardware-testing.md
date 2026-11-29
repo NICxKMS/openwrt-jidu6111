@@ -1,18 +1,38 @@
-# JIDU6111 hardware verification
+# Hardware verification
 
-Record the release tag, source commit, radio, exact sysupgrade SHA-256, booted image build ID and full installed kernel package version. Package or image verification on a build host establishes build verification. Record boot, functional, stability and confirmed production results only for the images actually observed. Use an authorized, read-only `make verify-router ROUTER=<address>` to collect firmware identity before and after testing.
+## Establish the test identity
 
-| Area | Checks |
+Use authorized read-only SSH access to the router. Verify the host key before connecting. Record the release tag, source commit, exact sysupgrade SHA-256, booted radio, build ID and complete kernel package version:
+
+```sh
+make verify-router ROUTER=192.168.50.1
+```
+
+Use the actual router address. Build-host verification confirms artifact integrity, not boot, functionality or stability. Only report observations from the exact image and configuration tested.
+
+Before installing a candidate, preserve a known-good image, matching signed feed, configuration, requested package list, service databases and board recovery data. Use Ethernet and require `sysupgrade -T` to pass. Follow the [installation guide](../README.md#install-safely).
+
+## Acceptance checklist
+
+| Check | Required evidence |
 | --- | --- |
-| Boot and recovery | Run `sysupgrade -T` before authorized flashing. Check board identity, filesystems, settings, services, repeated boot, Ethernet management and the saved rollback path. Test RAM boot or failsafe when recovery changes. |
-| Radios | Check both radios on dual-band and 5 GHz on WCSS-off. Check association, throughput, retries, loss and ath11k or remoteproc errors. |
-| Network | Exercise Ethernet, WAN/WAN6, DHCP, DNS, firewall, VLANs and USB WAN when configured. Check reconnects, IRQs and steering. Measure SQM/CAKE and hardware offload in the appropriate separate configurations. |
-| Memory and stability | Capture MemTotal, MemAvailable, pressure, slab, zram/swap and process usage at idle and under representative load. Record OOM events, crashes, service restarts, connectivity failures and memory growth. |
-| Packages | Verify matching signed index and APK install, dependency resolution and full kernel ABI. Exercise local monitoring, settings and statistics where installed. |
+| Boot | Correct board/build identity, mounted filesystems, usable LuCI and SSH |
+| Reboot | Successful repeated startup and automatic service recovery |
+| Memory | MemTotal, MemAvailable, slab, swap/zram and process PSS at idle and representative load; no unexplained OOMs |
+| Wi-Fi | Supported radios, association/reassociation, retries, throughput, loss, firmware errors and recovery |
+| Network | Wired LAN, WAN/WAN6, DHCP, DNS, firewall, reconnects and configured VLAN/USB WAN |
+| Packages | Exact signed feed, package dependency resolution, kernel ABI, service startup and configured monitoring |
+| Recovery | Verified backup and rollback method; recovery boot or failsafe when relevant |
 
-Choose observation time by risk. Changes to kernel, driver, device tree or memory warrant extended representative load and repeated reconnects. Use a 72-hour observation where relevant to intermittent failures or memory growth. Keep the clients, Wi-Fi settings, traffic, time and configuration comparable for before-and-after measurements. Report actual outcomes and describe any configured features omitted.
+Compare identical client hardware, radio settings, workload and traffic conditions when measuring performance. Measure CAKE/SQM and hardware offloading in separate appropriate configurations. Capture IRQ distribution and packet-steering behavior where relevant. Check configured DNS filters and memory usage under realistic blocklists and traffic. Record any failure, unexpected restart, service interruption or omitted feature.
 
-For Stable, record the one confirmed production installation and disclose the untested alternate. Use only sanitized observations. The approval confirms the exact recorded image and its use as production.
+For intermittent failures or suspected memory growth, use an extended representative observation (for example 72 hours). Duration alone is not evidence of stability.
+
+## Stable evidence
+
+Stable promotion requires confirmed production installation and a completed functional or stability test with all required check categories passing. Supply a sanitized JSON report to `make promote`. The alternate image has its own build-verification status; do not transfer hardware results between variants.
+
+Example structure only (replace all placeholders, timestamps and check results with actual observations):
 
 ```json
 {
@@ -25,8 +45,8 @@ For Stable, record the one confirmed production installation and disclose the un
     "installed_kernel": "<full kernel APK version>",
     "confirmed_installed": true,
     "level": "stability-tested",
-    "started_at": "2026-12-01T08:00:00Z",
-    "ended_at": "2026-12-04T08:00:00Z",
+    "started_at": "2026-01-01T08:00:00Z",
+    "ended_at": "2026-01-04T08:00:00Z",
     "configuration": "<sanitized configuration>",
     "workload": "<clients and representative load>",
     "observations": "<measured results and scope>",
@@ -38,4 +58,4 @@ For Stable, record the one confirmed production installation and disclose the un
 }
 ```
 
-Use `functionally-tested` when the production image has functional evidence. Reserve `stability-tested` for a suitable completed observation. Keep reports with the exact retained artifacts.
+Use `functionally-tested` for completed functional evidence and `stability-tested` only for a completed suitable stability observation. Keep the report with the exact artifacts. See [release operations](release-operations.md#hardware-acceptance-and-stable).

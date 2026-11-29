@@ -1,13 +1,13 @@
 ## Change
 
-Describe the concrete problem and resulting behavior.
+Describe the purpose and resulting behavior. Identify affected firmware, tooling, package or documentation contracts.
 
 ## Verification
 
-List relevant passing checks. Distinguish local fixtures from hosted or physical-router evidence.
+List the actual checks and results, with variant/build identity where applicable. Distinguish fixtures, native builds, artifact verification and physical-router evidence.
 
-## Firmware compatibility
+## Compatibility and recovery
 
-Describe changes to image compatibility, signed packages, recovery and test coverage. Include release configuration changes and remaining limitations. For a task branch, record its purpose, prerequisites and when it can be retired.
+Describe package, kernel ABI, image, trust, configuration and recovery implications. State limitations and required maintainer actions.
 
-Confirm that the PR includes public-safe evidence and keeps secrets and private telemetry outside Git.
+Keep secrets and private telemetry outside Git. Update the relevant documentation and patch inventory when applicable.
