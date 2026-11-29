@@ -95,6 +95,21 @@ class PackageBuildTests(unittest.TestCase):
         self.assertIn(baseline.as_uri(), second)
         self.assertIn(supplement.as_uri(), second)
 
+    def test_native_solver_returns_concrete_selected_versions(self):
+        from unittest.mock import patch
+        from package_build import resolved_packages
+        apk = ("apk", "--root", "/private/fixture")
+        baseline = Path("/private/canonical/packages.adb")
+        supplement = Path("/private/supplement/packages.adb")
+        packages = [{"name": "luci-base", "version": "26.329", "arch": "aarch64_cortex-a53"},
+                    {"name": "luci-app-adguardhome", "version": "1", "arch": "noarch"}]
+        with patch("package_build.command", return_value=json.dumps(packages)) as command:
+            result = resolved_packages(apk, self.dev["architecture"], baseline, supplement, "luci-app-adguardhome=1")
+        self.assertIn(("luci-base", "26.329", "aarch64_cortex-a53"), result)
+        self.assertIn(("luci-app-adguardhome", "1", "noarch"), result)
+        self.assertIn("--recursive", command.call_args.args)
+        self.assertIn("--no-network", command.call_args.args)
+
     def test_sdk_binds_exact_release_and_archive_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

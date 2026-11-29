@@ -403,15 +403,29 @@ def replace_recipe(source, recipes, name, replacement):
     (destination / "Makefile").touch()
 
 
-def simulate_install(apk, architecture, baseline, supplement, package):
+def simulate_install(apk, architecture, baseline, supplement, package, *, initialize=True):
     # APK's --simulate cannot create the initial database. Initialize a
     # private, empty user-mode root first, without repositories or scripts.
     # Then solve dependencies offline against the two signed indexes.
     options = (*apk, "--arch", architecture, "--repositories-file", "/dev/null",
                "--no-network", "--no-scripts", "--usermode")
-    command(*options, "add", "--initdb")
+    if initialize:
+        command(*options, "add", "--initdb")
     command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
             "add", "--simulate", package)
+
+
+def resolved_packages(apk, architecture, baseline, supplement, package):
+    # Ask the same native solver which concrete APK versions it needs.
+    # Avoid distributing unrelated rebuilt dependencies, including older
+    # LuCI versions derived from archive timestamps rather than Git history.
+    entries = json.loads(command(
+        *apk, "--arch", architecture, "--repositories-file", "/dev/null",
+        "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
+        "--no-network", "query", "--recursive", "--fields", "name,version,arch",
+        "--format", "json", package,
+    ))
+    return {(entry["name"], entry["version"], entry["arch"]) for entry in entries}
 
 
 def build_feed(args, source, staging, tag, expected, feed, key, public, files):
@@ -447,8 +461,21 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files):
         index = result / "packages.adb"
         command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
         command(*apk, "verify", index)
-        simulate_install(apk, expected["architecture"], baseline, index,
-                         f'{args.package}={selected[0]["version"]}')
+        constraint = f'{args.package}={selected[0]["version"]}'
+        simulate_install(apk, expected["architecture"], baseline, index, constraint)
+        resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
+        unused = [entry for entry in entries
+                  if (entry["name"], entry["version"], entry["arch"]) not in resolved]
+        if selected[0] in unused:
+            raise ValueError("APK dependency solver omitted the requested package")
+        if unused:
+            for entry in unused:
+                (result / f'{entry["name"]}-{entry["version"]}.apk').unlink()
+            # Regenerate and reverify the actual published subset, not just the
+            # larger temporary candidate index.
+            command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
+            command(*apk, "verify", index)
+            simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
         output_json(result / "firmware.json", {"tag": tag, "build": expected,
                                              "assets": {path.name: digest(path) for path in result.iterdir()}})
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)
