@@ -30,7 +30,12 @@ if [[ ${1:-} == --snapshot ]]; then
 fi
 if [[ ${1:-} == --exclude-conflicts ]]; then
     cd "${2:?Select a prepared OpenWrt tree}"
-    exec ./scripts/feeds uninstall qt5base qt6base fwknop luci-app-fwknopd
+    conflicts=(fwknop luci-app-fwknopd)
+    # Older release SDKs may still contain the video feed.
+    if [[ -d package/feeds/video ]]; then
+        conflicts+=(qt5base qt6base)
+    fi
+    exec ./scripts/feeds uninstall "${conflicts[@]}"
 fi
 reference=${JIDU6111_OPENWRT_REFERENCE:-}
 if [[ -n $reference ]]; then

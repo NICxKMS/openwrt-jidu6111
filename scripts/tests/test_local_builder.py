@@ -79,6 +79,24 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertEqual((project / "verbosity").read_text().splitlines(),
                              ["w", "s", "w"])
 
+    def test_feed_conflicts_preserve_older_video_sdk_compatibility(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            (tree / "scripts").mkdir()
+            feeds = tree / "scripts/feeds"
+            feeds.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            feeds.chmod(0o755)
+            for video in (False, True):
+                if video:
+                    (tree / "package/feeds/video").mkdir(parents=True)
+                result = subprocess.check_output(
+                    ["bash", SCRIPTS / "prepare-feeds.sh", "--exclude-conflicts", tree],
+                    text=True).splitlines()
+                expected = ["uninstall", "fwknop", "luci-app-fwknopd"]
+                if video:
+                    expected += ["qt5base", "qt6base"]
+                self.assertEqual(result, expected)
+
     def test_local_configure_cleans_only_incompatible_package_selections(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)

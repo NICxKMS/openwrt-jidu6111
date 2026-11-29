@@ -48,7 +48,7 @@ python3 scripts/install-packages.py --router 192.168.50.1 \
 
 Repeat `--supplement` for multiple verified local supplemental feeds. The installer checks the exact build receipt, asset checksums, target, architecture, kernel ABI and trusted signing key, and the router's APK verifies the signed indexes. It never rewrites the installed system repositories. Use a new package version for changed package bytes. The offline APK dependency check validates declared requirements against the canonical signed index. Test runtime behavior separately. A kernel package must use the selected build's complete ABI, and the SDK can only build against available kernel options and symbols.
 
-AdGuard Home and its LuCI app are intentionally not precompiled in the firmware build. When desired, build them for the exact managed release (for example `make package PACKAGE=luci-app-adguardhome CHANNEL=development SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks`). Supply the resulting supplement to the installer. A dependency update that requires incompatible firmware libraries or kernel options must be handled in a new firmware build. Build any required supplemental feed before upgrading the router.
+AdGuard Home and its LuCI app, collectd/RRD statistics (including luci-app-statistics), and additional disk utilities (blkid, dosfstools and fdisk) are intentionally not precompiled in new firmware builds. Their recipes remain in the retained feeds or base source; build them against the exact managed SDK when needed. When desired, build them for the exact managed release (for example `make package PACKAGE=luci-app-adguardhome CHANNEL=development SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks`). Supply the resulting supplement to the installer. A dependency update that requires incompatible firmware libraries or kernel options must be handled in a new firmware build. Build any required supplemental feed before upgrading the router. In particular, if your exported package profile includes collectd/RRD statistics or disk utilities, prepare their supplemental APKs before upgrading to the leaner release.
 
 When serving both indexes from a USB drive, use the router's APK with both repositories.
 
@@ -74,7 +74,7 @@ For independent publication, use a compatible OpenWrt packaging environment, the
 
 External installers can use their local-feed option with the verified extracted directory. Automatic discovery requires support for the single `build` manifest and `-dev.N` prerelease tags. [Monitoring packages](https://github.com/NICxKMS/openwrt-router-monitor)
 
-The pinned Qt 5, Qt 6 and fwknop recipe groups produce recursive Kconfig dependencies. The firmware feed setup leaves those four local recipe links uninstalled. Their pinned source remains available, and the firmware configuration excludes their packages. Check those metadata cycles before enabling the recipes in a separate build tree.
+New builds omit the unused video and telephony feeds entirely. Their recipes are not included in new SDK archives; use an explicit compatible recipe and any required dependencies if needed. Older release SDKs retain their original pinned feeds. The fwknop recipe group and Qt 5/6 in older SDKs produce recursive Kconfig dependencies, so feed preparation excludes the conflicting recipe links when present.
 
 ## Signing and trust
 

@@ -43,9 +43,7 @@ CONFIG_PACKAGE_luci-app-https-dns-proxy=m
 
 # Optional monitoring and diagnostics (signed feed, not rootfs)
 CONFIG_PACKAGE_luci-app-nlbwmon=m
-CONFIG_PACKAGE_luci-app-statistics=m
-CONFIG_PACKAGE_collectd-mod-ping=m
-CONFIG_PACKAGE_collectd-mod-thermal=m
+# Legacy collectd/RRD graphs are available through the matching SDK.
 CONFIG_PACKAGE_iperf3=m
 CONFIG_PACKAGE_ip-full=m
 CONFIG_PACKAGE_htop=m
@@ -55,9 +53,7 @@ CONFIG_PACKAGE_kmod-usb-net-rtl8152=m
 CONFIG_PACKAGE_kmod-usb-net-asix-ax88179=m
 CONFIG_PACKAGE_kmod-usb-storage-extras=m
 CONFIG_PACKAGE_kmod-fs-ntfs3=m
-CONFIG_PACKAGE_blkid=m
-CONFIG_PACKAGE_dosfstools=m
-CONFIG_PACKAGE_fdisk=m
+# Extra disk inspection/formatting tools are available on demand.
 
 # Compressed swap and optional VPN kernel support
 CONFIG_PACKAGE_zram-swap=y

@@ -97,12 +97,17 @@ jobs:
           for package in luci luci-ssl dnsmasq dropbear firewall4 zram-swap; do
             grep -Fx "CONFIG_PACKAGE_${package}=y" openwrt/.config
           done
-          for package in luci-app-nlbwmon nlbwmon luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal luci-app-nicx-telemetry nicx-telemetry vnstat2; do
+          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full; do
             grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
           done
-          for package in adguardhome luci-app-adguardhome; do
-            grep -Fx "# CONFIG_PACKAGE_${package} is not set" openwrt/.config
+          for package in adguardhome luci-app-adguardhome luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal rrdtool1 blkid dosfstools fdisk; do
+            if grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config; then
+              echo "Unexpected default selection: $package" >&2
+              exit 1
+            fi
           done
+          test ! -e openwrt/feeds/video
+          test ! -e openwrt/feeds/telephony
           resolved="$RUNNER_TEMP/jidu-dual-band.config"
           JIDU6111_RADIO=dual-band bash scripts/configure.sh --resolve "$PWD/config/jidu6111.diffconfig" "$resolved"
           grep -Fx "${board}=y" "$resolved"
