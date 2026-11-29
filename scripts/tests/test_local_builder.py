@@ -156,6 +156,29 @@ class LocalBuilderTests(unittest.TestCase):
                 self.assertIn("outside the checkout", result.stderr)
                 self.assertFalse(invalid.exists())
 
+            # A logical checkout alias must not hide disposable cache paths.
+            alias = root / "alias"
+            alias.symlink_to(project, target_is_directory=True)
+            invalid = tree / "staging_dir/ccache"
+            for candidate in (invalid, alias / "openwrt/staging_dir/ccache"):
+                with self.subTest(cache=candidate):
+                    result = subprocess.run(
+                        ["bash", alias / "scripts/configure.sh"],
+                        env=dict(env, JIDU6111_CCACHE="1",
+                                 JIDU6111_CCACHE_DIR=str(candidate)),
+                        capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("outside the checkout", result.stderr)
+                    self.assertFalse(invalid.exists())
+            external = root / "external-cache"
+            result = subprocess.run(
+                ["bash", alias / "scripts/configure.sh"],
+                env=dict(env, JIDU6111_CCACHE="1",
+                         JIDU6111_CCACHE_DIR=str(external)),
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(external.is_dir())
+
     def test_local_configure_cleans_only_incompatible_package_selections(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)
