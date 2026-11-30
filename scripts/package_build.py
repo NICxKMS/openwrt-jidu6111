@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 from hashlib import sha256
 import json
@@ -94,9 +95,10 @@ LUCI_INCLUDE = re.compile(r"^include[ \t]+[^\n]*luci\.mk[ \t]*(?:#.*)?$", re.MUL
 LUCI_VERSION_RECORD = "luci-versions.json"
 
 
-def capture_luci_versions(openwrt, output):
+def capture_luci_versions(openwrt, output, *, workers=4):
     """Capture native LuCI version variables without archiving Git history."""
     records = {}
+    paths_to_probe = []
     roots = [openwrt, *(p for p in (openwrt / "feeds").iterdir() if (p / ".git").exists())]
     env = native_environment()
     for key in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "DUMP",
@@ -120,14 +122,23 @@ def capture_luci_versions(openwrt, output):
                 path = root / os.fsdecode(raw)
                 if not path.is_file() or path.is_symlink() or not LUCI_INCLUDE.search(path.read_text(errors="replace")):
                     continue
-                native = command("make", "-s", "--no-print-directory", "-C", path.parent,
-                                 f"TOPDIR={openwrt}", "-f", "Makefile", "-f", probe,
-                                 "jidu-sdk-versions", env=env, text=True)
-                values = dict(re.findall(r"^JIDU_(source|translations|branch)=(.*)$", native, re.MULTILINE))
-                if values.keys() != {"source", "translations", "branch"}:
-                    raise ValueError(f"Cannot capture native LuCI versions from {path}")
-                validate_luci_versions(values)
-                records[path.relative_to(openwrt).as_posix()] = values
+                paths_to_probe.append(path)
+
+        def probe_version(path):
+            native = command("make", "-s", "--no-print-directory", "-C", path.parent,
+                             f"TOPDIR={openwrt}", "-f", "Makefile", "-f", probe,
+                             "jidu-sdk-versions", env=env, text=True)
+            values = dict(re.findall(r"^JIDU_(source|translations|branch)=(.*)$", native, re.MULTILINE))
+            if values.keys() != {"source", "translations", "branch"}:
+                raise ValueError(f"Cannot capture native LuCI versions from {path}")
+            validate_luci_versions(values)
+            return path.relative_to(openwrt).as_posix(), values
+
+        # Native Make still computes each recipe's exact version. Run a small
+        # bounded set of independent probes after compilation, without changing
+        # recipe definitions, Git history, or the deterministic archive metadata.
+        with ThreadPoolExecutor(max_workers=min(workers, os.cpu_count() or 1)) as executor:
+            records.update(executor.map(probe_version, paths_to_probe))
     if not records:
         raise ValueError("No pinned LuCI recipes found for SDK version metadata")
     output_json(output, records)

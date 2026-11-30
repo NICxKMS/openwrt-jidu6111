@@ -192,6 +192,10 @@ class PackageBuildTests(unittest.TestCase):
             recipe.mkdir(parents=True)
             (tree / "package").mkdir()
             (recipe / "Makefile").write_text("include ../../luci.mk\n")
+            companion = feed / "applications/luci-app-companion"
+            companion.mkdir()
+            (companion / "Makefile").write_text(
+                "PKG_SRC_VERSION:=custom-2\ninclude ../../luci.mk\n")
             (feed / "luci.mk").write_text(
                 "PKG_SRC_VERSION?=$(shell git log -1 --format=%h --abbrev=7)\n"
                 "PKG_PO_VERSION?=26.100.12345~abcdef0\n"
@@ -204,8 +208,14 @@ class PackageBuildTests(unittest.TestCase):
                             "commit", "-qm", "test"], check=True)
             # Git output is a native package version here, not a timestamp.
             metadata = root / "luci-versions.json"
-            capture_luci_versions(tree, metadata)
+            capture_luci_versions(tree, metadata, workers=4)
+            serial = root / "serial.json"
+            capture_luci_versions(tree, serial, workers=1)
+            self.assertEqual(metadata.read_bytes(), serial.read_bytes())
             records = json.loads(metadata.read_text())
+            self.assertEqual(len(records), 2)
+            self.assertEqual(records["feeds/luci/applications/luci-app-companion/Makefile"]["source"],
+                             "custom-2")
             relative = "feeds/luci/applications/luci-app-demo/Makefile"
             expected = records[relative]
             self.assertRegex(expected["source"], r"^[a-f0-9]{7}$")

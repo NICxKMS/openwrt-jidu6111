@@ -66,7 +66,7 @@ make build JOBS=8
 make storage-report
 ```
 
-The build-space guard checks free space and available inodes during compilation. Its default reserve is 1536 MiB; set `JIDU6111_RESERVE_MIB` to a value from 256 through 16384 to override it. A reserve violation terminates the guarded build. SDK archive creation uses zstd level 8 with two compression threads. The log timestamps describe when output arrives; parallel tasks overlap.
+The build-space guard checks free space and available inodes during compilation. Its default reserve is 1536 MiB; set `JIDU6111_RESERVE_MIB` to a value from 256 through 16384 to override it. A reserve violation terminates the guarded build. SDK archive creation uses zstd level 8 with two compression threads. Exact LuCI recipe-version capture uses up to four independent native Make probes after compilation, preserving the same deterministic metadata and limiting additional host CPU use. The log timestamps describe when output arrives; parallel tasks overlap.
 
 ## Incremental compilation
 
