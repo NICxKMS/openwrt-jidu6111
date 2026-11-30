@@ -1,0 +1,12 @@
+{
+  "tools_image": "sha256:d95838ca2c55d2f0f34f54a75c35234f4ce9b2ece3495a55bc2ea6075ddfbb6b",
+  "tools": [
+    {"sha256": "4c7eba13cde6afb9651e09eccac86cb5a309953404fff3d15dcf4c04894c71f0", "size": 177268361},
+    {"sha256": "3ba8a54f9578899ae4537aed1e926f299fabdad06164ed62689002bab871dda7", "size": 7023}
+  ],
+  "toolchain_image": "sha256:be9fa9e3da551b6143d83bb38a2d24cbd6395995aa5e3b592dcff54c7028ff8d",
+  "toolchain": {"sha256": "00e8b5b0900b6bab7dd8557d83fb36a8ffb3309b2a67bc334f0f68c8cc22f467", "size": 119484138},
+  "toolchain_tree": "4117ff73620c1379d14a3af9ab070644b54015d7",
+  "gcc": "15.3.0",
+  "toolchain_hash": "e27d4eccb3"
+}

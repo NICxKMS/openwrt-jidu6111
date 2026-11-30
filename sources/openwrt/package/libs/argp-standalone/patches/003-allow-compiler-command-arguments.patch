@@ -1,0 +1,27 @@
+Subject: argp-standalone: allow compiler commands containing arguments
+
+The GCC version probe must expand CC as a command, including ccache.
+Keep the distributed configure script and its source consistent.
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -80,7 +80,7 @@
+ # Set these flags *last*, or else the test programs won't compile
+ if test x$GCC = xyes ; then
+   # Using -ggdb3 makes (some versions of) Redhat's gcc-2.96 dump core
+-  if "$CC" --version | grep '^2\.96$' 1>/dev/null 2>&1; then
++  if $CC --version | grep '^2\.96$' 1>/dev/null 2>&1; then
+     true
+   else
+     CFLAGS="$CFLAGS -ggdb3"
+--- a/configure
++++ b/configure
+@@ -6061,7 +6061,7 @@
+ # Set these flags *last*, or else the test programs won't compile
+ if test x$GCC = xyes ; then
+   # Using -ggdb3 makes (some versions of) Redhat's gcc-2.96 dump core
+-  if "$CC" --version | grep '^2\.96$' 1>/dev/null 2>&1; then
++  if $CC --version | grep '^2\.96$' 1>/dev/null 2>&1; then
+     true
+   else
+     CFLAGS="$CFLAGS -ggdb3"

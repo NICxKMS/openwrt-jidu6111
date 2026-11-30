@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 bash "$project/scripts/prepare-feeds.sh" --check
 cd "$project/openwrt"
+
+seed_source="$project/config/jidu6111.diffconfig"
+resolve_output=
+if [[ ${1:-} == --resolve ]]; then
+    [[ $# == 3 && $2 == /* && $3 == /* && -f $2 && ! -e $3 && ! -L $3 ]] || {
+        echo 'Usage: configure.sh --resolve ABSOLUTE_DIFFCONFIG NEW_ABSOLUTE_OUTPUT' >&2
+        exit 2
+    }
+    seed_source=$2
+    resolve_output=$3
+elif (( $# )); then
+    echo 'Unexpected configure arguments' >&2
+    exit 2
+fi
 
 radio=${JIDU6111_RADIO:-both}
 case "$radio" in
@@ -23,14 +37,36 @@ done
 
 make scripts/config/conf prepare-tmpinfo
 
-seed=$(mktemp .config-seed.XXXXXX)
-resolved=$(mktemp .config.XXXXXX)
+seed=$(mktemp tmp/.config-seed.XXXXXX)
+resolved=$(mktemp tmp/.config.XXXXXX)
 trap 'rm -f "$seed" "$resolved" "$resolved.old"' EXIT
 
-awk -F= -v excluded="$excluded" '$1 != excluded || excluded == ""' ../config/jidu6111.diffconfig > "$seed"
-if [[ ${JIDU6111_CCACHE:-0} == 1 ]]; then
-    sed -i 's/^# CONFIG_CCACHE is not set$/CONFIG_CCACHE=y/' "$seed"
-fi
+awk -F= -v excluded="$excluded" -v root="$PWD" '
+    $1 != excluded || excluded == "" { gsub(/@OPENWRT_DIR@/, root); print }
+' "$seed_source" > "$seed"
+case ${JIDU6111_CCACHE:-0} in
+    1)
+        cache=$(realpath -m -- "${JIDU6111_CCACHE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/ccache}")
+        build_root=$(realpath -m -- "${JIDU6111_BUILD_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds}")
+        # Avoid embedding unsafe Kconfig strings and caches destroyed by cleanup.
+        [[ $cache =~ ^/[A-Za-z0-9_./+-]+$ && $cache != / ]] || {
+            echo 'Use a simple absolute compiler-cache path.' >&2; exit 1;
+        }
+        case "$cache/" in
+            "$project/"*|"$build_root/"*)
+                echo 'Compiler cache must stay outside the checkout and release build root.' >&2
+                exit 1 ;;
+        esac
+        if [[ -z $resolve_output ]]; then
+            (umask 077; mkdir -p -- "$cache")
+            [[ -d $cache && -O $cache ]] || { echo 'Compiler cache must be owned by your account.' >&2; exit 1; }
+        fi
+        sed -i -e 's/^# CONFIG_CCACHE is not set$/CONFIG_CCACHE=y/' -e '/^CONFIG_CCACHE_DIR=/d' "$seed"
+        printf 'CONFIG_CCACHE_DIR="%s"\n' "$cache" >> "$seed"
+        ;;
+    0) ;;
+    *) echo 'CCACHE must be 0 or 1.' >&2; exit 1 ;;
+esac
 
 ./scripts/config/conf --defconfig="$seed" -w "$resolved" Config.in
 while IFS= read -r setting; do
@@ -40,8 +76,46 @@ while IFS= read -r setting; do
     fi
 done < <(grep -E '^(CONFIG_.+=.+|# CONFIG_.+ is not set)$' "$seed")
 
+if [[ -n $resolve_output ]]; then
+    mv -nT -- "$resolved" "$resolve_output"
+    [[ ! -e $resolved ]] || { echo 'Resolved configuration output appeared.' >&2; exit 1; }
+    exit 0
+fi
+
+if cmp -s -- .config "$resolved"; then
+    rm -f -- .git/jidu6111-config-required
+    exit 0
+fi
 if [[ -f .config ]]; then
+    # Resolve before touching the existing configuration. Keep native target
+    # objects for additive userspace selections only, as in release builds.
+    shopt -s nullglob
+    # prepare-tmpinfo creates toolchain info.mk even before compiling.
+    # Only actual compiler executables or target/build outputs count.
+    generated=(build_dir/target-* build_dir/toolchain-* staging_dir/toolchain-*/bin/*-gcc bin/targets/*/* bin/packages/*)
+    if (( ${#generated[@]} )); then
+        mode=$(python3 -B - "$project/scripts" .config "$resolved" tmp/.packageinfo <<'PYCONFIG'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from release_storage import config_transition, package_config_metadata
+packages, kernel = package_config_metadata(Path(sys.argv[4]).read_text())
+try:
+    print(config_transition(Path(sys.argv[2]).read_text(), Path(sys.argv[3]).read_text(), packages, kernel))
+except ValueError:
+    print("full")
+PYCONFIG
+)
+        if [[ $mode == full ]]; then
+            echo 'Non-package configuration changed. Export needed outputs, run make clean-local FULL=1, then retry configure.' >&2
+            exit 1
+        elif [[ $mode == clean ]]; then
+            echo 'Package selection changed; cleaning obsolete target outputs (host tools and toolchain retained).'
+            make clean
+        fi
+    fi
     cp -p -- .config "$seed"
     mv -fT -- "$seed" .config.old
 fi
 mv -fT -- "$resolved" .config
+rm -f -- .git/jidu6111-config-required

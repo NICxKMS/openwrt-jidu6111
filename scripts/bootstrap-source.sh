@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 destination="$project/openwrt"
 sources="$project/sources"
 
@@ -11,13 +11,51 @@ input_digest=$(
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
         -cf - openwrt.commit openwrt.patch openwrt | sha256sum | cut -d' ' -f1
 )
+# Seal only actual source files, not generated OpenWrt state or feed checkouts.
+source_seal() {
+    (
+        cd "$1"
+        git diff --cached --no-ext-diff --binary HEAD || exit 1
+        git diff --no-ext-diff --binary HEAD || exit 1
+        git ls-files -z --others --exclude-standard |
+            tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -
+    ) | sha256sum | cut -d' ' -f1
+}
+
+record_source() {
+    local tree=$1 status
+    if [[ $(git -C "$project" rev-parse --show-toplevel 2>/dev/null || true) == "$project" ]]; then
+        status=$(git -C "$project" status --porcelain --untracked-files=all -- sources/openwrt.commit sources/openwrt.patch sources/openwrt) || return 1
+        [[ -z $status ]] || return 0
+        git -C "$project" rev-parse HEAD > "$tree/.git/jidu6111-source-commit" || return 1
+        source_seal "$tree" > "$tree/.git/jidu6111-source-seal" || return 1
+    fi
+}
+
+if [[ ${1:-} == --seal ]]; then
+    [[ $# == 2 ]] || exit 2
+    source_seal "$2"
+    exit
+fi
+if [[ ${1:-} == --check-refresh || ${1:-} == --refresh ]]; then
+    [[ $# == 2 && -d $destination/.git ]] || exit 2
+    args=()
+    [[ $1 != --check-refresh ]] || args+=(--check)
+    exec python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/source_transition.py" "$project" "$destination" "$2" "${args[@]}"
+fi
+[[ $# == 0 ]] || exit 2
+
 if [[ -e "$destination/.git" ]]; then
-    if [[ $(git -C "$destination" rev-parse HEAD) != "$expected_commit" ]]; then
-        printf 'The OpenWrt checkout uses a different revision. Preserve local edits and move it aside before running make source.\n' >&2
+    if [[ -e "$destination/.git/jidu6111-refreshing" ]]; then
+        echo 'A source refresh was interrupted. Preserve and inspect this checkout before retrying.' >&2
         exit 1
     fi
-    if [[ ! -f "$destination/.git/jidu6111-inputs" || $(<"$destination/.git/jidu6111-inputs") != "$input_digest" ]]; then
-        printf '%s\n' 'The prepared OpenWrt inputs changed or cannot be identified. Preserve your local work, move openwrt/ aside and run make source again.' >&2
+    if [[ $(git -C "$destination" rev-parse HEAD) != "$expected_commit" ||
+          ! -f "$destination/.git/jidu6111-inputs" || $(<"$destination/.git/jidu6111-inputs") != "$input_digest" ]]; then
+        if python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/source_transition.py" "$project" "$destination" "$(git -C "$project" rev-parse HEAD)"; then
+            exit 0
+        fi
+        printf '%s\n' 'Could not refresh the prepared sources. Preserve local work and inspect the checkout before retrying.' >&2
         exit 1
     fi
     printf 'OpenWrt checkout already exists at %s\n' "$destination"
@@ -38,8 +76,6 @@ fi
 
 checkout=$(mktemp -d "$project/.openwrt-source.XXXXXX")
 trap 'rm -rf -- "$checkout"' EXIT
-git -C "$checkout" init --quiet
-git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
 reference=${JIDU6111_OPENWRT_REFERENCE:-}
 if [[ -n "$reference" ]]; then
     reference=$(realpath -e -- "$reference")
@@ -47,28 +83,52 @@ if [[ -n "$reference" ]]; then
         echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
         exit 1
     }
-    git -C "$checkout" fetch --no-tags "$reference" "${parents[0]}"
-    git -C "$checkout" update-ref refs/jidu6111/upstream "${parents[0]}"
+    clone_options=(--no-checkout --no-tags --dissociate)
+    if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
+        clone_options+=(--no-hardlinks)
+    fi
+    git clone --quiet "${clone_options[@]}" "$reference" "$checkout"
+    git -C "$checkout" remote set-url origin https://github.com/openwrt/openwrt.git
 else
-    git -C "$checkout" fetch --no-tags origin "${parents[0]}"
+    git -C "$checkout" init --quiet
+    git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
 fi
-if ! git -C "$checkout" fetch --no-tags origin "${parents[1]}"; then
-    git -C "$checkout" fetch --no-tags https://github.com/SahilB69/openwrt.git "${parents[1]}"
-fi
-git -C "$checkout" switch --quiet --detach "${parents[0]}"
-git -C "$checkout" -c user.name='OpenWrt Source Bootstrap' -c user.email='openwrt-build@localhost' \
-    merge --no-edit --no-commit --no-ff "${parents[1]}"
 
-if [[ $(git -C "$checkout" write-tree) != "$expected_tree" ]]; then
-    echo 'The merged OpenWrt sources differ from the pinned tree.' >&2
+# Local clone hardlinks immutable objects when both trees share a filesystem.
+# Fetch only missing pins and reconstruct the exact merge if needed.
+if git -C "$checkout" cat-file -e "$expected_commit^{commit}" 2>/dev/null; then
+    git -C "$checkout" switch --quiet --detach "$expected_commit"
+else
+    if ! git -C "$checkout" cat-file -e "${parents[0]}^{commit}" 2>/dev/null; then
+        git -C "$checkout" fetch --no-tags origin "${parents[0]}"
+    fi
+    if ! git -C "$checkout" cat-file -e "${parents[1]}^{commit}" 2>/dev/null; then
+        if ! git -C "$checkout" fetch --no-tags origin "${parents[1]}"; then
+            git -C "$checkout" fetch --no-tags https://github.com/SahilB69/openwrt.git "${parents[1]}"
+        fi
+    fi
+    git -C "$checkout" switch --quiet --detach "${parents[0]}"
+    git -C "$checkout" -c user.name='OpenWrt Source Bootstrap' -c user.email='openwrt-build@localhost' \
+        merge --no-edit --no-commit --no-ff "${parents[1]}"
+    if [[ $(git -C "$checkout" write-tree) != "$expected_tree" ]]; then
+        echo 'The merged OpenWrt sources differ from the pinned tree.' >&2
+        exit 1
+    fi
+    commit=$(git -C "$checkout" hash-object -t commit -w --stdin <"$sources/openwrt.commit")
+    git -C "$checkout" reset --hard "$commit"
+fi
+[[ $(git -C "$checkout" rev-parse HEAD) == "$expected_commit" &&
+   $(git -C "$checkout" rev-parse 'HEAD^{tree}') == "$expected_tree" ]] || {
+    echo 'The prepared OpenWrt commit differs from the pin.' >&2
     exit 1
-fi
-
-commit=$(git -C "$checkout" hash-object -t commit -w --stdin <"$sources/openwrt.commit")
-git -C "$checkout" reset --hard "$commit"
-git -C "$checkout" apply "$sources/openwrt.patch"
+}
+[[ ! -s $sources/openwrt.patch ]] || git -C "$checkout" apply "$sources/openwrt.patch"
 while IFS= read -r -d '' overlay; do
     relative=${overlay#"$sources/openwrt/"}
+    if git -C "$checkout" check-ignore --no-index -q -- "$relative"; then
+        printf 'Downstream overlay is Git-ignored and cannot be sealed: %s\n' "$relative" >&2
+        exit 1
+    fi
     if [[ -e "$checkout/$relative" || -L "$checkout/$relative" ]]; then
         printf 'Downstream overlay overlaps the pinned source at %s. Verify upstream equivalence before continuing.\n' "$relative" >&2
         exit 1
@@ -76,6 +136,7 @@ while IFS= read -r -d '' overlay; do
 done < <(find "$sources/openwrt" \( -type f -o -type l \) -print0)
 cp -R "$sources/openwrt/." "$checkout/"
 printf '%s\n' "$input_digest" > "$checkout/.git/jidu6111-inputs"
+record_source "$checkout"
 mv -nT -- "$checkout" "$destination"
 if [[ -d "$checkout" ]]; then
     printf 'The OpenWrt destination appeared during setup at %s\n' "$destination" >&2

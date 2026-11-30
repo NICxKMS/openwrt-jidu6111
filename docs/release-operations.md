@@ -1,59 +1,99 @@
-# Firmware releases
+# Release operations
 
-Use one permanent source branch, `main`, and temporary branches and worktrees for tasks. Stable is the exact production installation and appears as GitHub Latest. Development is the single active prerelease. Overlap is allowed while verifying replacement and retaining recovery files. Keep source tags immutable, including after retiring binary releases.
+## Release model
 
-Use `vMAJOR.MINOR.PATCH` for Stable and `vMAJOR.MINOR.PATCH-dev.N` for its candidates, starting at 1. Increment MAJOR for a breaking device or upgrade change, MINOR for substantial firmware, kernel or driver features, and PATCH for smaller compatible fixes. APK compatibility uses actual build identity, architecture, kernel ABI where required, dependencies and signing trust.
+The permanent source branch is `main`. Use temporary branches and isolated worktrees for development, review and fixes. Releases are immutable snapshots of reviewed source.
 
-## GitHub cutover
+| Channel | GitHub representation | Meaning |
+| --- | --- | --- |
+| Stable | Latest release, `vMAJOR.MINOR.PATCH` | Exact confirmed production firmware |
+| Development | Prerelease, `vMAJOR.MINOR.PATCH-dev.N` | Single active candidate for testing |
 
-After merging the PR with source ancestry intact and verifying CI on `main`, make `main` the default. Require **Required repository checks** on `main`, block force pushes and deletions, and retain immutable releases. Protect updates and deletions of version tags, including during draft staging, while allowing the maintainer to create version tags. The current public repository can use required environment reviewers. Configure `firmware-release` for `main`, require the maintainer reviewer, allow self-approval for the solo maintainer, and disable bypass. Set environment variable `JIDU6111_RELEASE_MAINTAINER` to the reviewer's login and repository variable `JIDU6111_FIRMWARE_KEY_SHA256` to the exact approved public PEM SHA-256. [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) · [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+Start candidate numbering at 1. Increase MAJOR for breaking device or upgrade changes, MINOR for substantial firmware features and PATCH for compatible fixes. A release version is not a package ABI guarantee: compatibility is determined by the build ID, architecture, full kernel package version, dependencies and signing trust.
 
-Use the operator commands and the protected workflow as the sole writers to managed releases. Keep manual draft edits and retirement out of a publication in progress. GitHub serializes the protected workflow and permits metadata edits after publication. Draft asset and source verification and the publication request use separate API calls. Remove unnecessary write integrations. Retire old source refs independently, only after checking their unique commits, open PRs and worktrees.
+The intended retained public set is one Stable and one active Development. During publication, testing or promotion, temporary overlap protects recoverability. Keep immutable source tags and exact local recovery assets.
 
-## Build and publish Development
+## Maintainer setup
+
+- Set `main` as the default branch. Require **Required repository checks**, protect against force pushes/deletions and protect version tags against mutation/deletion.
+- Enable immutable releases. Configure the `firmware-release` environment for `main` with a required maintainer reviewer, self-approval allowed for a solo maintainer and bypass disabled.
+- Set environment variable `JIDU6111_RELEASE_MAINTAINER` to the reviewer's login and repository variable `JIDU6111_FIRMWARE_KEY_SHA256` to the approved public PEM SHA-256.
+- Install/authenticate GitHub CLI with maintainer access. Keep the unencrypted OpenWrt EC APK key private (mode 600) outside the repository. Back it up encrypted offline. Use a private account-owned build root (mode 700) on the Linux filesystem.
+- Use the operator and protected workflow as the release writers. Do not edit staged assets or retire releases concurrently with publication.
+
+See [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) and [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+
+## Build the Development candidate
+
+After source review, CI and local prerequisites, select the exact commit reachable from `main`. Use an unused version tag. The following tag and paths are examples:
 
 ```sh
-make build-firmware SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/dev-assets JOBS=4
-make release-dev TAG=v1.1.0-dev.1 OUTPUT=/linux/path/dev-assets NOTES=/path/dev-notes.md
+make build-firmware COMMIT=SOURCE_SHA SIGNING_KEY=/private/firmware.pem \
+  OUTPUT=/linux/path/dev-assets
+make release-dev COMMIT=SOURCE_SHA TAG=v1.1.0-dev.1 \
+  OUTPUT=/linux/path/dev-assets NOTES=/path/dev-notes.md
 ```
 
-The build uses `COMMIT=HEAD` by default. Set `COMMIT` to the exact Git SHA when staging artifacts from an earlier checkout. Publication requires the source to be reachable from `main`. Build once for two sysupgrade images, two initramfs FITs, one signed feed, one manifest and build information. Record real hardware results and known issues in the notes and identify the exact image tested.
+`COMMIT` defaults to HEAD; substitute the exact full SHA in the examples. The output directory must not exist for the build, its parent must exist and its filesystem must match the build root. The release builder uses eight jobs, pinned GCC, both radio profiles, native incremental state and no compiler cache. See [building](building.md) for host prerequisites and storage.
 
-The authenticated GitHub CLI stages the complete asset set in a draft and dispatches the protected workflow. Review the notes and requested manifest hash before approving. The workflow verifies the Git source, artifact hashes, actual radio device trees, kernel, and signed APKs and index. It verifies the public downloads before making the release eligible. If a draft upload is interrupted, rerun with the same files and tag. If publication is pending after the public check fails, rerun that workflow with the same inputs. Use a fresh version tag when changing bytes.
+The seven canonical assets are:
 
-Keep the source and manifest with the original verified bytes. The source pins, resolved configs, toolchain and signing information support rebuilding and diagnosis. The build identity is generated for each build and a byte-for-byte rebuild is unspecified.
+| Asset | Purpose |
+| --- | --- |
+| `jidu6111-dual-band-sysupgrade.bin` | Dual-band firmware |
+| `jidu6111-wcss-off-sysupgrade.bin` | 5 GHz-only firmware |
+| `jidu6111-dual-band-initramfs.itb` | Dual-band recovery/RAM boot |
+| `jidu6111-wcss-off-initramfs.itb` | 5 GHz-only recovery/RAM boot |
+| `jidu6111-feed.tar.gz` | Shared signed APK feed |
+| `jidu6111-buildinfo.json` | Pinned inputs, compiler, resolved configs and package inventories |
+| `release-manifest.json` | Artifact digests, build identity, compatibility and verification status |
 
-## Promote the installed image to Stable
+The SDK is retained locally by build ID. Record known issues and actual hardware coverage in release notes.
 
-Install and test the intended candidate with authorization. Record the exact production image, observed build ID, full kernel package version and [hardware results](hardware-testing.md). Keep the current production and recovery assets locally before changing releases.
+The authenticated operator stages the exact assets as a draft and requests the protected GitHub workflow. Its read-only verification checks source ancestry, hashes, actual device trees, kernel and signed APKs/index. Review this result and notes before approving publication. The publish job verifies public downloads before completing publication. If draft staging is interrupted, retry with the same tag and bytes; if public verification fails, rerun with the same inputs after inspection. Changed bytes require an unused tag.
+
+## Hardware acceptance and Stable
+
+Install the intended candidate with authorization. Record its exact sysupgrade digest, booted radio, build ID, complete kernel package version and [hardware evidence](hardware-testing.md). Preserve the known-good recovery image, signed feed and settings.
 
 ```sh
 gh release download v1.1.0-dev.1 --dir /linux/path/dev-assets
 make promote COMMIT=SOURCE_SHA TAG=v1.1.0 DEV=v1.1.0-dev.1 \
-  OUTPUT=/linux/path/dev-assets EVIDENCE=/path/hardware-evidence.json NOTES=/path/stable-notes.md
+  OUTPUT=/linux/path/dev-assets EVIDENCE=/path/hardware-evidence.json \
+  NOTES=/path/stable-notes.md
 ```
 
-Promotion stages a separate directory and adds evidence and manifest status. It keeps the exact Development firmware, recovery and APK bytes. The protected workflow verifies them against the immutable Development release. The produced manifest identifies the production radio and the alternate's actual status. Approve Stable only after confirming the recorded production installation. An available alternate with `not-tested` is a build-verified alternative.
+Download into a suitable directory or use the exact already verified Development assets. Promotion stages a separate asset set with evidence and manifest status. It does not recompile or replace firmware, recovery or APK bytes. The workflow compares them to the immutable Development release. Approve Stable only after confirming the recorded production installation. The alternate radio remains `not-tested` if it has no production evidence.
 
-### Retire a superseded release
+## Retention and recovery
 
-If a candidate is installed, selected for promotion or needed for recovery, defer retirement or preserve its exact assets and source locally. Once a newer candidate is publicly verified, use this command to check retirement. Repeat with `--apply` to retire the exact release. Use `--channel stable` for retiring the previous Stable after confirming the replacement is production and GitHub Latest. Use `--channel development` with a Stable replacement only for that Stable's own promoted candidate. Keep the offline copy after retirement.
+Before replacing Development, the operator archives or verifies the superseded candidate under the build root's `recovery/<tag>`. The approved workflow retires that exact candidate only after verification of the replacement's public downloads. Use `KEEP_DEVELOPMENT=1` when the candidate is still needed for testing or promotion. If backup or replacement verification fails, retain the candidate.
+
+Preview manual retirement with the verified recovery directory:
 
 ```sh
 python3 scripts/release_workflow.py retire --channel development \
-  --tag v1.1.0-dev.1 --replacement v1.1.0-dev.2 --directory /offline/dev.1
+  --tag v1.1.0-dev.1 --replacement v1.1.0-dev.2 \
+  --directory /offline/dev.1
 ```
 
-An unsuccessful retirement leaves the verified replacement available. GitHub keeps the tag locked while its immutable release exists. After retirement, retain the tag under tag protections. GitHub does not allow reuse of an immutable release's tag name. [GitHub release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+Repeat with `--apply` only after inspecting the plan. For Stable retirement, use `--channel stable` after confirming its replacement is production and GitHub Latest. A Development release may be retired against its own promoted Stable. Preserve the immutable source tag and offline assets; never reuse an immutable release tag. If post-publication retirement fails, inspect GitHub and retain the recovery copy.
 
-## Installed production baseline
+## Rebuild and failure handling
 
-Download the original 6.18.60 image and matching signed APK feed from [Stable v1.0.0](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Its image is OpenWrt `r0+38470-c3af7ee2f2`, board `jiorouter,ax6000-jidu6111`, target `qualcommbe/ipq95xx`, architecture `aarch64_cortex-a53`, and kernel APK `6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1`. The image SHA-256 is `ed9a73340ef5450dd2dbc801c72478e0ec451bbf379093b821716a1c7cc919df`. The signed index SHA-256 is `155ffbfcf8c43aa472c336375ce940944e146e66d159bfb544ed6be5acb36877`. The embedded public PEM fingerprint is `61cefccbed48410fdff2fb4c3cad40e03676439b17ac9058ae71c6ec614b5420`.
+Use `make build-firmware` with the same commit, host, key and output requirements to resume a failed persistent build. Use `CLEAN=1` for an independent workspace; `KEEP_FAILED=1` retains failed disposable work for diagnosis. The persistent build advances to descendant commits only. Incompatible inputs require a separate workspace or inspected explicit cleanup.
 
-The [archived distribution](https://github.com/NICxKMS/openwrt-jidu6111/tree/archive/router-6.18.60) records image source `d2e7f9259b31074846f04d6de1970ac2b9600d1c` and the updated collectd APK source `738a13719aeba1853f693ddad84e176a74b3fb86`. Keep those sources and the snapshot for corresponding source and recovery. The installed baseline already has the current board ID. Start with the dual-band candidate and run the [installation checks](../README.md#install-on-the-router). For rollback, use the exact archived sysupgrade image and matching feed. Preserve the separately held board transition and RAM-boot files where needed.
+Independent builds receive separate build IDs. Exact-byte promotion avoids relying on fresh-build reproducibility. Keep the matching SDK and signed canonical feed for each active release. The [building guide](building.md) covers source refresh, cleanup and cache policies.
 
-## Build storage and maintenance
+## Verification and review
 
-Use native Linux storage under WSL2. Local builds reuse the toolchain and package objects. Run concurrent changes in separate worktrees so their configurations and build outputs stay isolated. For release builds use a private `JIDU6111_BUILD_ROOT` and output on the same filesystem. Use `KEEP_FAILED=1` to retain failed intermediates without the signing-key link. For a local Git copy of upstream, set `JIDU6111_OPENWRT_REFERENCE` to a complete checkout containing the first pinned parent.
+GitHub Actions verifies source pins, repository regressions, shell/JavaScript syntax and scoped native preparation. Documentation-only changes skip native preparation when the PR diff contains no relevant implementation changes. The release workflow verifies locally built assets; it does not compile the firmware. The hosted artifact-verification step uses a pinned Alpine container, while local compilation requires no Docker.
 
-Use `make storage-report` for workspace usage and `make cleanup` to preview abandoned scratch removal. Run cleanup with `APPLY=1` only after inspecting the list. It skips locked builds. Keep original keys and recovery files outside scratch. For package changes, use `make package` and test dependency resolution. For device changes, rebuild the affected image. For kernel or configuration changes, rebuild firmware and matching modules and recheck ABI. Use `make patch-report` for provenance and the scoped patch preparation job for kernel and networking changes.
+Run:
+
+```sh
+make test-release
+make patch-report
+```
+
+Request native preparation for relevant kernel/driver changes. Review CodeRabbit findings against the actual source. Report physical-router results separately and never publish without the required approval.

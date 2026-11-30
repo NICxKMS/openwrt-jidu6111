@@ -163,7 +163,7 @@ def select_feed(router: RouterIdentity, channel: str = "auto") -> SelectedFeed:
     )
 
 
-def extract_feed(archive, destination):
+def extract_feed(archive, destination, *, prefix=""):
     destination.mkdir()
     seen = set()
     total = 0
@@ -174,8 +174,12 @@ def extract_feed(archive, destination):
                 name = member.name.removeprefix("./")
                 if count > FILE_LIMIT:
                     raise RuntimeError("Package feed archive contains too many entries.")
-                if count == 1 and name in ("", ".") and member.isdir():
+                if count == 1 and name in ("", ".", prefix.rstrip("/")) and member.isdir():
                     continue
+                if prefix:
+                    if not name.startswith(prefix):
+                        raise RuntimeError(f"Unexpected archive member {member.name!r}.")
+                    name = name.removeprefix(prefix)
                 if (
                     member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or name in seen
                     or (name != "packages.adb" and APK_NAME.fullmatch(name) is None)

@@ -1,35 +1,59 @@
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
 
-JOBS ?= 4
+JOBS ?= 8
+CCACHE ?= 1
+# Show native warnings without retaining verbose per-package logs.
+V ?= w
+# Prefer native incremental compilation; avoid duplicating both root filesystems by default.
+ROOTFS_CACHE ?= 0
+STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
+JIDU6111_CCACHE_DIR ?= $(STATE_DIR)/jidu6111/ccache
+export JIDU6111_CCACHE_DIR
+JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
+JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
+override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(JIDU6111_DOWNLOAD_CACHE))')
+ifneq ($(.SHELLSTATUS),0)
+$(error Cannot resolve the download cache path)
+endif
+export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
+# Mutating operations on the local checkout serialize on its directory inode.
+LOCAL_LOCK := flock -n .
+DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
+SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --
+
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
 COMMIT ?= $(shell git rev-parse HEAD)
 export JIDU6111_RADIO := $(BUILD_RADIO)
-export JIDU6111_CCACHE := $(CCACHE)
+configure local-configure: export JIDU6111_CCACHE := $(CCACHE)
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
-feeds configure menuconfig download build package package-index build-firmware: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
+source local-source feeds configure menuconfig download build package package-index build-firmware local-check local-menuconfig local-download local-build local-package local-package-index local-feeds local-configure local-clean: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
 
 help:
 	@printf '%s\n' \
 	  'make host-deps       Install Ubuntu/Debian build dependencies' \
 	  'make source feeds    Prepare pinned OpenWrt and package sources' \
 	  'make configure       Configure both radio variants. BUILD_RADIO=dual-band or wcss-off selects one.' \
-	  '                     Use CCACHE=1 for an incremental build with ccache installed.' \
+	  '                     Local ccache is enabled by default; use CCACHE=0 to disable it.' \
 	  'make menuconfig      Customize this local build' \
 	  'make download        Prefetch source archives' \
-	  'make build           Build the configured images and packages (JOBS=4 by default)' \
-	  'make package PACKAGE=<name>  Compile a selected package' \
+	  'make build           Build the configured images and packages (JOBS=8 by default)' \
+	  'make package PACKAGE=<name> CHANNEL=stable|development SIGNING_KEY=<file> OUTPUT=<new-dir>' \
+	  '                     Without CHANNEL, compile a selected package in the local checkout.' \
 	  'make package-index   Rebuild the signed APK index' \
 	  'make build-firmware SIGNING_KEY=<file> OUTPUT=<new-dir>  Build both release variants from COMMIT (default HEAD)' \
 	  'make release-dev     Stage a Development candidate and request publication' \
 	  'make promote         Stage the tested candidate and request Stable approval' \
 	  'make verify-router   Read the installed firmware identity over SSH' \
+	  'make install-packages Open the local browser package manager (ROUTER=<address>)' \
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
+	  'make clean-local     Explicitly clean local target outputs; FULL=1 also removes tools/toolchain.' \
+	  'make prune-sdk      Preview removal of retired Development SDKs; APPLY=1 confirms.' \
 	  'make storage-report  Report build storage. REMOTE=1 includes GitHub.' \
-	  'make cleanup         Preview abandoned build cleanup. APPLY=1 deletes the listed workspaces.'
+	  'make cleanup         Preview cleanup. PRIMARY=1 includes the sealed release workspace. APPLY=1 removes listed workspaces.'
 
 host-deps:
 	sudo apt-get update
@@ -39,45 +63,102 @@ host-deps:
 	  wget xz-utils zlib1g-dev zstd openssl squashfs-tools u-boot-tools
 
 source:
-	bash scripts/bootstrap-source.sh
+	$(LOCAL_LOCK) env -u JIDU6111_OPENWRT_PROJECT bash scripts/bootstrap-source.sh
 
-feeds: source
-	bash scripts/prepare-feeds.sh
+feeds:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-feeds
 
-configure: source
-	bash scripts/configure.sh
+configure:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-configure
 
-menuconfig: check
-	$(MAKE) -C openwrt menuconfig
+.PHONY: local-source local-feeds local-configure
+local-source:
+	@env -u JIDU6111_OPENWRT_PROJECT bash scripts/bootstrap-source.sh
 
-check: source
+local-feeds: local-source
+	@bash scripts/prepare-feeds.sh
+
+local-configure: local-source
+	@bash scripts/configure.sh
+
+menuconfig:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-menuconfig
+
+check:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-check
+
+.PHONY: local-check local-menuconfig local-download local-build local-package local-package-index
+local-check: local-source
+	@test ! -e openwrt/.git/jidu6111-config-required || { echo 'Sources changed; run make configure before compiling.' >&2; exit 1; }
 	@bash scripts/prepare-feeds.sh --check
 	@grep -Fqx -e '$(BOARD_CONFIG)=y' -e '$(BOARD_CONFIG)-wcss-off=y' openwrt/.config || { echo 'Run make configure to select JIDU6111.' >&2; exit 1; }
 
-download: check
-	$(MAKE) -C openwrt -j$(JOBS) download
+local-menuconfig: local-check
+	+$(MAKE) -C openwrt menuconfig
 
-build: check
-	$(MAKE) -C openwrt -j$(JOBS)
+download:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-download
+
+local-download: local-check
+	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
+
+build:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-build
+
+local-build: local-check
+	@bash scripts/local-space.sh openwrt
+	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json
+	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
-package: check
+ifdef CHANNEL
+package: export OPENWRT_PACKAGE_CHANNEL = $(CHANNEL)
+package: export OPENWRT_PACKAGE_RECIPE = $(RECIPE)
+package:
+	@python3 -B scripts/package_build.py build --channel "$$OPENWRT_PACKAGE_CHANNEL" \
+	  --tag "$$JIDU_OP_TAG" --jobs "$(JOBS)" --key "$${JIDU_OP_SIGNING_KEY:?Set SIGNING_KEY}" \
+	  --output "$${JIDU_OP_OUTPUT:?Set OUTPUT to a new directory}" \
+	  --recipe "$$OPENWRT_PACKAGE_RECIPE" "$$OPENWRT_PACKAGE_NAME"
+else
+package:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-package
+
+local-package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
+local-package: local-check
 	@set -eu; \
 	  name=$${OPENWRT_PACKAGE_NAME}; \
-	  if [ -z "$$name" ]; then printf '%s\n' 'Usage: make package PACKAGE=<name>' >&2; exit 2; fi; \
+	  if ! printf '%s\n' "$$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.+-]*$$'; then printf '%s\n' 'Usage: make package PACKAGE=<name>' >&2; exit 2; fi; \
 	  if ! grep -Fqx -e "CONFIG_PACKAGE_$$name=m" -e "CONFIG_PACKAGE_$$name=y" openwrt/.config; then \
 	    printf 'Select %s in make menuconfig before building it.\n' "$$name" >&2; exit 2; \
 	  fi; \
 	  recipe=$$(awk -v name="$$name" '$$1 == "Source-Makefile:" { recipe = $$2 } $$1 == "Package:" && $$2 == name { print recipe }' openwrt/tmp/.packageinfo | sort -u); \
-	  if [ -z "$$recipe" ] || [ ! -f "openwrt/$$recipe" ]; then \
+	  if ! printf '%s\n' "$$recipe" | grep -Eq '^package/([A-Za-z0-9_.+-]+/)+Makefile$$' || [ ! -f "openwrt/$$recipe" ]; then \
 	    printf 'No unique recipe for %s. Refresh the package metadata with make menuconfig.\n' "$$name" >&2; exit 2; \
 	  fi; \
-	  $(MAKE) -C openwrt -j$(JOBS) "$${recipe%/Makefile}/compile"
+	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
+	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json; \
+	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+endif
 
-package-index: check
-	$(MAKE) -C openwrt package/index package/merge-index
+package-index:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-package-index
 
-.PHONY: build-firmware verify-router release-dev promote cleanup storage-report test-release patch-report
+local-package-index: local-check
+	+$(MAKE) -C openwrt package/index package/merge-index
+
+.PHONY: clean-local local-clean
+clean-local:
+	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-clean
+
+# Native cleanup preserves sources, feeds, downloads, host tools and cross-toolchain.
+# Export recovery images before explicitly requesting this target.
+local-clean:
+	@test -f openwrt/.config || { echo "No configured local tree to clean." >&2; exit 1; }
+	+$(MAKE) -C openwrt $(if $(filter 1,$(FULL)),dirclean,clean)
+
+.PHONY: build-firmware verify-router release-dev promote cleanup prune-sdk storage-report test-release patch-report
 
 export JIDU_OP_COMMIT := $(COMMIT)
 export JIDU_OP_TAG := $(TAG)
@@ -92,6 +173,10 @@ build-firmware:
 	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
 	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)"
 
+.PHONY: install-packages
+install-packages:
+	@python3 -B scripts/install-packages.py --router "$${JIDU_OP_ROUTER:-192.168.50.1}"
+
 verify-router:
 	@python3 -B scripts/release_feed.py identify --router "$${JIDU_OP_ROUTER:-192.168.50.1}"
 
@@ -102,7 +187,10 @@ promote:
 	@bash scripts/release-operator.sh stable
 
 cleanup:
-	@python3 -B scripts/release_storage.py cleanup $(if $(filter 1,$(APPLY)),--apply)
+	@python3 -B scripts/release_storage.py cleanup $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(PRIMARY)),--primary)
+
+prune-sdk:
+	@python3 -B scripts/package_build.py prune-retired $(if $(filter 1,$(APPLY)),--apply)
 
 storage-report:
 	@python3 -B scripts/release_storage.py report $(if $(filter 1,$(REMOTE)),--remote)

@@ -22,13 +22,12 @@ jobs:
     outputs:
       feed: ${{ steps.paths.outputs.feed }}
       patches: ${{ steps.paths.outputs.patches }}
+      prebuilt: ${{ steps.paths.outputs.prebuilt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install native image tools
-        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler u-boot-tools
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -36,19 +35,40 @@ jobs:
         run: |
           if [[ "$EVENT" == workflow_dispatch ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo 'feed=true' >> "$GITHUB_OUTPUT"
+            echo 'native=true' >> "$GITHUB_OUTPUT"
+            echo 'prebuilt=true' >> "$GITHUB_OUTPUT"
           else
             changed="$RUNNER_TEMP/changed-files"
             git diff --name-only "$BASE" HEAD -- . ':(exclude)*.md' > "$changed"
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|build-firmware|configure|firmware_artifacts)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|source_transition|build-firmware|package_build|configure|firmware_artifacts|local-space|build-space|release_storage|prebuilt)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'feed=true' >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(firmware_artifacts|build-firmware|promotion|release_workflow|release_storage|release_feed|package_build)[.]|scripts/tests/test_(firmware_artifacts|firmware_channels|hardware_evidence|release_workflow)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+              echo 'native=true' >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq '^(Makefile$|config/|sources/prebuilt[.]json$|scripts/(prebuilt[.]py|configure[.]sh|build-firmware[.]sh|package_build[.]py)$|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+              echo 'prebuilt=true' >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq '^sources/(openwrt[.](commit|patch)|openwrt/.*[.](patch|dts|dtsi)|openwrt/package/firmware/ipq-wifi/.+)$' "$changed"; then
               echo 'patches=true' >> "$GITHUB_OUTPUT"
             fi
           fi
+      - if: steps.paths.outputs.native == 'true'
+        name: Install native image tools
+        run: |
+          if ! command -v dumpimage || ! command -v fdtget || ! command -v fdtput || ! command -v mkimage || ! command -v dtc; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y device-tree-compiler u-boot-tools
+          fi
+          command -v dumpimage fdtget fdtput mkimage dtc
+      - name: Run repository tests
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
           python3 -B scripts/check_sources.py --report
           python3 -B -m unittest discover -s scripts/tests -v
           for script in scripts/*.sh; do bash -n "$script"; done
+          for script in scripts/package-dashboard/*.js; do node --check "$script"; done
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then git diff --check "$BASE" HEAD; fi
 
   verify-feed:
@@ -64,25 +84,62 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential flex bison bc gawk gettext libelf-dev libncurses-dev \
             libssl-dev python3-dev python3-setuptools rsync unzip zstd
-          make feeds configure
+          make feeds
+          make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
+          grep -Fx 'CONFIG_CCACHE=y' openwrt/.config
+          grep -Fx "CONFIG_CCACHE_DIR=\"$RUNNER_TEMP/jidu-ccache\"" openwrt/.config
+          make configure CCACHE=0
+          grep -Fx '# CONFIG_CCACHE is not set' openwrt/.config
           board=CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
           grep -Fx "${board}=y" openwrt/.config
           grep -Fx "${board}-wcss-off=y" openwrt/.config
-          make configure BUILD_RADIO=dual-band
-          grep -Fx "${board}=y" openwrt/.config
-          if grep -Fx "${board}-wcss-off=y" openwrt/.config; then
-            echo 'WCSS-off still enabled in the dual-band build' >&2
+          grep -Fx 'CONFIG_EXTERNAL_TOOLCHAIN=y' openwrt/.config
+          grep -Fx 'CONFIG_EXTERNAL_TOOLCHAIN_SDK=y' openwrt/.config
+          grep -Fx 'CONFIG_AUTOREMOVE=y' openwrt/.config
+          grep -Fx '# CONFIG_USE_LTO is not set' openwrt/.config
+          gcc=$(python3 -c 'import json; print(json.load(open("sources/prebuilt.json"))["gcc"])')
+          grep -Fx "CONFIG_GCC_VERSION=\"$gcc\"" openwrt/.config
+          python3 -B -c 'import json, sys; from pathlib import Path; sys.path.insert(0, "scripts"); from prebuilt import check_toolchain; check_toolchain(Path("openwrt"), json.load(open("sources/prebuilt.json")))'
+          for package in luci luci-ssl dnsmasq dropbear firewall4 zram-swap; do
+            grep -Fx "CONFIG_PACKAGE_${package}=y" openwrt/.config
+          done
+          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full; do
+            grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
+          done
+          for package in adguardhome luci-app-adguardhome luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal rrdtool1 blkid dosfstools fdisk; do
+            if grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config; then
+              echo "Unexpected default selection: $package" >&2
+              exit 1
+            fi
+          done
+          test ! -e openwrt/feeds/video
+          test ! -e openwrt/feeds/telephony
+          resolved="$RUNNER_TEMP/jidu-dual-band.config"
+          JIDU6111_RADIO=dual-band bash scripts/configure.sh --resolve "$PWD/config/jidu6111.diffconfig" "$resolved"
+          grep -Fx "${board}=y" "$resolved"
+          if grep -Fx "${board}-wcss-off=y" "$resolved"; then
+            echo 'WCSS-off still enabled in the dual-band configuration' >&2
             exit 1
           fi
-          make configure BUILD_RADIO=wcss-off
+          # A preview must not replace the active dual-variant config.
+          grep -Fx "${board}-wcss-off=y" openwrt/.config
+          make configure CCACHE=0 BUILD_RADIO=wcss-off
           grep -Fx "${board}-wcss-off=y" openwrt/.config
           if grep -Fx "${board}=y" openwrt/.config; then
             echo 'Dual-band still enabled in the WCSS-off build' >&2
             exit 1
           fi
-          make configure
+          make configure CCACHE=0
           grep -Fqx 'Package: nicx-telemetry' openwrt/feeds/nicx_monitor.index
           grep -Fqx 'Package: luci-app-nicx-telemetry' openwrt/feeds/nicx_monitor.index
+      - if: needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply
+        name: Verify pinned official host tools and cross-toolchain without Docker
+        run: |
+          cache="$RUNNER_TEMP/jidu-downloads"
+          mkdir -m 700 "$cache"
+          flock -n "$cache" python3 -B scripts/prebuilt.py openwrt "$cache" sources/prebuilt.json
+          flock -n "$cache" make -C openwrt -j2 DL_DIR="$cache" toolchain/install
+          openwrt/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc --version
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
         name: Apply kernel and networking package patches
         run: >-

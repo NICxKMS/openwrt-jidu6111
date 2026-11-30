@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Software · JIDU</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to software</a>
+<header class="masthead">
+  <div class="header-inner">
+    <a class="brand" href="/" id="home-link" aria-label="JIDU software home">
+      <span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M7 13h18v12H7zM11 13V7m10 6V7M11 19h2m4 0h2m3 0h1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span>JIDU <span class="brand-divider">/</span> <span class="brand-product">Software</span></span>
+    </a>
+    <div class="header-actions">
+      <button id="refresh" class="button secondary" disabled>Refresh</button>
+      <button id="theme" class="button quiet" aria-label="Switch theme">Dark</button>
+    </div>
+  </div>
+  <div class="nav-shell">
+    <nav id="nav" aria-label="Software navigation">
+      <button data-page="packages" aria-current="page">Discover</button>
+      <button data-page="all">All packages</button>
+      <button data-page="installed">Installed <b id="installed-count">—</b></button>
+      <button data-page="updates">Updates <b id="update-count">—</b></button>
+      <span class="nav-spacer"></span>
+      <button data-page="transactions">Activity <span id="activity-indicator" hidden>•</span></button>
+      <button data-page="profiles">Backup</button>
+      <button data-page="overview">Router</button>
+    </nav>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+  <div class="device-strip">
+    <div class="device-identity"><span class="device-dot" aria-hidden="true"></span><div><strong id="connection" class="connection" role="status">Connecting…</strong><span id="router-address">JIDU6111</span></div></div>
+    <span id="feed-name" class="feed-name">Checking repository…</span>
+    <div class="storage-status"><span id="storage-short">Storage —</span><progress id="storage-meter" max="100" aria-label="Writable storage used" hidden></progress></div>
+    <button id="router-details" class="button quiet">Device details</button>
+  </div>
+  <div id="notice" role="status" class="notice" hidden></div>
+  <section id="library" aria-labelledby="library-title">
+    <div class="heading">
+      <div><h1 id="library-title">Discover</h1><p id="library-description">Recommended packages for this router.</p></div>
+      <span id="library-total" class="muted"></span>
+    </div>
+    <div class="catalog-controls">
+      <label class="search"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="sr-only">Search all packages</span><input id="search" type="search" placeholder="Search software, package names or features…" autocomplete="off" disabled><kbd>/</kbd></label>
+      <button id="search-clear" class="button secondary" hidden>Clear search</button>
+      <label class="select-label"><span>Category</span><select id="category"><option value="all">All categories</option><option value="network">Networking &amp; VPN</option><option value="dns">DNS &amp; privacy</option><option value="monitoring">Monitoring &amp; diagnostics</option><option value="system">System &amp; storage</option><option value="drivers">Drivers &amp; libraries</option><option value="other">Other</option></select></label>
+      <label class="select-label"><span>Sort</span><select id="sort"><option value="recommended">Recommended</option><option value="name">Name A–Z</option><option value="size">Size</option></select></label>
+    </div>
+    <div class="filter-row">
+      <div id="filters" class="filters" aria-label="Package availability"><button data-filter="all" aria-pressed="true">All</button><button data-filter="available" aria-pressed="false">Not installed</button><button data-filter="installed" aria-pressed="false">Installed</button></div>
+      <label class="components-toggle"><input type="checkbox" id="components"> Show supporting packages</label>
+      <span id="result-count" role="status"></span>
+    </div>
+    <div id="package-list" aria-busy="true"><p class="empty">Reading software catalog…</p></div>
+    <div class="pagination" id="pagination" hidden><button id="prev" class="button secondary">Previous</button><span id="page-count"></span><button id="next" class="button secondary">Next</button></div>
+    <div id="browse-more" class="browse-more" hidden><div><strong>Full package catalog</strong><p>Browse optional tools and hardware support. Supporting packages can be shown separately.</p></div><button id="browse-all" class="button secondary">Browse all packages →</button></div>
+  </section>
+  <section id="overview" hidden>
+    <div class="heading"><div><h1>Router details</h1><p>Last checked device information and repository compatibility.</p></div><a id="luci" class="button secondary" target="_blank" rel="noopener noreferrer" hidden>Open LuCI ↗</a></div>
+    <div class="metric-grid" id="metrics"></div>
+    <div class="panel"><h2>Firmware identity</h2><dl class="identity" id="identity"></dl></div>
+    <div class="panel"><h2>Package repository</h2><p id="trust-copy">Waiting for the repository.</p><p class="muted">Native APK verifies signatures and dependencies. No installation occurs until you confirm a plan.</p></div>
+    <div class="panel session-panel"><div><h2>Local installer session</h2><p class="muted">Closing this browser tab does not stop the installer running in WSL.</p></div><button id="end" class="button secondary" disabled>End session</button></div>
+  </section>
+  <section id="transactions" hidden>
+    <div class="heading"><div><h1>Activity</h1><p>Review, install and verify software changes.</p></div><button id="return-library" class="button secondary">Back to software</button></div>
+    <div id="transaction-content" class="panel transaction-panel"><p class="empty">No transaction selected.</p></div>
+    <div class="panel"><h2>Session history</h2><div id="history"></div></div>
+  </section>
+  <section id="profiles" hidden>
+    <div class="heading"><div><h1>Backup &amp; restore</h1><p>Bring your requested software list to another compatible firmware installation.</p></div></div>
+    <div class="profile-grid">
+      <div class="panel"><span class="feature-icon" aria-hidden="true">↓</span><h2>Save your list</h2><p>Export package names requested on this router.</p><button id="export" class="button primary" disabled>Export package list</button></div>
+      <div class="panel"><span class="feature-icon" aria-hidden="true">↑</span><h2>Restore your list</h2><p>See which saved packages can be installed from this feed.</p><label class="file-label" for="profile-file">Choose a package list</label><input id="profile-file" type="file" accept=".txt,text/plain" disabled></div>
+    </div>
+    <div class="panel" id="restore-result" hidden></div>
+    <p class="muted">Package lists contain names only, not versions, settings, APKs or service data.</p>
+  </section>
+  <footer><span>Local software manager · JIDU6111</span><span id="checked">Not checked yet</span></footer>
+</main>
+<div class="selection-bar" id="selection" hidden><div class="selection-inner"><div><strong id="selection-count">0 selected</strong><span id="selection-hint"></span></div><button id="show-selection" class="button secondary">View queue</button><button id="clear" class="button quiet">Clear</button><button id="review" class="button primary">Review &amp; install →</button></div></div>
+<dialog id="details" aria-labelledby="detail-title"><div class="dialog-header"><p class="eyebrow">Software details</p><button id="close-details" class="button quiet" aria-label="Close details">Close ×</button></div><h2 id="detail-title"></h2><div id="detail-content"></div></dialog>
+<dialog id="queue-dialog" aria-labelledby="queue-heading"><div class="dialog-header"><p class="eyebrow">Your selection</p><button id="close-queue" class="button quiet" aria-label="Close queue">Close ×</button></div><h2 id="queue-heading">Selected packages</h2><p class="muted">Select the software you want. Required packages are resolved automatically during review.</p><div id="queue-items"></div><div class="action-row"><button id="queue-review" class="button primary">Review &amp; install →</button></div></dialog>
+</body>
+</html>

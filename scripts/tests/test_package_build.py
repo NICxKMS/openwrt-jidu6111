@@ -1,0 +1,412 @@
+import json
+from hashlib import sha256
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from package_build import check_sdk, compatible_entries, identity, verify_kernel
+from release_workflow import digest
+
+
+def manifest_fixture():
+    return {
+        "schema": 1,
+        "source_commit": "1" * 40,
+        "build": {
+            "build_id": "2" * 32,
+            "board": "jiorouter,ax6000-jidu6111",
+            "target": "qualcommbe/ipq95xx",
+            "architecture": "aarch64_cortex-a53",
+            "kernel": "6.18.60~eba97b3f0429a487f7b0fdcbc66d5e11-r1",
+            "key_sha256": "3" * 64,
+            "firmware_revision": "r0+12345-example",
+            "config_sha256": "4" * 64,
+            "feed": "feed.tar.gz",
+        },
+    }
+
+
+class PackageBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.stable = identity(manifest_fixture())
+        self.dev = {**self.stable, "build_id": "a" * 32}
+        self.package = {"name": "new-package", "version": "1.0-r1", "arch": "aarch64_cortex-a53"}
+
+    def test_external_sdk_compiler_is_relocated_without_original_tree(self):
+        from package_build import external_toolchain_archive, restore_external_toolchain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "old" / "compiler"
+            (old / "bin").mkdir(parents=True)
+            (old / "info.mk").write_text("GCC_VERSION=15.3.0\n")
+            gcc = old / "bin/aarch64-openwrt-linux-musl-gcc"
+            gcc.write_text("#!/bin/sh\necho aarch64-openwrt-linux-musl\n")
+            gcc.chmod(0o755)
+            tree = root / "build"
+            tree.mkdir()
+            (tree / ".config").write_text(f'CONFIG_EXTERNAL_TOOLCHAIN=y\nCONFIG_TOOLCHAIN_ROOT="{old}"\n')
+            recipes = root / "recipes"
+            recipes.mkdir()
+            external_toolchain_archive(tree, recipes)
+            old.rename(recipes / old.name)
+            source = root / "sdk"
+            wrappers = source / "staging_dir/toolchain-fixture/bin"
+            wrappers.mkdir(parents=True)
+            wrapper = wrappers / "aarch64-openwrt-linux-musl-gcc"
+            wrapper.write_text(f'#!/bin/sh\nexec "{old}/bin/aarch64-openwrt-linux-musl-gcc" "$@"\n')
+            config = source / "Config-build.in"
+            config.write_text(f'config TOOLCHAIN_ROOT\n string\n default "{old}"\n')
+            restore_external_toolchain(source, recipes)
+            new = source / "staging_dir/jidu6111-external-toolchain"
+            self.assertFalse(old.exists())
+            self.assertTrue((new / "bin/aarch64-openwrt-linux-musl-gcc").is_file())
+            self.assertIn(str(new), config.read_text())
+            self.assertNotIn(str(old), wrapper.read_text())
+            self.assertIn(str(new), wrapper.read_text())
+
+    def test_external_sdk_missing_compiler_fails_closed(self):
+        from package_build import restore_external_toolchain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Config-build.in").write_text("config EXTERNAL_TOOLCHAIN\n bool\n default y\n")
+            with self.assertRaisesRegex(ValueError, "lacks its compiler"):
+                restore_external_toolchain(root, root)
+
+    def test_rejects_an_incompatible_kernel_abi_even_for_userspace(self):
+        mismatched = {**self.package, "depends": ["kernel=6.18.60~bad-r1"]}
+        with self.assertRaisesRegex(ValueError, "kernel dependency does not match"):
+            list(compatible_entries([mismatched], [], self.dev))
+
+    def test_matching_kernel_abi_is_accepted(self):
+        module = {**self.package, "name": "kmod-test", "depends": [f'kernel={self.stable["kernel"]}']}
+        self.assertEqual(list(compatible_entries([module], [], self.dev)), [module])
+
+    def test_requires_current_build_manifest(self):
+        document = manifest_fixture()
+        del document["schema"]
+        with self.assertRaisesRegex(ValueError, "current release manifest"):
+            identity(document)
+        document = manifest_fixture()
+        document["build"]["build_id"] = "old-build"
+        with self.assertRaisesRegex(ValueError, "Invalid firmware build ID"):
+            identity(document)
+
+    def test_unmanaged_stable_cannot_trigger_sdk_reconstruction(self):
+        from unittest.mock import Mock
+        from package_build import resolve_release
+        github = Mock()
+        github.api.return_value = {"tag_name": "v1.0.0", "immutable": True,
+                                   "draft": False, "prerelease": False, "body": ""}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "managed immutable release"):
+                resolve_release(github, "stable", None, Path(directory))
+        github.download.assert_not_called()
+
+    def test_never_republishes_existing_identity(self):
+        new = {**self.package, "version": "1.0-r2"}
+        self.assertEqual(list(compatible_entries([self.package, new], [self.package], self.dev)), [new])
+        with self.assertRaisesRegex(ValueError, "architecture"):
+            list(compatible_entries([{**new, "arch": "x86_64"}], [], self.dev))
+
+    def test_architecture_change_cannot_overwrite_an_existing_version(self):
+        prior = {**self.package, "arch": "noarch"}
+        self.assertEqual(list(compatible_entries([self.package], [prior], self.dev)), [])
+
+    def test_dependency_simulation_initializes_private_user_database_first(self):
+        from unittest.mock import patch
+        from package_build import simulate_install
+        apk = ("apk", "--root", "/private/fixture", "--keys-dir", "etc/apk/keys")
+        baseline = Path("/private/canonical/packages.adb")
+        supplement = Path("/private/supplement/packages.adb")
+        with patch("package_build.command") as command:
+            simulate_install(apk, self.dev["architecture"], baseline, supplement, "htop=1.0-r2")
+        first, second = [call.args for call in command.call_args_list]
+        self.assertEqual(first[-2:], ("add", "--initdb"))
+        self.assertNotIn("--simulate", first)
+        self.assertNotIn("--repository", first)
+        self.assertNotIn("--initdb", second)
+        self.assertEqual(second[-3:], ("add", "--simulate", "htop=1.0-r2"))
+        for args in (first, second):
+            self.assertEqual(args[:len(apk)], apk)
+            for flag in ("--usermode", "--no-network", "--no-scripts"):
+                self.assertIn(flag, args)
+        self.assertIn(baseline.as_uri(), second)
+        self.assertIn(supplement.as_uri(), second)
+
+    def test_native_solver_returns_concrete_selected_versions(self):
+        from unittest.mock import patch
+        from package_build import resolved_packages
+        apk = ("apk", "--root", "/private/fixture")
+        baseline = Path("/private/canonical/packages.adb")
+        supplement = Path("/private/supplement/packages.adb")
+        packages = [{"name": "luci-base", "version": "26.329", "arch": "aarch64_cortex-a53"},
+                    {"name": "luci-app-adguardhome", "version": "1", "arch": "noarch"}]
+        with patch("package_build.command", return_value=json.dumps(packages)) as command:
+            result = resolved_packages(apk, self.dev["architecture"], baseline, supplement, "luci-app-adguardhome=1")
+        self.assertIn(("luci-base", "26.329", "aarch64_cortex-a53"), result)
+        self.assertIn(("luci-app-adguardhome", "1", "noarch"), result)
+        self.assertIn("--recursive", command.call_args.args)
+        self.assertIn("--no-network", command.call_args.args)
+
+    def test_luci_versions_preserve_native_values_without_git_history(self):
+        import shutil
+        import subprocess
+        from package_build import capture_luci_versions, restore_luci_versions
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = root / "openwrt"
+            feed = tree / "feeds/luci"
+            recipe = feed / "applications/luci-app-demo"
+            recipe.mkdir(parents=True)
+            (tree / "package").mkdir()
+            (recipe / "Makefile").write_text("include ../../luci.mk\n")
+            (feed / "luci.mk").write_text(
+                "PKG_SRC_VERSION?=$(shell git log -1 --format=%h --abbrev=7)\n"
+                "PKG_PO_VERSION?=26.100.12345~abcdef0\n"
+                "PKG_GITBRANCH?=LuCI (no branch) branch\n"
+            )
+            for repo in (tree, feed):
+                subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", feed, "add", "."], check=True)
+            subprocess.run(["git", "-C", feed, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", "test"], check=True)
+            # Git output is a native package version here, not a timestamp.
+            metadata = root / "luci-versions.json"
+            capture_luci_versions(tree, metadata)
+            records = json.loads(metadata.read_text())
+            relative = "feeds/luci/applications/luci-app-demo/Makefile"
+            expected = records[relative]
+            self.assertRegex(expected["source"], r"^[a-f0-9]{7}$")
+            scratch = root / "recipes"
+            shutil.copytree(tree, scratch, ignore=shutil.ignore_patterns(".git"))
+            shutil.copyfile(metadata, scratch / metadata.name)
+            restore_luci_versions(scratch)
+            probe = root / "probe.mk"
+            probe.write_text("show:\n\t@printf '%s\\n' '$(PKG_SRC_VERSION)' '$(PKG_PO_VERSION)' '$(PKG_GITBRANCH)'\n")
+            command = ["make", "-s", "--no-print-directory", "-C", str(scratch / Path(relative).parent),
+                       "-f", "Makefile", "-f", str(probe), "show"]
+            self.assertEqual(subprocess.check_output(command, text=True).splitlines(),
+                             [expected[k] for k in ("source", "translations", "branch")])
+            self.assertEqual(subprocess.check_output(command + ["DUMP=1"], text=True).splitlines(), ["x"] * 3)
+            self.assertEqual((recipe / "Makefile").read_text(), "include ../../luci.mk\n")
+
+    def test_local_luci_recipe_requires_new_explicit_version(self):
+        from package_build import set_luci_versions
+        with tempfile.TemporaryDirectory() as directory:
+            makefile = Path(directory) / "Makefile"
+            makefile.write_text("include ../../luci.mk\n")
+            with self.assertRaisesRegex(ValueError, "explicit PKG_VERSION"):
+                set_luci_versions(makefile)
+            makefile.write_text("PKG_VERSION:=2.0\ninclude ../../luci.mk\n")
+            set_luci_versions(makefile)
+            self.assertIn("PKG_SRC_VERSION?=$(if $(DUMP),x,$(if $(PKG_RELEASE),$(PKG_VERSION)-r$(PKG_RELEASE),$(PKG_VERSION)))", makefile.read_text())
+
+    def test_older_sdk_without_version_record_fails_closed(self):
+        from package_build import restore_luci_versions
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "lacks exact LuCI versions"):
+                restore_luci_versions(Path(directory))
+
+    def test_sdk_binds_exact_release_and_archive_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archives = ("sdk.tar.zst", "recipes.tar.zst")
+            for name in archives:
+                (root / name).write_text(name)
+            (root / "identity.json").write_text(json.dumps({
+                "build": self.dev, "artifacts": {name: digest(root / name) for name in archives},
+            }))
+            check_sdk(root, self.dev)
+            with self.assertRaisesRegex(ValueError, "different firmware build"):
+                check_sdk(root, self.stable)
+            (root / archives[0]).write_text("truncated")
+            with self.assertRaisesRegex(ValueError, "SDK check failed"):
+                check_sdk(root, self.dev)
+
+    def test_kernel_release_number_must_match_even_with_same_vermagic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kernel = root / "build_dir/target-test/linux-qualcommbe_ipq95xx/linux-6.18.60"
+            kernel.mkdir(parents=True)
+            (kernel / ".vermagic").write_text("eba97b3f0429a487f7b0fdcbc66d5e11")
+            receipt = root / "staging_dir/target-test/kernel.version"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(self.stable["kernel"].replace("-r1", "-r2"))
+            with self.assertRaisesRegex(ValueError, "full kernel package version"):
+                verify_kernel(root, self.stable["kernel"])
+            receipt.write_text(self.stable["kernel"])
+            verify_kernel(root, self.stable["kernel"])
+
+    def test_sdk_native_environment_filters_windows_and_shell_metacharacters(self):
+        import os
+        from unittest.mock import patch
+        from package_build import native_environment
+        path = "/usr/bin:/home/test/@npmcli/bin:/mnt/c/Program Files (x86)/bin:/tmp/(bad):.:relative::/tmp/unsafe;echo:/bin"
+        with patch.dict(os.environ, {"PATH": path}):
+            env = native_environment()
+            self.assertEqual(env["PATH"], "/usr/bin:/home/test/@npmcli/bin:/bin")
+            self.assertEqual(os.environ["PATH"], path)
+        with patch.dict(os.environ, {"PATH": ".:/tmp/has spaces"}):
+            with self.assertRaisesRegex(ValueError, "No usable"):
+                native_environment()
+
+    def test_failed_package_diagnostics_are_opt_in_and_keep_external_key(self):
+        import os
+        from unittest.mock import patch
+        from package_build import package_workspace
+        from release_storage import cleanup
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "test-key"
+            key.write_text("fixture")
+            for keep in ("0", "1"):
+                with self.subTest(keep=keep), patch.dict(os.environ, {"KEEP_FAILED": keep}):
+                    with self.assertRaisesRegex(RuntimeError, "compile failed"):
+                        with package_workspace(root) as staging:
+                            (staging / "openwrt").mkdir()
+                            (staging / "openwrt/private-key.pem").symlink_to(key)
+                            raise RuntimeError("compile failed")
+                    self.assertEqual(staging.exists(), keep == "1")
+                    self.assertEqual(key.read_text(), "fixture")
+                    if keep == "1":
+                        self.assertFalse((staging / "openwrt/private-key.pem").is_symlink())
+                        self.assertEqual(cleanup(root, apply=True, automatic=True), [])
+                        self.assertEqual(cleanup(root, apply=False), [staging])
+                        cleanup(root, apply=True)
+            with patch.dict(os.environ, {"KEEP_FAILED": "1"}):
+                with package_workspace(root) as staging:
+                    pass
+                self.assertFalse(staging.exists())
+
+    def test_recipe_symlink_is_refused_before_replacement(self):
+        from package_build import replace_recipe
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            recipe = root / "recipe"
+            recipe.mkdir()
+            external = root / "external"
+            external.write_text("keep")
+            (recipe / "Makefile").symlink_to(external)
+            with self.assertRaisesRegex(ValueError, "regular"):
+                replace_recipe(root / "sdk", root / "recipes", "demo", recipe)
+            self.assertEqual(external.read_text(), "keep")
+
+    def test_recipe_update_replaces_existing_feed_recipe_without_duplicates(self):
+        from package_build import replace_recipe
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, recipes, replacement = root / "sdk", root / "recipes", root / "updated"
+            old = recipes / "feeds/packages/net/demo"
+            old.mkdir(parents=True)
+            (old / "Makefile").write_text("old")
+            (old / "obsolete.patch").touch()
+            replacement.mkdir()
+            (replacement / "Makefile").write_text("new")
+            link = source / "package/feeds/packages/demo"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(old, target_is_directory=True)
+            (source / "tmp").mkdir()
+            (source / "tmp/.packageinfo").write_text("Source-Makefile: package/feeds/packages/demo/Makefile\nPackage: demo\n")
+            replace_recipe(source, recipes, "demo", replacement)
+            self.assertEqual((link / "Makefile").read_text(), "new")
+            self.assertFalse((link / "obsolete.patch").exists())
+            self.assertFalse((source / "package/jidu6111-local").exists())
+            self.assertEqual((replacement / "Makefile").read_text(), "new")
+
+
+class SDKRetentionTests(unittest.TestCase):
+    def test_pruning_preserves_active_promotions_drafts_current_and_unknown_sdks(self):
+        from copy import deepcopy
+        from unittest.mock import Mock
+        from package_build import prune_retired_sdks
+        from release_workflow import MANAGED, MANIFEST
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk_root = root / "sdk"
+            sdk_root.mkdir(mode=0o700)
+            recovery = root / "recovery"
+            recovery.mkdir()
+            current = root / "current/source/openwrt/files/etc"
+            current.mkdir(parents=True)
+            old_id, promoted_id, draft_id, current_id, unknown_id = (
+                char * 32 for char in "abcde"
+            )
+            (current / "jidu6111-build").write_text("build_id=" + current_id + "\n")
+            (root / "current/completed-build").write_text(current_id)
+            documents = {}
+
+            def document(build_id, commit):
+                result = manifest_fixture()
+                result["schema"] = 1
+                result["source_commit"] = commit
+                result["build"]["build_id"] = build_id
+                result["assets"] = {"firmware.bin": {
+                    "size": 8, "sha256": sha256(b"firmware").hexdigest()
+                }}
+                return result
+
+            def sdk(build_id, commit, tag=None):
+                doc = document(build_id, commit)
+                folder = sdk_root / build_id
+                folder.mkdir()
+                archives = ("sdk.tar.zst", "recipes.tar.zst")
+                for name in archives:
+                    (folder / name).write_text(name)
+                (folder / "identity.json").write_text(json.dumps({
+                    "build": identity(doc),
+                    "artifacts": {name: digest(folder / name) for name in archives},
+                }))
+                if tag:
+                    archive = recovery / tag
+                    archive.mkdir()
+                    (archive / MANIFEST).write_text(json.dumps(doc))
+                    (archive / "firmware.bin").write_bytes(b"firmware")
+                    documents[tag] = doc
+                return doc
+
+            sdk(old_id, "a" * 40, "v1.1.0-dev.1")
+            promoted = sdk(promoted_id, "b" * 40, "v1.1.0-dev.2")
+            staged = sdk(draft_id, "c" * 40, "v1.1.0-dev.3")
+            sdk(current_id, "d" * 40, "v1.1.0-dev.4")
+            sdk(unknown_id, "e" * 40)
+
+            def release(doc, tag, number, *, draft=False, development=False):
+                documents[tag] = doc
+                data = json.dumps(doc).encode()
+                return {
+                    "id": number, "tag_name": tag, "target_commitish": doc["source_commit"],
+                    "draft": draft, "prerelease": development, "immutable": not draft,
+                    "body": MANAGED,
+                    "assets": [{"id": number, "name": MANIFEST, "state": "uploaded",
+                                "size": len(data), "digest": "sha256:" + sha256(data).hexdigest(),
+                                "download_count": 0}],
+                }
+
+            entries = [
+                {"id": 99, "tag_name": "v1.0.0", "target_commitish": "main",
+                 "draft": False, "prerelease": False, "immutable": True,
+                 "body": "Archived recovery release", "assets": []},
+                release(promoted, "v1.1.0", 1),
+                release(staged, "v1.2.0-dev.1", 2, draft=True, development=True),
+                release(document("f" * 32, "f" * 40), "v1.1.0-dev.5", 3, development=True),
+            ]
+            github = Mock()
+            github.releases.side_effect = lambda: deepcopy(entries)
+            github.tag_commit.side_effect = lambda tag: documents[tag]["source_commit"]
+
+            def download(entry, folder, pattern):
+                (folder / MANIFEST).write_text(json.dumps(documents[entry["tag_name"]]))
+                # Reading immutable assets can change counters but not their identity.
+                next(item for item in entries if item["id"] == entry["id"])["assets"][0]["download_count"] += 1
+            github.download.side_effect = download
+
+            self.assertEqual(prune_retired_sdks(root, github), [sdk_root / old_id])
+            self.assertTrue((sdk_root / old_id).is_dir())
+            self.assertEqual(prune_retired_sdks(root, github, apply=True), [sdk_root / old_id])
+            self.assertFalse((sdk_root / old_id).exists())
+            self.assertEqual({path.name for path in sdk_root.iterdir()},
+                             {promoted_id, draft_id, current_id, unknown_id})
+            self.assertTrue((recovery / "v1.1.0-dev.1/firmware.bin").is_file())

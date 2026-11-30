@@ -86,6 +86,7 @@ class FirmwareArtifactTests(unittest.TestCase):
             make = tools / 'make'
             make.write_text(
                 '#!/bin/sh\nset -eu\n'
+                'if [ "$1" = --version ]; then echo make-fixture; exit; fi\n'
                 'case ":$PATH:" in *:./relative-bin:*|*:"/path with spaces":*) exit 70;; esac\n'
                 'test "$(git -C "$2" rev-parse HEAD)" = "$CANDIDATE_COMMIT"\n'
                 'git -C "$2" diff --exit-code HEAD -- sources/feeds.conf\n'
@@ -93,25 +94,39 @@ class FirmwareArtifactTests(unittest.TestCase):
                 'printf "source preparation stopped\\n" >&2\nexit 73\n', encoding='utf-8',
             )
             make.chmod(0o700)
+            df = tools / 'df'
+            df.write_text('#!/bin/sh\nprintf "header\\nfs 1 1 53687091200 1%% /\\n"\n')
+            df.chmod(0o700)
             for tool in ('unsquashfs', 'dumpimage', 'fdtget'):
                 helper = tools / tool
                 helper.write_text('#!/bin/sh\nexit 99\n', encoding='utf-8')
                 helper.chmod(0o700)
             signing_key = parent / 'key.pem'
+            # Do not depend on the host OpenSSL's default output permissions.
+            signing_key.touch(mode=0o600)
             subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(signing_key)],
                            check=True, capture_output=True)
+            signing_key.chmod(0o600)
             output = parent / 'release'
             builds = parent / 'builds'
             env = {**os.environ, 'PATH': f'{tools}:./relative-bin:/path with spaces:{os.environ["PATH"]}',
-                   'JIDU6111_BUILD_ROOT': str(builds), 'CANDIDATE_COMMIT': commit, 'KEEP_FAILED': '0'}
+                   'JIDU6111_BUILD_ROOT': str(builds), 'JIDU6111_DOWNLOAD_CACHE': str(builds / 'downloads'), 'CANDIDATE_COMMIT': commit, 'KEEP_FAILED': '0', 'CLEAN': '1'}
             env.pop('FIRMWARE_KEY_SHA256', None)
             result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
                                      '--output', str(output),
                                      '--signing-key', str(signing_key)], env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 73, result.stderr)
-            self.assertIn('source preparation stopped', result.stderr)
+            self.assertIn('source preparation stopped', result.stdout)
             self.assertFalse(output.exists())
-            self.assertEqual(list(builds.iterdir()), [])
+            self.assertEqual({path.name for path in builds.iterdir()}, {'clean-build.log', 'clean-build.log.lock', 'downloads'})
+            env.pop('CLEAN')
+            for _ in range(2):
+                result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
+                                         '--output', str(output), '--signing-key', str(signing_key)],
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+                self.assertTrue((builds / 'current/source/.git').is_dir())
+                self.assertEqual(list((builds / 'current').glob('artifacts.*')), [])
 
 
     def test_crc_covers_outer_signature_and_inner_metadata(self):

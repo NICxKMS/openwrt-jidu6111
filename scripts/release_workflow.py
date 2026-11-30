@@ -100,6 +100,22 @@ def active_release(entries, channel):
                key=lambda entry: version_key(entry["tag_name"]), default=None)
 
 
+def current_release(github, entries, channel):
+    current = active_release(entries, channel)
+    if channel == "stable" and any(not item.get("draft") and not item.get("prerelease") for item in entries):
+        try:
+            latest = github.api("releases/latest")
+        except subprocess.CalledProcessError as error:
+            if "HTTP 404" in (error.stderr or ""):
+                return current
+            raise
+        if not TAGS["stable"].fullmatch(latest["tag_name"]):
+            raise ValueError("GitHub Latest has an unrecognized Stable version")
+        if current is None or version_key(latest["tag_name"]) > version_key(current["tag_name"]):
+            current = latest
+    return current
+
+
 def json_pages(output):
     decoder = json.JSONDecoder()
     position = 0
@@ -169,27 +185,26 @@ class GitHub:
     def verify_public(self, entry, assets):
         tag = entry["tag_name"]
         headers = {"User-Agent": "JIDU6111-release-verifier"}
-        with tempfile.TemporaryDirectory(prefix="jidu6111-public-") as temporary:
-            path = pathlib.Path(temporary) / "asset"
-            for name, expected in assets.items():
-                url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
-                for retry in range(3):
-                    try:
-                        request = urllib.request.Request(url, headers=headers)
-                        with urllib.request.urlopen(request, timeout=120) as remote, path.open("wb") as output:
-                            remaining = expected["size"]
-                            while block := remote.read(min(1024 * 1024, remaining + 1)):
-                                remaining -= len(block)
-                                if remaining < 0:
-                                    raise ValueError(f"Public asset exceeds declared size: {name}")
-                                output.write(block)
-                        break
-                    except OSError:
-                        if retry == 2:
-                            raise
-                        time.sleep(2 ** retry)
-                if path.stat().st_size != expected["size"] or digest(path) != expected["sha256"]:
-                    raise ValueError(f"Public asset checksum mismatch: {name}")
+        for name, expected in assets.items():
+            url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
+            for retry in range(3):
+                try:
+                    checksum = hashlib.sha256()
+                    request = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(request, timeout=120) as remote:
+                        remaining = expected["size"]
+                        while block := remote.read(min(1024 * 1024, remaining + 1)):
+                            remaining -= len(block)
+                            if remaining < 0:
+                                raise ValueError(f"Public asset exceeds declared size: {name}")
+                            checksum.update(block)
+                    break
+                except OSError:
+                    if retry == 2:
+                        raise
+                    time.sleep(2 ** retry)
+            if remaining or checksum.hexdigest() != expected["sha256"]:
+                raise ValueError(f"Public asset checksum mismatch: {name}")
 
 
 def get_managed(entries, channel, tag):
@@ -207,7 +222,7 @@ def stage(github, channel: str, tag: str, commit: str, directory: pathlib.Path, 
         raise ValueError("Enable immutable GitHub releases before staging")
     releases = github.releases()
     entry = get_managed(releases, channel, tag)
-    current = active_release(releases, channel)
+    current = current_release(github, releases, channel)
     if current and version_key(current["tag_name"]) > version_key(tag):
         raise ValueError(f"{tag} has already been superseded by {current['tag_name']}")
     if entry and (not entry["draft"] or entry["target_commitish"] != commit):
@@ -271,7 +286,7 @@ def publish(github, channel: str, tag: str, commit: str, receipt: str) -> None:
         raise ValueError("Release changed after independent artifact verification")
     if github.tag_commit(tag, missing_ok=True) != commit:
         raise ValueError("Release tag differs from the verified source")
-    current = active_release(entries, channel)
+    current = current_release(github, entries, channel)
     if current and version_key(current["tag_name"]) > version_key(tag):
         raise ValueError(f"{tag} has already been superseded by {current['tag_name']}")
     if target["draft"]:
@@ -290,9 +305,6 @@ def publish(github, channel: str, tag: str, commit: str, receipt: str) -> None:
         target = github.patch(target, body=body, make_latest="true" if channel == "stable" else "false")
     if not eligible(target, channel) or (channel == "stable" and github.api("releases/latest")["id"] != target["id"]):
         raise ValueError("Published release has not become active; check GitHub before retiring any recovery copy")
-    for entry in entries:
-        if eligible(entry, channel) and entry["id"] != target["id"]:
-            print(f"Retained superseded {entry['tag_name']} until its local recovery copy is verified.", file=sys.stderr)
 
 
 def remote_assets(entry):
@@ -337,21 +349,52 @@ def retire(github, channel, tag, replacement, *, directory, apply=False):
     backup_receipt = match_download(old, directory, verify_local(directory, old["target_commitish"]))
     if expected != backup_receipt:
         raise ValueError("Retirement requires a verified local copy of the exact superseded release")
-    github.verify_public(new, remote_assets(new))
     if apply:
-        old_now, new_now = retirement_target(github, channel, tag, replacement)
-        if old_now is None:
-            return
-        if new_now["id"] != new["id"] or asset_receipt(old_now) != expected:
-            raise ValueError("Release identity changed during retirement")
-        github.api(f"releases/{old_now['id']}", method="DELETE")
-    print(f"{'Retired' if apply else 'Would retire'} {tag} (release {old['id']}); source tag retained")
+        delete_archived(github, channel, tag, replacement, expected)
+    else:
+        github.verify_public(new, remote_assets(new))
+        print(f"Would retire {tag} (release {old['id']}); source tag retained")
+
+
+def delete_archived(github, channel, tag, replacement, expected):
+    old, new = retirement_target(github, channel, tag, replacement)
+    if old is None:
+        print(f"{tag} already retired")
+        return
+    if asset_receipt(old) != expected:
+        raise ValueError("The superseded release differs from its verified local recovery copy")
+    github.verify_public(new, remote_assets(new))
+    github.api(f"releases/{old['id']}", method="DELETE")
+    if github.tag_commit(tag) != old["target_commitish"]:
+        raise ValueError("The release is retired but its source tag could not be verified")
+    print(f"Retired {tag} (release {old['id']}); source tag retained")
+
+
+def archive_development(github, new_tag, root):
+    old = active_release(github.releases(), "development")
+    if old is None or version_key(old["tag_name"]) >= version_key(new_tag):
+        return
+    tag = old["tag_name"]
+    if github.tag_commit(tag) != old["target_commitish"]:
+        raise ValueError("Superseded candidate tag differs from its release source")
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    folder = root / tag
+    if not folder.exists():
+        with tempfile.TemporaryDirectory(prefix=".recovery-", dir=root) as temporary:
+            staging = pathlib.Path(temporary) / tag
+            staging.mkdir()
+            github.download(old, staging)
+            match_download(old, staging, verify_local(staging, old["target_commitish"]))
+            staging.rename(folder)
+    receipt = match_download(old, folder, verify_local(folder, old["target_commitish"]))
+    print(f"Recovery copy verified at {folder}", file=sys.stderr)
+    print(f"{tag} {receipt}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=REPO)
-    parser.add_argument("operation", choices=("stage", "fetch", "publish", "retire"))
+    parser.add_argument("operation", choices=("stage", "fetch", "publish", "retire", "archive-development", "retire-archived"))
     parser.add_argument("--channel", choices=TAGS, required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit")
@@ -359,19 +402,27 @@ def main() -> int:
     parser.add_argument("--receipt")
     parser.add_argument("--notes-file", type=pathlib.Path)
     parser.add_argument("--replacement")
+    parser.add_argument("--retire-tag")
+    parser.add_argument("--retire-receipt")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
         parser.error("Repository must be owner/name")
     if not TAGS[args.channel].fullmatch(args.tag) or (args.operation in {"stage", "fetch", "publish"} and not HEX40.fullmatch(args.commit or "")):
         parser.error("Use an exact source SHA and a versioned Stable or Development tag")
-    if args.operation in {"stage", "fetch", "retire"} and args.directory is None:
+    if args.operation in {"stage", "fetch", "retire", "archive-development"} and args.directory is None:
         parser.error("--directory is required")
     if args.operation == "publish" and not HEX64.fullmatch(args.receipt or ""):
         parser.error("Publication requires the receipt from independent verification")
 
     if args.operation == "retire" and not any(pattern.fullmatch(args.replacement or "") for pattern in TAGS.values()):
         parser.error("Retirement requires an exact versioned --replacement tag")
+    if args.operation in {"archive-development", "retire-archived"} and args.channel != "development":
+        parser.error("Automatic replacement applies to Development")
+    if args.operation == "retire-archived" and (
+        not TAGS["development"].fullmatch(args.retire_tag or "") or not HEX64.fullmatch(args.retire_receipt or "")
+    ):
+        parser.error("Supply the exact archived tag and receipt")
     github = GitHub(args.repo)
     try:
         if args.operation == "stage":
@@ -385,6 +436,10 @@ def main() -> int:
                 raise ValueError("No managed release for the requested commit")
             github.download(entry, args.directory)
             print(match_download(entry, args.directory, verify_local(args.directory, args.commit)))
+        elif args.operation == "archive-development":
+            archive_development(github, args.tag, args.directory)
+        elif args.operation == "retire-archived":
+            delete_archived(github, args.channel, args.retire_tag, args.tag, args.retire_receipt)
         elif args.operation == "retire":
             retire(github, args.channel, args.tag, args.replacement, directory=args.directory, apply=args.apply)
         else:

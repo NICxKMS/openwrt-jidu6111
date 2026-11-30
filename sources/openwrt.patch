@@ -1393,3 +1393,80 @@ index fa3f81ddf2..307db82b79 100644
 +endef
 +TARGET_DEVICES += jiorouter_ax6000-jidu6111-wcss-off
  TARGET_DEVICES += jiorouter_ax6000-jidu6111
+diff --git a/rules.mk b/rules.mk
+--- a/rules.mk
++++ b/rules.mk
+@@ -177,8 +177,14 @@
+   TOOLCHAIN_DIR_NAME:=toolchain-$(GNU_TARGET_NAME)
+ endif
+ 
+-ifeq ($(or $(CONFIG_EXTERNAL_TOOLCHAIN),$(CONFIG_TARGET_uml)),)
+-  iremap = -f$(if $(CONFIG_REPRODUCIBLE_DEBUG_INFO),file,macro)-prefix-map=$(1)=$(2)
++# The official GCC imported by the JIDU builder supports prefix mapping.
++# Keep upstream's conservative behavior for unrelated external compilers.
++ifeq ($(CONFIG_TARGET_uml),)
++  ifeq ($(CONFIG_EXTERNAL_TOOLCHAIN),)
++    iremap = -f$(if $(CONFIG_REPRODUCIBLE_DEBUG_INFO),file,macro)-prefix-map=$(1)=$(2)
++  else ifeq ($(notdir $(call qstrip,$(CONFIG_TOOLCHAIN_ROOT))),jidu6111-external-toolchain)
++    iremap = -f$(if $(CONFIG_REPRODUCIBLE_DEBUG_INFO),file,macro)-prefix-map=$(1)=$(2)
++  endif
+ endif
+ 
+ # Unlike iremap, always rewrite the paths in the debug information, for output
+@@ -417,7 +423,11 @@
+   TARGET_CXX:= ccache $(TARGET_CXX)
+   HOSTCC:= ccache $(HOSTCC)
+   HOSTCXX:= ccache $(HOSTCXX)
+-  export CCACHE_NOCOMPRESS:=true
++  export CCACHE_COMPILERCHECK:=content
++  unexport CCACHE_NOCOMPRESS
++  export CCACHE_COMPRESS:=true
++  CCACHE_MAXSIZE ?= 2G
++  export CCACHE_MAXSIZE
+   export CCACHE_BASEDIR:=$(TOPDIR)
+   export CCACHE_DIR:=$(if $(call qstrip,$(CONFIG_CCACHE_DIR)),$(call qstrip,$(CONFIG_CCACHE_DIR)),$(TOPDIR)/.ccache)
+ endif
+diff --git a/package/Makefile b/package/Makefile
+--- a/package/Makefile
++++ b/package/Makefile
+@@ -150,19 +150,24 @@
+ 	rm -rf $(TARGET_DIR)/run
+ 	$(CP) $(TARGET_DIR) $(TARGET_DIR_ORIG)
+ 	$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files)
+-	rm -rf $(ROOTFS_CACHE)
+-	mkdir -p $(ROOTFS_CACHE)
+-	cp -a $(TARGET_DIR) $(ROOTFS_CACHE)/root
+-	cp -a $(TARGET_DIR_ORIG) $(ROOTFS_CACHE)/root.orig
+-	echo $(ROOTFS_KEY) > $(ROOTFS_CACHE)/key
++	$(if $(JIDU6111_NO_ROOTFS_CACHE),, \
++		rm -rf $(ROOTFS_CACHE) && mkdir -p $(ROOTFS_CACHE) && \
++		cp -a $(TARGET_DIR) $(ROOTFS_CACHE)/root && \
++		cp -a $(TARGET_DIR_ORIG) $(ROOTFS_CACHE)/root.orig && \
++		echo $(ROOTFS_KEY) > $(ROOTFS_CACHE)/key)
+ endef
+ 
+ $(curdir)/install: $(TMP_DIR)/.build $(curdir)/merge $(curdir)/merge-index
+ 	- find $(STAGING_DIR_ROOT) -type d | $(XARGS) chmod 0755
+ 	rm -rf $(TARGET_DIR) $(TARGET_DIR_ORIG)
+ ifneq ($(CONFIG_USE_APK),)
++ifneq ($(JIDU6111_NO_ROOTFS_CACHE),)
++	rm -rf $(ROOTFS_CACHE)
++	$(apk_install_rootfs)
++else
+ 	$(eval ROOTFS_KEY:=$(call rootfs_cache_key,$(APK_INSTALL_ARGS)))
+ 	$(if $(filter $(ROOTFS_KEY),$(shell cat $(ROOTFS_CACHE)/key 2>/dev/null)),$(rootfs_cache_restore),$(apk_install_rootfs))
++endif
+ else
+ 	mkdir -p $(TARGET_DIR)/tmp
+ 	$(file >$(TMP_DIR)/opkg_install_list,\
+diff --git a/target/sdk/Makefile b/target/sdk/Makefile
+--- a/target/sdk/Makefile
++++ b/target/sdk/Makefile
+@@ -188,6 +188,6 @@
+ 	-make -C $(SDK_BUILD_DIR)/scripts/config clean
+ 
+ 	(cd $(BUILD_DIR); \
+-		tar -I '$(STAGING_DIR_HOST)/bin/zstd -T0 --ultra -20' -cf $@ $(SDK_NAME) \
++		tar -I '$(STAGING_DIR_HOST)/bin/zstd $(if $(JIDU6111_SDK_ZSTD),$(JIDU6111_SDK_ZSTD),-T0 --ultra -20)' -cf $@ $(SDK_NAME) \
+ 		--mtime="$(shell date --date=@$(SOURCE_DATE_EPOCH))"; \
+ 	)

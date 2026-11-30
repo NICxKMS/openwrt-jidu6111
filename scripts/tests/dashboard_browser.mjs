@@ -1,0 +1,163 @@
+// Optional local browser regression. Uses an existing Puppeteer installation.
+// PUPPETEER_MODULE=/absolute/path/to/puppeteer node scripts/tests/dashboard_browser.mjs
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {createRequire} from "node:module";
+import {fileURLToPath} from "node:url";
+import {createInterface} from "node:readline";
+import {mkdtemp, writeFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+const require = createRequire(import.meta.url);
+const puppeteer = require(process.env.PUPPETEER_MODULE || "puppeteer");
+const fixture = spawn("python3", ["-B",fileURLToPath(new URL("./dashboard_browser_fixture.py",import.meta.url))],{stdio:["ignore","pipe","inherit"]});
+let browser;
+try {
+  const reader=createInterface({input:fixture.stdout});
+  const [url]=await once(reader,"line");
+  browser=await puppeteer.launch({headless:true,args:["--no-sandbox"]});
+  const page=await browser.newPage();
+  const errors=[];
+  page.on("pageerror", e=>errors.push(e.message));
+  page.on("console",m=>{if(m.type()==="error" && !(process.env.FAST_TRANSACTION==="1" && m.text().includes("503")))errors.push(m.text());});
+  let submitted=false, failedCatalog=false;
+  if(process.env.FAST_TRANSACTION==="1"){
+    await page.setRequestInterception(true);
+    page.on("request",request=>{
+      const path=new URL(request.url()).pathname;
+      if(path==="/api/install")submitted=true;
+      if(submitted&&!failedCatalog&&path==="/api/catalog"){
+        failedCatalog=true;
+        return request.respond({status:503,contentType:"application/json",body:JSON.stringify({message:"Synthetic inventory refresh failure"})});
+      }
+      return request.continue();
+    });
+  }
+  await page.setViewport({width:1440,height:900});
+  await page.goto(url);
+  await page.waitForSelector(".package-row");
+  assert.match(await page.$eval("#connection",e=>e.textContent),/Router checked/);
+  const overflow=()=>page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);
+  assert.equal(await overflow(),false);
+  assert.equal(await page.$eval(".feature-grid",e=>e.childElementCount),5);
+  assert.equal(await page.$('[data-package="fixture-000"]'),null);
+  if(process.env.DASHBOARD_SCREENSHOTS)await page.screenshot({path:process.env.DASHBOARD_SCREENSHOTS+"/desktop.png"});
+  await page.click('[data-page="all"]');
+  await page.waitForSelector(".package-table");
+  assert.match(await page.$eval("#result-count",e=>e.textContent),/39 packages · 3 supporting hidden/);
+  await page.click("#components");
+  assert.match(await page.$eval("#result-count",e=>e.textContent),/42 packages/);
+  await page.type("#search","tc-full");
+  await page.waitForSelector('[data-package="tc-full"]');
+  assert.equal(await page.$eval('[data-package="tc-full"]',e=>e.textContent),"Details");
+  await page.click('[data-package="tc-full"]');
+  await page.waitForSelector("#details[open]");
+  assert.match(await page.$eval("#detail-content",e=>e.textContent),/supporting package/);
+  assert.match(await page.$eval("#detail-content",e=>e.textContent),/Referenced by \(1\)/);
+  await page.click("#close-details");
+  await page.click('[data-page="installed"]');
+  assert.match(await page.$eval("#result-count",e=>e.textContent),/1 package · 1 supporting hidden/);
+  await page.click('[data-page="packages"]');
+  await page.type("#search","fixture-000");
+  await page.waitForSelector('[data-package="fixture-000"]');
+  await page.click("#search-clear");
+  assert.equal(await page.$('[data-package="fixture-000"]'),null);
+  await page.type("#search","fixture-001");
+  await page.waitForSelector('[data-package="fixture-001"]');
+  await page.click('[data-package="fixture-001"]');
+  await page.click("#search-clear");
+  await page.type("#search","sqm");
+  await page.waitForSelector('[data-package="luci-app-sqm"]');
+  await page.click('[data-package="luci-app-sqm"]');
+  assert.match(await page.$eval("#selection-count",e=>e.textContent),/2 selected/);
+  await page.click("#show-selection");
+  await page.waitForSelector("#queue-dialog[open]");
+  assert.match(await page.$eval("#queue-items",e=>e.textContent),/luci-app-sqm/);
+  await page.click("#close-queue");
+  await page.click("#review");
+  await page.waitForSelector("#confirm:not([disabled])");
+  assert.match(await page.$eval("#transaction-content",e=>e.textContent),/2 selected · 2 automatic dependency changes/);
+  assert.equal(await page.$$eval(".dependency-plan .change-row",rows=>rows.length),2);
+  assert.equal(await page.$$eval(".dependency-plan code",names=>names.filter(n=>n.textContent==="fixture-034").length),1);
+  assert.equal(await page.$eval(".dependency-plan",e=>e.open),false);
+  await page.click(".dependency-plan summary");
+  assert.match(await page.$eval(".dependency-plan",e=>e.textContent),/tc-full/);
+  if(process.env.DASHBOARD_SCREENSHOTS)await page.screenshot({path:process.env.DASHBOARD_SCREENSHOTS+"/review.png"});
+  await page.click('[data-page="all"]');
+  await page.click('[data-page="transactions"]');
+  assert.equal(await page.$("#confirm"),null,"Leaving review must discard the plan");
+  await page.click('[data-page="packages"]');
+  await page.click("#review");
+  await page.waitForSelector("#confirm:not([disabled])");
+  await page.click("#confirm");
+  if(process.env.FAST_TRANSACTION!=="1"){
+    await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Applying package changes"));
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector("#history").textContent.includes("Running"));
+    await page.click("#history .history-row button");
+    await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Applying package changes"));
+  }
+  await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Transaction verified"),{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector("#history").textContent.includes("Verified"));
+  await page.waitForFunction(()=>document.querySelector("#connection").dataset.connected==="true" && document.querySelector("#selection-count").textContent==="0 selected");
+  if(process.env.FAST_TRANSACTION==="1")assert.equal(failedCatalog,true);
+
+  await page.click('[data-page="updates"]');
+  await page.waitForSelector('[data-package="htop"]');
+  assert.match(await page.$eval(".package-row",e=>e.textContent),/Update available/);
+  await page.click('[data-package="htop"]');
+  await page.click("#review");
+  await page.waitForSelector("#confirm:not([disabled])");
+  await page.click("#confirm");
+  await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Transaction verified"),{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("htop") && document.querySelector("#transaction-content").textContent.includes("Transaction verified"));
+  await page.waitForFunction(()=>!document.querySelector("#refresh").disabled && document.querySelector("#connection").dataset.connected==="true");
+  await page.click('[data-page="packages"]');
+  await page.type("#search","nlbwmon");
+  await page.waitForSelector('[data-package="luci-app-nlbwmon"]:not([disabled])');
+  await page.click('[data-package="luci-app-nlbwmon"]');
+  await page.click("#review");
+  await page.waitForSelector("#confirm:not([disabled])");
+  await page.click("#confirm");
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll("#transaction-content a")).some(a=>a.textContent.includes("View bandwidth usage")),{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector("#connection").dataset.connected==="true");
+  await page.click('[data-page="overview"]');
+  assert.match(await page.$eval("#identity",e=>e.textContent),/synthetic-test/);
+  await page.click("#theme");
+  assert.equal(await page.$eval("html",e=>e.dataset.theme),"dark");
+  if(process.env.DASHBOARD_SCREENSHOTS)await page.screenshot({path:process.env.DASHBOARD_SCREENSHOTS+"/dark.png"});
+  await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+  await page.click('[data-page="packages"]');
+  assert.equal(await overflow(),false);
+  await page.type("#search","telemetry");
+  await page.waitForSelector('[data-package="luci-app-nicx-telemetry"]');
+  await page.waitForSelector('[data-package="luci-app-nicx-telemetry"]:not([disabled])');
+  await page.click('[data-package="luci-app-nicx-telemetry"]');
+  await page.waitForFunction(()=>document.querySelector("#selection-count").textContent==="1 selected");
+  assert.equal(await overflow(),false);
+  if(process.env.DASHBOARD_SCREENSHOTS)await page.screenshot({path:process.env.DASHBOARD_SCREENSHOTS+"/mobile.png"});
+  await page.reload();await page.waitForSelector(".package-row");
+  assert.match(await page.$eval("#selection-count",e=>e.textContent),/1 selected/);
+  await page.click('[data-page="profiles"]');
+  await page.waitForSelector("#profile-file:not([disabled])");
+  assert.equal(await overflow(),false);
+  const folder=await mkdtemp(join(tmpdir(),"jidu-profile-test-"));
+  try {
+    const file=join(folder,"packages.txt");
+    await writeFile(file,"htop\nluci-proto-wireguard\nnot-available\n");
+    await (await page.$("#profile-file")).uploadFile(file);
+    await page.waitForSelector("#restore-result:not([hidden])");
+    const result=await page.$eval("#restore-result",e=>e.textContent);
+    assert.match(result,/Already installed \(1\)/);
+    assert.match(result,/Available to install \(1\)/);
+    assert.match(result,/Unavailable or protected \(1\)/);
+    await page.click("#restore-result .primary");
+    await page.waitForFunction(()=>document.querySelector("#selection-count").textContent==="2 selected");
+  } finally {await rm(folder,{recursive:true,force:true});}
+  assert.deepEqual(errors,[]);
+  console.log("Browser: desktop, mobile, theme, search, install, update, history, reload and profile navigation PASS");
+} finally {
+  if(browser)await browser.close();
+  fixture.kill();
+}

@@ -1,0 +1,297 @@
+"""Package review rejects known insufficient router storage."""
+
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from package_transactions import PackageSession
+
+
+class PackageDashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.installed = {"kernel": {"version": "6.18.60~test-r1"}}
+        self.available = {"htop": {"version": "1.0-r1", "installed-size": 100}}
+        self.free = 100
+        self.remote_calls = []
+        self.comparison = "<"
+        self.batch_output = None
+        self.plan = "(1/1) Installing htop (1.0-r1)\n"
+        self.dashboard = PackageSession(
+            "192.0.2.1", self.installed["kernel"]["version"], self.installed,
+            self.available, {}, self.remote, ["apk"], lambda: self.installed,
+            lambda: {"storage": {"free": self.free}},
+        )
+
+    def remote(self, args, **kwargs):
+        self.remote_calls.append(args)
+        if args[0] == "sh":
+            output = self.batch_output if self.batch_output is not None else self.comparison + "\n"
+        else:
+            output = self.comparison + "\n" if "version" in args else self.plan
+        return subprocess.CompletedProcess(args, 0, output)
+
+    def test_catalog_labels_only_native_newer_versions_with_one_router_command(self):
+        self.installed.update({
+            "htop": {"version": "0.9-r1"},
+            "nano": {"version": "2.0-r1"},
+            "curl": {"version": "1.0-r1"},
+        })
+        self.available.update({
+            "nano": {"version": "1.0-r1"},
+            "curl": {"version": "1.0-r1"},
+        })
+        self.batch_output = "<\n>\n"
+        self.dashboard.sync()
+        status = {pkg["name"]: pkg["update_available"] for pkg in self.dashboard.catalog()["packages"]}
+        self.assertEqual(status, {"curl": False, "htop": True, "kernel": False, "nano": False})
+        self.assertEqual(len(self.remote_calls), 1)
+        self.assertIn("apk version --test", self.remote_calls[0][2])
+        self.assertEqual(self.remote_calls[0][-4:], ["0.9-r1", "1.0-r1", "2.0-r1", "1.0-r1"])
+        self.dashboard.sync()
+        self.assertEqual(len(self.remote_calls), 1)
+
+    def test_catalog_does_not_offer_updates_when_native_comparison_is_incomplete(self):
+        self.installed["htop"] = {"version": "0.9-r1"}
+        self.batch_output = "unexpected\n"
+        self.dashboard.sync()
+        htop = next(pkg for pkg in self.dashboard.catalog()["packages"] if pkg["name"] == "htop")
+        self.assertFalse(htop["update_available"])
+
+    def test_update_review_reports_failed_comparison_as_retryable(self):
+        self.installed["htop"] = {"version": "0.9-r1"}
+        self.batch_output = "unexpected\n"
+        status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+        self.assertEqual(status, 503)
+        self.assertIn("Refresh", body["message"])
+        self.batch_output = ">\n"
+        status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+        self.assertEqual(status, 400)
+        self.assertIn("no newer version", body["message"])
+
+    def test_world_metadata_distinguishes_requested_and_supporting_packages(self):
+        self.installed.update({
+            "htop": {"version": "1.0-r1", "depends": ["libc"]},
+            "libc": {"version": "1"},
+        })
+        self.dashboard.profile = lambda: ["htop"]
+        self.dashboard.sync()
+        packages = {p["name"]: p for p in self.dashboard.catalog()["packages"]}
+        self.assertTrue(packages["htop"]["requested"])
+        self.assertFalse(packages["libc"]["requested"])
+        self.assertEqual(packages["htop"]["installed_depends"], ["libc"])
+        self.dashboard.profile = lambda: (_ for _ in ()).throw(OSError("unavailable"))
+        self.dashboard.sync()
+        self.assertTrue(all(p["requested"] is None for p in self.dashboard.catalog()["packages"]))
+
+    def test_review_counts_shared_dependencies_once_and_rejects_duplicate_actions(self):
+        self.available.update({
+            "nano": {"version": "1", "installed-size": 20},
+            "libc": {"version": "1", "installed-size": 30},
+            "libhelper": {"version": "1", "installed-size": 10},
+        })
+        self.free = 160
+        self.plan = ("(1/4) Installing libc (1)\n(2/4) Installing libhelper (1)\n"
+                     "(3/4) Installing htop (1.0-r1)\n(4/4) Installing nano (1)\n")
+        status, body = self.dashboard.review({"names": ["htop", "nano"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["size"], 160)
+        self.assertEqual({c["name"] for c in body["changes"] if not c["requested"]},
+                         {"libc", "libhelper"})
+        self.plan += "(5/5) Installing libc (1)\n"
+        self.assertEqual(self.dashboard.review({"names": ["htop", "nano"]})[0], 422)
+
+    def test_rejects_preview_when_package_will_not_fit(self):
+        self.free = 99
+        status, body = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 422)
+        self.assertIn("storage", body["message"])
+        self.assertIsNone(self.dashboard.preview)
+
+    def test_rechecks_free_storage_before_install(self):
+        status, body = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        self.free = 50
+        status, body = self.dashboard.install({"id": body["id"]})
+        self.assertEqual(status, 409)
+        self.assertIn("storage", body["message"])
+        self.assertTrue(all("--simulate" in call for call in self.remote_calls))
+
+    def test_explicit_upgrade_reviews_a_single_pinned_newer_version(self):
+        self.installed["htop"] = {"version": "0.9-r1"}
+        self.plan = "(1/1) Upgrading htop (0.9-r1 -> 1.0-r1)\n"
+        status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["changes"][0]["action"], "Upgrading")
+        self.assertEqual(body["size"], 100)
+        self.assertEqual(self.remote_calls[0][-2:], ["0.9-r1", "1.0-r1"])
+        self.assertEqual(self.remote_calls[1][-1], "htop=1.0-r1")
+        self.assertIn("--simulate", self.remote_calls[1])
+
+    def test_upgrade_rejects_older_feed_version_before_transaction(self):
+        self.installed["htop"] = {"version": "2.0-r1"}
+        self.comparison = ">"
+        status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+        self.assertEqual(status, 400)
+        self.assertIn("newer", body["message"])
+        self.assertEqual(len(self.remote_calls), 1)
+        self.assertIsNone(self.dashboard.preview)
+
+    def test_upgrade_rejects_a_multi_package_request(self):
+        self.installed["htop"] = {"version": "0.9-r1"}
+        self.available["nano"] = {"version": "1.0-r1"}
+        status, body = self.dashboard.review({"names": ["htop", "nano"], "upgrade": True})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.remote_calls, [])
+
+    def test_upgrade_rejects_unexpected_rollback_or_removal(self):
+        self.installed["htop"] = {"version": "0.9-r1"}
+        for action in ("Purging", "Downgrading"):
+            with self.subTest(action=action):
+                self.plan = f"(1/2) {action} dependency (2.0-r1)\n(2/2) Upgrading htop (0.9-r1 -> 1.0-r1)\n"
+                status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+                self.assertEqual(status, 422)
+                self.assertIsNone(self.dashboard.preview)
+
+    def test_install_refuses_unexpected_removals_or_missing_requested_package(self):
+        for plan in ("(1/2) Purging dependency (1.0-r1)\n(2/2) Installing htop (1.0-r1)\n",
+                     "(1/1) Installing kernel (1.0-r1)\n", "OK: no changes"):
+            with self.subTest(plan=plan):
+                self.plan = plan
+                status, _ = self.dashboard.review({"names": ["htop"]})
+                self.assertEqual(status, 422)
+                self.assertIsNone(self.dashboard.preview)
+
+    def test_firmware_identity_change_blocks_review(self):
+        self.dashboard.verify_identity = lambda: False
+        with self.assertRaisesRegex(RuntimeError, "firmware changed"):
+            self.dashboard.review({"names": ["htop"]})
+        self.assertFalse(self.dashboard.connected)
+        self.assertEqual(self.remote_calls, [])
+
+    def test_unreviewed_inventory_change_is_not_success(self):
+        status, preview = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                kwargs["on_output"](self.plan)
+                self.installed = {**self.installed, "htop": {"version": "1.0-r1"},
+                                  "unexpected": {"version": "1"}}
+                return 0
+            return self.remote(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": preview["id"]})
+        self.assertEqual(status, 202)
+        self.assertFalse(job["success"])
+
+    def test_lost_apk_exit_cannot_be_cleared_by_inventory_refresh(self):
+        status, preview = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        original = self.remote
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                kwargs["on_output"](self.plan)
+                self.installed = {**self.installed, "htop": {"version": "1.0-r1"}}
+                return 255
+            return original(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": preview["id"]})
+        self.assertEqual(status, 202)
+        self.assertEqual(job["state"], "unverified")
+        self.assertIsNone(job["success"])
+        status, catalog = self.dashboard.refresh_catalog()
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["job"]["state"], "unverified")
+        self.assertEqual(self.dashboard.review({"names": ["htop"]})[0], 409)
+
+    def test_successful_apk_is_unverified_until_inventory_can_be_read(self):
+        status, preview = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        current = {"kernel": self.installed["kernel"], "htop": {"version": "1.0-r1"}}
+        installed_calls = []
+
+        def inventory():
+            if not installed_calls:
+                return self.installed
+            if len(installed_calls) == 1:
+                raise subprocess.TimeoutExpired("ssh", 90)
+            return current
+
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                installed_calls.append(args)
+                kwargs["on_output"](self.plan)
+                return 0
+            return self.remote(args, **kwargs)
+
+        self.dashboard.refresh = inventory
+        self.dashboard.remote = remote
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": preview["id"]})
+        self.assertEqual(status, 202)
+        self.assertEqual(job["preview_id"], preview["id"])
+        self.assertEqual(job["apk_exit"], 0)
+        self.assertEqual(job["state"], "unverified")
+        self.assertIsNone(job["success"])
+
+        self.dashboard.refresh = lambda: current
+        status, catalog = self.dashboard.refresh_catalog()
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["job"]["state"], "finished")
+        self.assertTrue(catalog["job"]["success"])
+        self.assertEqual(len(installed_calls), 1)
+
+    def test_plan_expiration_rejects_execution(self):
+        status, plan = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        self.dashboard.preview["expires"] = 0
+        self.assertEqual(self.dashboard.install({"id": plan["id"]})[0], 409)
+        self.assertEqual(len(self.remote_calls), 1)
+
+    def test_duplicate_submission_and_truncated_log(self):
+        status, plan = self.dashboard.review({"names": ["htop"]})
+        self.assertEqual(status, 200)
+        calls = []
+        original = self.remote
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                calls.append(args)
+                kwargs["on_output"]("(1/1) Installing ")
+                kwargs["on_output"]("htop (1.0-r1)\n")
+                kwargs["on_output"]("x" * 270000 + "\n")
+                self.installed["htop"] = {"version": "1.0-r1"}
+                return 0
+            return original(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": plan["id"]})
+        self.assertEqual(status, 202)
+        self.assertTrue(job["success"])
+        self.assertNotIn("Installing", job["output"])
+        status, duplicate = self.dashboard.install({"id": plan["id"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(job["id"], duplicate["id"])
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_sync_preserves_catalog_snapshot(self):
+        self.installed["htop"] = {"version": "1.0-r1"}
+        self.dashboard.resources = lambda: (_ for _ in ()).throw(OSError("lost"))
+        with self.assertRaises(OSError):
+            self.dashboard.sync()
+        catalog = self.dashboard.catalog()
+        self.assertFalse(catalog["connected"])
+        self.assertIsNone(next(p for p in catalog["packages"] if p["name"] == "htop")["installed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
