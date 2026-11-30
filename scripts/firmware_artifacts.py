@@ -114,17 +114,29 @@ def validate_sqm_feed(packages, installed):
         raise ValueError("Optional SQM/autorate packages unexpectedly installed: " + ", ".join(sorted(bundled)))
 
 
+def verify_simulated_inventory(output, required):
+    """Check concrete installs from APK's empty-root simulation, not virtual provides."""
+    selected = dict(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$',
+                               output, re.MULTILINE))
+    missing = sorted(name for name, version in required.items()
+                     if name not in selected or (version is not None and selected[name] != version))
+    if missing:
+        raise ValueError("APK simulation omitted required concrete packages or versions: "
+                         + ", ".join(missing))
+
+
 def verify_sqm_dependencies(apk, root, index, architecture, installed):
     """Resolve the optional stack offline, preserving every base package version."""
-    options = (apk, '--quiet', '--root', root, '--keys-dir', 'etc/apk/keys',
+    options = (apk, '--root', root, '--keys-dir', 'etc/apk/keys',
                '--arch', architecture, '--repositories-file', '/dev/null',
-               '--no-network', '--no-scripts', '--usermode')
+               '--no-network', '--no-scripts', '--usermode', '--progress=no')
     command(*options, 'add', '--initdb')
     constraints = [f'{name}={version}' for name, (version, _) in sorted(installed.items())]
-    # An empty simulated root with the exact base inventory constrained is
-    # sufficient for dependency closure; no target binaries or scripts run.
-    command(*options, '--repository', index.as_uri(), 'add', '--simulate',
-            *constraints, 'luci-app-sqm', 'tc-tiny', 'bash', 'fping')
+    requested = ('luci-app-sqm', 'tc-tiny', 'bash', 'fping')
+    output = command(*options, '--repository', index.as_uri(), 'add', '--simulate',
+                     *constraints, *requested, text=True)
+    verify_simulated_inventory(output, dict.fromkeys(requested) |
+                               {name: version for name, (version, _) in installed.items()})
 
 
 def sysupgrade_metadata(path: Path) -> dict:

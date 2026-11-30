@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from firmware_artifacts import command, output_json, safe_file
+from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
 from release_storage import build_root, cleanup
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
@@ -590,11 +590,11 @@ def simulate_install(apk, architecture, baseline, supplement, package, *, initia
     # private, empty user-mode root first, without repositories or scripts.
     # Then solve dependencies offline against the two signed indexes.
     options = (*apk, "--arch", architecture, "--repositories-file", "/dev/null",
-               "--no-network", "--no-scripts", "--usermode")
+               "--no-network", "--no-scripts", "--usermode", "--progress=no")
     if initialize:
         command(*options, "add", "--initdb")
-    command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
-            "add", "--simulate", *constraints, package)
+    return command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
+                   "add", "--simulate", *constraints, package, text=True)
 
 
 def resolved_packages(apk, architecture, baseline, supplement, package):
@@ -670,8 +670,10 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
         # different kernel or removal of a base package. A deliberate update
         # to a base package is still supported.
         constraints = base_package_constraints(installed, expected["kernel"])
-        simulate_install(apk, expected["architecture"], baseline, index, constraint,
-                         initialize=False, constraints=constraints)
+        output = simulate_install(apk, expected["architecture"], baseline, index, constraint,
+                                  initialize=False, constraints=constraints)
+        verify_simulated_inventory(output, dict.fromkeys(installed) |
+                                   {"kernel": expected["kernel"], args.package: selected[0]["version"]})
         output_json(result / "firmware.json", {"tag": tag, "build": expected,
                                              "assets": {path.name: digest(path) for path in result.iterdir()}})
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)

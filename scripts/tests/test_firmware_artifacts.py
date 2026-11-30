@@ -10,7 +10,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed, verify_sqm_dependencies
+from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed, verify_simulated_inventory, verify_sqm_dependencies
 from kernel_capabilities import REQUIRED
 
 
@@ -46,7 +46,12 @@ class FirmwareArtifactTests(unittest.TestCase):
 
     def test_sqm_solver_is_offline_and_preserves_base_versions(self):
         from unittest.mock import patch
-        with patch("firmware_artifacts.command") as command:
+        output = "\n".join(
+            f"({i}/6) Installing {name} ({version})"
+            for i, (name, version) in enumerate(
+                [("kernel", "6.18.65~abcd-r1"), ("libc", "1.2.6-r5"),
+                 ("luci-app-sqm", "1"), ("tc-tiny", "1"), ("bash", "1"), ("fping", "1")], 1))
+        with patch("firmware_artifacts.command", return_value=output) as command:
             verify_sqm_dependencies("apk", Path("/tmp/root"), Path("/tmp/feed/packages.adb"),
                                     "aarch64_cortex-a53", {"kernel": ("6.18.65~abcd-r1", "aarch64_cortex-a53"),
                                                            "libc": ("1.2.6-r5", "aarch64_cortex-a53")})
@@ -58,6 +63,18 @@ class FirmwareArtifactTests(unittest.TestCase):
         self.assertIn("kernel=6.18.65~abcd-r1", solve)
         self.assertIn("libc=1.2.6-r5", solve)
         self.assertEqual(solve[-4:], ("luci-app-sqm", "tc-tiny", "bash", "fping"))
+
+    def test_simulation_rejects_virtual_replacements_and_wrong_versions(self):
+        required = {"kernel": "6.18.65~abcd-r1", "dnsmasq": None, "controller": "1"}
+        output = "( 1/3) Installing kernel (6.18.65~abcd-r1)\n( 2/3) Installing dnsmasq (3)\n( 3/3) Installing controller (1)\n"
+        verify_simulated_inventory(output, required)
+        for old, new, missing in (("dnsmasq (3)", "other-provider (3)", "dnsmasq"),
+                                  ("kernel (6.18.65~abcd-r1)", "kernel (wrong)", "kernel"),
+                                  ("controller (1)", "controller (2)", "controller")):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                verify_simulated_inventory(output.replace(old, new), required)
+        with self.assertRaises(ValueError):
+            verify_simulated_inventory("OK: 1 MiB in 3 packages", required)
 
     def test_installed_kernel_identity_preserves_complete_abi(self):
         database = 'P:kernel\nV:6.18.65~012345abcdef-r1\nA:aarch64_cortex-a53\n\n'
