@@ -579,15 +579,32 @@ def unique_recipe_overrides(source, overrides):
     """One replacement per native recipe directory, even for split packages."""
     unique = {}
     destinations = {}
+    known_replacements = set()
+    pending = []
     for name, replacement in overrides.items():
         existing = package_recipe(source, name, allow_missing=True)
-        destination = (source / existing if existing else source / "package/jidu6111-local" / name).resolve()
         replacement = replacement.resolve(strict=True)
+        if not existing:
+            pending.append((name, replacement))
+            continue
+        destination = (source / existing).resolve()
         if destination in destinations:
             if destinations[destination] != replacement:
                 raise ValueError(f"Conflicting overrides for the same OpenWrt recipe: {name}")
             continue
         destinations[destination] = replacement
+        known_replacements.add(replacement)
+        unique[name] = replacement
+    # New split packages sharing one external directory must be scanned once.
+    # Prefer an existing native destination when a new split package shares it.
+    for name, replacement in pending:
+        if replacement in known_replacements:
+            continue
+        destination = (source / "package/jidu6111-local" / name).resolve()
+        if destination in destinations and destinations[destination] != replacement:
+            raise ValueError(f"Conflicting overrides for the same OpenWrt recipe: {name}")
+        destinations[destination] = replacement
+        known_replacements.add(replacement)
         unique[name] = replacement
     return unique
 

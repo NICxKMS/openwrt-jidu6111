@@ -390,6 +390,25 @@ class PackageBuildTests(unittest.TestCase):
             self.assertEqual(unique_recipe_overrides(source, {"curl": a, "libcurl": a, "new-tool": b}),
                              {"curl": a, "new-tool": b})
 
+    def test_new_split_packages_share_one_replacement(self):
+        from package_build import unique_recipe_overrides
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sdk"
+            (source / "tmp").mkdir(parents=True)
+            (source / "tmp/.packageinfo").write_text("")
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            self.assertEqual(unique_recipe_overrides(source, {"suite": a, "helper": a, "other": b}),
+                             {"suite": a, "other": b})
+            (source / "package/suite").mkdir(parents=True)
+            (source / "package/suite/Makefile").touch()
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/suite/Makefile\nPackage: suite\n")
+            self.assertEqual(unique_recipe_overrides(source, {"helper": a, "suite": a}),
+                             {"suite": a})
+
     def test_multiple_new_recipes_have_distinct_sdk_paths(self):
         from package_build import replace_recipe
         with tempfile.TemporaryDirectory() as directory:
