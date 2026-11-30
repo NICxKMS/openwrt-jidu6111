@@ -23,7 +23,7 @@ index 7c531cefbc..3adedc214d 100644
 +	  Runtime collection remains disabled until explicitly requested.
 +
  config KERNEL_PSI
-@@ -888,2 +906,11 @@ config KERNEL_STACKDEPOT_MAX_FRAMES
+@@ -888,2 +906,15 @@ config KERNEL_STACKDEPOT_MAX_FRAMES
  
 +config KERNEL_MEM_ALLOC_PROFILING
 +	bool "Enable kernel memory allocation profiling"
@@ -32,6 +32,10 @@ index 7c531cefbc..3adedc214d 100644
 +
 +config KERNEL_MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT
 +	bool "Enable kernel memory allocation profiling at boot"
++	depends on KERNEL_MEM_ALLOC_PROFILING
++
++config KERNEL_MEM_ALLOC_PROFILING_DEBUG
++	bool "Enable allocation profiler debugging"
 +	depends on KERNEL_MEM_ALLOC_PROFILING
 +
  config KERNEL_PROC_PAGE_MONITOR
