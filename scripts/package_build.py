@@ -510,9 +510,15 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     external_recipes = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
     if external_recipes:
         run("make", "prepare-tmpinfo")
-        for name, path in unique_recipe_overrides(source, external_recipes).items():
+        overrides = unique_recipe_overrides(source, external_recipes)
+        # New local recipes are discovered by native defconfig below. Only
+        # replacements of known recipes can invalidate the linked feed indexes.
+        refresh = any(package_recipe(source, name, allow_missing=True)
+                      for name in overrides)
+        for name, path in overrides.items():
             replace_recipe(source, recipes, name, path)
-        prepare_feeds()
+        if refresh:
+            prepare_feeds()
     symbol = f"CONFIG_PACKAGE_{args.package}"
     with (source / ".config").open("w") as config:
         config.write(f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"

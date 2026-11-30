@@ -78,7 +78,7 @@ make package PACKAGE=luci-app-adguardhome CHANNEL=development \
 
 Use `CHANNEL=stable` for the production build, or `TAG` to select its exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed packages a new version or release; custom LuCI recipes need an explicit package version. Prepare required supplements before installing the target firmware.
 
-If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. For example, after reviewing and pinning an upstream controller and its companion recipe:
+If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. Entirely new local recipes use native package metadata regeneration without a redundant feed refresh. Replacing a previously indexed recipe still refreshes the feed indexes. For example, after reviewing and pinning an upstream controller and its companion recipe:
 
 ```sh
 python3 -B scripts/package_build.py build --channel development --jobs 8 \
