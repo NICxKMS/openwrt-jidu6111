@@ -432,7 +432,12 @@ def compile_package(args):
             if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
                 print("Space advisory: SDK extraction may require additional disk space; live reserve protection remains active.",
                       file=sys.stderr)
-            build_supplement(args, sdk, staging, tag, expected, feed, key, public)
+            buildinfo = json.loads(safe_file(manifest.parent, document["build"]["buildinfo"]).read_text())
+            installed = buildinfo["installed_packages"]
+            if installed["dual-band"] != installed["wcss-off"]:
+                raise ValueError("The release radio profiles have different package inventories")
+            build_supplement(args, sdk, staging, tag, expected, feed, key, public,
+                             installed=installed["dual-band"])
 
 
 def native_environment():
@@ -448,7 +453,7 @@ def native_environment():
     return env
 
 
-def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed):
     source = staging / "openwrt"
     source.mkdir()
     recipes = staging / "recipes"
@@ -514,7 +519,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     files = sorted((source / "bin").rglob("*.apk"))
     if not files:
         raise ValueError("The package build did not produce any APKs")
-    build_feed(args, source, staging, tag, expected, feed, key, public, files)
+    build_feed(args, source, staging, tag, expected, feed, key, public, files, installed=installed)
 
 
 def package_recipe(source, name, *, allow_missing=False):
@@ -580,7 +585,7 @@ def replace_recipe(source, recipes, name, replacement):
     (destination / "Makefile").touch()
 
 
-def simulate_install(apk, architecture, baseline, supplement, package, *, initialize=True):
+def simulate_install(apk, architecture, baseline, supplement, package, *, initialize=True, constraints=()):
     # APK's --simulate cannot create the initial database. Initialize a
     # private, empty user-mode root first, without repositories or scripts.
     # Then solve dependencies offline against the two signed indexes.
@@ -589,7 +594,7 @@ def simulate_install(apk, architecture, baseline, supplement, package, *, initia
     if initialize:
         command(*options, "add", "--initdb")
     command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
-            "add", "--simulate", package)
+            "add", "--simulate", *constraints, package)
 
 
 def resolved_packages(apk, architecture, baseline, supplement, package):
@@ -605,7 +610,14 @@ def resolved_packages(apk, architecture, baseline, supplement, package):
     return {(entry["name"], entry["version"], entry["arch"]) for entry in entries}
 
 
-def build_feed(args, source, staging, tag, expected, feed, key, public, files):
+def base_package_constraints(installed, kernel):
+    if installed.get("kernel", [None])[0] != kernel:
+        raise ValueError("Base package inventory differs from the selected release kernel")
+    return tuple(f"kernel={kernel}" if name == "kernel" else name
+                 for name in sorted(installed))
+
+
+def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed):
     canonical = staging / "canonical"
     extract_feed(feed, canonical)
     root = staging / "apk-root"
@@ -653,6 +665,13 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files):
             command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
             command(*apk, "verify", index)
             simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
+        # The final subset must coexist with the entire base image, not just
+        # resolve in an empty root. Allow compatible upgrades, but never a
+        # different kernel or removal of a base package. A deliberate update
+        # to a base package is still supported.
+        constraints = base_package_constraints(installed, expected["kernel"])
+        simulate_install(apk, expected["architecture"], baseline, index, constraint,
+                         initialize=False, constraints=constraints)
         output_json(result / "firmware.json", {"tag": tag, "build": expected,
                                              "assets": {path.name: digest(path) for path in result.iterdir()}})
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)

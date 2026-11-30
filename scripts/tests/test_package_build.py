@@ -145,6 +145,26 @@ class PackageBuildTests(unittest.TestCase):
         self.assertIn(baseline.as_uri(), second)
         self.assertIn(supplement.as_uri(), second)
 
+    def test_supplement_can_coexist_with_base_without_replacing_kernel(self):
+        from unittest.mock import patch
+        from package_build import base_package_constraints, simulate_install
+        kernel = self.dev["kernel"]
+        installed = {"kernel": [kernel, self.dev["architecture"]],
+                     "libc": ["1.2.6-r5", self.dev["architecture"]],
+                     "dnsmasq": ["2.93-r13", self.dev["architecture"]]}
+        constraints = base_package_constraints(installed, kernel)
+        self.assertEqual(constraints, ("dnsmasq", f"kernel={kernel}", "libc"))
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            base_package_constraints(installed, "wrong")
+        with patch("package_build.command") as command:
+            simulate_install(("apk", "--root", "/private/root"), self.dev["architecture"],
+                             Path("/private/base.adb"), Path("/private/extra.adb"),
+                             "sqm-autorate=1", initialize=False, constraints=constraints)
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.args[-5:], ("--simulate", *constraints, "sqm-autorate=1"))
+        self.assertIn("--no-network", command.call_args.args)
+        self.assertIn("--no-scripts", command.call_args.args)
+
     def test_native_solver_returns_concrete_selected_versions(self):
         from unittest.mock import patch
         from package_build import resolved_packages
