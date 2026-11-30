@@ -45,8 +45,10 @@ The seven canonical assets are:
 | `jidu6111-dual-band-initramfs.itb` | Dual-band recovery/RAM boot |
 | `jidu6111-wcss-off-initramfs.itb` | 5 GHz-only recovery/RAM boot |
 | `jidu6111-feed.tar.gz` | Shared signed APK feed |
-| `jidu6111-buildinfo.json` | Pinned inputs, compiler, resolved configs and package inventories |
+| `jidu6111-buildinfo.json` | Pinned inputs, compiler, resolved configs, kernel capability assertions and package inventories |
 | `release-manifest.json` | Artifact digests, build identity, compatibility and verification status |
+
+Published candidates for this configuration must carry both the resolved Linux configuration and its kernel capability assertions. Missing or inconsistent metadata fails publication verification explicitly. Do not modify a verified artifact set to satisfy this check; build a new candidate with an unused tag. Existing offline recovery assets remain subject to their original manifest and digest checks.
 
 The SDK is retained locally by build ID. Record known issues and actual hardware coverage in release notes.
 

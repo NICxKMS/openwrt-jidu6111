@@ -49,3 +49,13 @@ class KernelCapabilitiesTests(unittest.TestCase):
         info["kernel_capabilities"]["CONFIG_MEM_ALLOC_PROFILING"] = "n"
         with self.assertRaisesRegex(ValueError, "differs"):
             check_kernel_metadata(info)
+
+    def test_metadata_missing_both_fields(self):
+        with self.assertRaisesRegex(ValueError, "resolved_kernel_config, kernel_capabilities"):
+            check_kernel_metadata({})
+
+    def test_metadata_invalid_types(self):
+        for info in (None, [], {"resolved_kernel_config": None, "kernel_capabilities": {}},
+                     {"resolved_kernel_config": self.config(), "kernel_capabilities": []}):
+            with self.subTest(info=info), self.assertRaises(ValueError):
+                check_kernel_metadata(info)

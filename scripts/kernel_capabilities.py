@@ -50,8 +50,16 @@ def check_kernel_config(text):
 
 def check_kernel_metadata(info):
     """Require the capability contract in every newly verified artifact set."""
-    if check_kernel_config(info["resolved_kernel_config"]) != info.get("kernel_capabilities"):
-        raise ValueError("Kernel capability metadata is missing or differs from the resolved configuration")
+    if not isinstance(info, dict):
+        raise ValueError("Build information must be an object")
+    required_fields = ("resolved_kernel_config", "kernel_capabilities")
+    missing = [field for field in required_fields if field not in info]
+    if missing:
+        raise ValueError("Kernel capability metadata is missing: " + ", ".join(missing))
+    if not isinstance(info["resolved_kernel_config"], str) or not isinstance(info["kernel_capabilities"], dict):
+        raise ValueError("Kernel capability metadata has invalid types")
+    if check_kernel_config(info["resolved_kernel_config"]) != info["kernel_capabilities"]:
+        raise ValueError("Kernel capability metadata differs from the resolved configuration")
 
 
 if __name__ == "__main__":
