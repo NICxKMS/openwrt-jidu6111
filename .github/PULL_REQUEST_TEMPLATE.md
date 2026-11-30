@@ -1,13 +1,22 @@
-## Change
+## Change and scope
 
-Describe the purpose and resulting behavior. Identify affected firmware, tooling, package or documentation contracts.
+Problem, concrete behavior change, affected contracts, and intentionally excluded work.
+
+## PR structure
+
+- Base / immediate parent: `main` unless a genuine dependency requires a stack.
+- Related or dependent PRs (including other repository), merge/review order:
+- Supersedes (if applicable): link old PRs and record old head identities, actual diff/feature/test preservation evidence, and any intentional changes. Retain branches and discussion.
+- Explain why this is a separate PR rather than an update to an existing one.
 
 ## Verification
 
-List the actual checks and results, with variant/build identity where applicable. Distinguish fixtures, native builds, artifact verification and physical-router evidence.
+Exact tested commit(s), commands and results. List failures, skips, pending CI and untested acceptance gates explicitly. Distinguish fixtures, local tests, built artifacts, hosted services and physical-router evidence.
 
-## Compatibility and recovery
+## Compatibility, rollout and recovery
 
-Describe package, kernel ABI, image, trust, configuration and recovery implications. State limitations and required maintainer actions.
+Firmware profiles, kernel ABI, source pins, signed feed/package identity, configuration, build/cache implications and recovery instructions.
 
-Keep secrets and private telemetry outside Git. Update the relevant documentation and patch inventory when applicable.
+## Remaining work and maintainer actions
+
+List blockers, required acceptance and decisions. Update this description when the head, scope, dependency or evidence changes. Keep credentials and private telemetry outside Git. Keep draft; no merge, publication, deployment or router changes without explicit maintainer approval.
