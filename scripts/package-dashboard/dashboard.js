@@ -305,7 +305,7 @@ function logView(parent, output) {
 function renderTransaction() {
   const content=$("transaction-content");
   if(state.page!=="transactions")return;
-  const plan=state.preview, job=state.viewed||state.job;
+  const plan=state.preview, job=state.viewed?.id===state.job?.id ? state.job : state.viewed||state.job;
   const oldLog=content.querySelector(".apk-log")?.open;
   const oldDependencies=content.querySelector(".dependency-plan")?.open;
   const focused = content.contains(document.activeElement) ? document.activeElement.textContent : null;
@@ -376,7 +376,7 @@ function renderTransaction() {
     if(job.state==="unverified"){const b=button("Refresh verification",refresh,"primary");b.disabled=state.busy;actions.append(b);}
     content.append(actions);
     if(job.success&&!running)for(const name of job.names){
-      const feature=featured[name];if(!feature?.note)continue;
+      const feature=featured[name];if(!feature?.note&&!feature?.path)continue;
       const next=node("p",feature.note,"notice");
       if(feature.path){const link=node("a"," "+feature.label+" ↗");link.href=routerUrl(feature.path);link.target="_blank";link.rel="noopener noreferrer";next.append(link);}
       content.append(next);

@@ -69,14 +69,14 @@ Before upgrading, export the package list using the dashboard. Back up service s
 
 ## Build packages without rebuilding firmware
 
-Choose the managed channel and an existing signing key. Use a new output directory with an existing parent:
+Choose the managed channel and the firmware maintainer’s EC private signing key whose public-key fingerprint matches the selected firmware. Use a new output directory with an existing parent:
 
 ```sh
 make package PACKAGE=luci-app-adguardhome CHANNEL=development \
   SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks
 ```
 
-Use `CHANNEL=stable` for the production build, or `TAG` to select its exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed packages a new version or release; custom LuCI recipes need an explicit package version. Prepare required supplements before installing the target firmware.
+Use `CHANNEL=stable` for the production build or `CHANNEL=development` for the candidate. Optionally specify `TAG` alongside the required `CHANNEL` to select an exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed packages a new version or release; custom LuCI recipes need an explicit package version. Prepare required supplements before installing the target firmware.
 
 The builder selects the exact firmware build ID and corresponding SDK, or reconstructs the SDK from the release's pinned source and configuration when necessary. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
 

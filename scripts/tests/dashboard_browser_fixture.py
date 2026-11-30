@@ -29,7 +29,7 @@ available = {
     "tc-full": {"version": "1.0-r1", "installed-size": 20000, "depends": ["fixture-034"]},
     "htop": {"version": "2.0-r1", "installed-size": 120000},
     "luci-app-nicx-telemetry": {"version": "1.0-r1", "installed-size": 50000},
-    "luci-app-adblock-fast": {"version": "1.0-r1", "installed-size": 60000},
+    "luci-app-nlbwmon": {"version": "1.0-r1", "installed-size": 60000},
     "luci-proto-wireguard": {"version": "1.0-r1", "installed-size": 30000},
     **{f"fixture-{i:03}": {"version": "1.0-r1", "installed-size": 1024*i, "description": "Synthetic test package"} for i in range(35)},
 }
@@ -54,7 +54,7 @@ def remote(args, **kwargs):
     if "on_output" in kwargs:
         for line in lines:
             kwargs["on_output"](line)
-            time.sleep(.15)
+            time.sleep(.15 if os.environ.get("FAST_TRANSACTION") == "1" else .75)
         for name in names:
             installed[name] = {"version": available[name]["version"]}
         requested.update(roots)

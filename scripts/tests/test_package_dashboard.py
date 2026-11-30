@@ -62,6 +62,17 @@ class PackageDashboardTests(unittest.TestCase):
         htop = next(pkg for pkg in self.dashboard.catalog()["packages"] if pkg["name"] == "htop")
         self.assertFalse(htop["update_available"])
 
+    def test_update_review_reports_failed_comparison_as_retryable(self):
+        self.installed["htop"] = {"version": "0.9-r1"}
+        self.batch_output = "unexpected\n"
+        status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+        self.assertEqual(status, 503)
+        self.assertIn("Refresh", body["message"])
+        self.batch_output = ">\n"
+        status, body = self.dashboard.review({"names": ["htop"], "upgrade": True})
+        self.assertEqual(status, 400)
+        self.assertIn("no newer version", body["message"])
+
     def test_world_metadata_distinguishes_requested_and_supporting_packages(self):
         self.installed.update({
             "htop": {"version": "1.0-r1", "depends": ["libc"]},
