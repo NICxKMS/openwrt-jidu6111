@@ -114,6 +114,46 @@ class PackageBuildTests(unittest.TestCase):
                 resolve_release(github, "stable", None, Path(directory))
         github.download.assert_not_called()
 
+    def test_invalid_signing_key_stops_before_buildinfo_and_feed_download(self):
+        from unittest.mock import Mock, patch
+        from package_build import resolve_release
+        github = Mock()
+        document = manifest_fixture()
+        github.tag_commit.return_value = document["source_commit"]
+        github.api.return_value = {"tag_name": "v1.0.0", "immutable": True,
+                                   "draft": False, "prerelease": False,
+                                   "body": "<!-- jidu6111-managed -->"}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            def fetch(_github, _release, target, name, _expected):
+                self.assertEqual(name, "release-manifest.json")
+                path = target / name
+                path.write_text(json.dumps(document))
+                return path
+            with patch("package_build.remote_assets", return_value={"release-manifest.json": {}}), \
+                 patch("package_build.download_asset", side_effect=fetch) as download:
+                with self.assertRaisesRegex(ValueError, "Signing key differs"):
+                    resolve_release(github, "stable", None, folder, key_sha256="0" * 64)
+                self.assertEqual(download.call_count, 1)
+
+    def test_invalid_external_inputs_fail_before_workspace_setup(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from package_build import compile_package
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(package="controller", recipe=str(root / "missing"),
+                                   dependency_recipe=[], jobs="8", key=root / "missing-key",
+                                   output=root / "output")
+            with patch("package_build.build_root") as workspace:
+                with self.assertRaises(FileNotFoundError):
+                    compile_package(args)
+                args.recipe = None
+                args.output.mkdir()
+                with self.assertRaisesRegex(ValueError, "OUTPUT must name"):
+                    compile_package(args)
+                workspace.assert_not_called()
+
     def test_never_republishes_existing_identity(self):
         new = {**self.package, "version": "1.0-r2"}
         self.assertEqual(list(compatible_entries([self.package, new], [self.package], self.dev)), [new])

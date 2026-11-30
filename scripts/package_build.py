@@ -306,7 +306,7 @@ def download_asset(github, release, directory, name, expected):
     return path
 
 
-def resolve_release(github, channel, tag, directory):
+def resolve_release(github, channel, tag, directory, *, key_sha256=None):
     if tag:
         if not TAGS[channel].fullmatch(tag):
             raise ValueError("TAG belongs to a different release channel")
@@ -329,7 +329,9 @@ def resolve_release(github, channel, tag, directory):
     document = json.loads(manifest.read_text())
     if document["schema"] != 1 or document["source_commit"] != commit:
         raise ValueError("Release manifest differs from its source tag")
-    identity(document)
+    expected = identity(document)
+    if key_sha256 is not None and key_sha256 != expected["key_sha256"]:
+        raise ValueError("Signing key differs from the selected firmware's APK trust")
     buildinfo = document["build"]["buildinfo"]
     if document["assets"][buildinfo] != assets[buildinfo]:
         raise ValueError("Build information differs from the published manifest")
@@ -389,9 +391,13 @@ def package_workspace(root):
 def compile_package(args):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
-    recipe_overrides(args.package, args.recipe, args.dependency_recipe)
+    for replacement in recipe_overrides(args.package, args.recipe, args.dependency_recipe).values():
+        validate_external_recipe(replacement)
     if not re.fullmatch(r"[1-9][0-9]{0,2}", args.jobs):
         raise ValueError("JOBS must be a positive integer below 1000")
+    args.output = args.output.parent.resolve(strict=True) / args.output.name
+    if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
+        raise ValueError("OUTPUT must name a new directory under an existing parent")
     key = args.key.resolve(strict=True)
     if not key.is_file() or key.stat().st_mode & 0o077:
         raise ValueError("Use a private EC signing key (chmod 600)")
@@ -404,7 +410,6 @@ def compile_package(args):
         raise ValueError("The build root must be private (chmod 700)")
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(root)):
         raise ValueError("Choose a simple Linux path for the package workspace")
-    args.output = args.output.parent.resolve(strict=True) / args.output.name
     for path in (key, args.output):
         if path.is_relative_to(root):
             relative = path.relative_to(root).parts
@@ -414,10 +419,9 @@ def compile_package(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         cleanup(root, apply=True, automatic=True)
         with package_workspace(root) as staging:
-            tag, manifest, document, feed = resolve_release(GitHub(REPO), args.channel, args.tag, staging)
+            tag, manifest, document, feed = resolve_release(
+                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(public).hexdigest())
             expected = identity(document)
-            if sha256(public).hexdigest() != expected["key_sha256"]:
-                raise ValueError("Signing key differs from the selected firmware's APK trust")
             if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
                 raise ValueError("OUTPUT must name a new directory under an existing parent")
             sdk = root / "sdk" / expected["build_id"]
@@ -588,15 +592,24 @@ def unique_recipe_overrides(source, overrides):
     return unique
 
 
+def validate_external_recipe(replacement):
+    replacement = replacement.resolve(strict=True)
+    makefile = replacement / "Makefile"
+    if makefile.is_symlink() or not makefile.is_file():
+        raise ValueError("RECIPE must be a directory containing a regular OpenWrt package Makefile")
+    text = makefile.read_text()
+    if LUCI_INCLUDE.search(text) and not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]", text, re.MULTILINE):
+        raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
+    return replacement
+
+
 def replace_recipe(source, recipes, name, replacement):
     """Replace an existing pinned recipe, or add one genuinely new recipe.
 
     The extracted SDK and recipe archive are private disposable scratch.
     Never write to the caller's source checkout or create duplicate names.
     """
-    replacement = replacement.resolve(strict=True)
-    if (replacement / "Makefile").is_symlink() or not (replacement / "Makefile").is_file():
-        raise ValueError("RECIPE must be a directory containing a regular OpenWrt package Makefile")
+    replacement = validate_external_recipe(replacement)
     existing = package_recipe(source, name, allow_missing=True)
     destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local" / name
     if not (destination.is_relative_to(recipes.resolve()) or destination.is_relative_to((source / "package").resolve())):
@@ -604,9 +617,6 @@ def replace_recipe(source, recipes, name, replacement):
     if destination == replacement or replacement.is_relative_to(destination) or destination.is_relative_to(replacement):
         raise ValueError("RECIPE overlaps the disposable SDK")
     local_luci = LUCI_INCLUDE.search((replacement / "Makefile").read_text())
-    if local_luci and not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]",
-                                    (replacement / "Makefile").read_text(), re.MULTILINE):
-        raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
     if existing:
         shutil.rmtree(destination)
     elif destination.exists() or destination.is_symlink():

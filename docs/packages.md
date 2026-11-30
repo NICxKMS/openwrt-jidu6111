@@ -87,7 +87,7 @@ python3 -B scripts/package_build.py build --channel development --jobs 8 \
   --dependency-recipe lua-vstruct=/trusted/recipes/lua-vstruct sqm-autorate
 ```
 
-This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
+Invalid local recipe paths and existing output directories are rejected before SDK preparation. The signing key must match the selected release manifest before its build information and feed are downloaded. This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
 
 The builder selects the exact firmware build ID and corresponding SDK, or reconstructs the SDK from the release's pinned source and configuration when necessary. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
 
