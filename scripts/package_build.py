@@ -499,7 +499,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     external_recipes = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
     if external_recipes:
         run("make", "prepare-tmpinfo")
-        for name, path in external_recipes.items():
+        for name, path in unique_recipe_overrides(source, external_recipes).items():
             replace_recipe(source, recipes, name, path)
         prepare_feeds()
     symbol = f"CONFIG_PACKAGE_{args.package}"
@@ -552,6 +552,23 @@ def recipe_overrides(package, recipe, dependencies):
             raise ValueError(f"Duplicate external recipe for {name}")
         result[name] = Path(path)
     return result
+
+
+def unique_recipe_overrides(source, overrides):
+    """One replacement per native recipe directory, even for split packages."""
+    unique = {}
+    destinations = {}
+    for name, replacement in overrides.items():
+        existing = package_recipe(source, name, allow_missing=True)
+        destination = (source / existing if existing else source / "package/jidu6111-local" / name).resolve()
+        replacement = replacement.resolve(strict=True)
+        if destination in destinations:
+            if destinations[destination] != replacement:
+                raise ValueError(f"Conflicting overrides for the same OpenWrt recipe: {name}")
+            continue
+        destinations[destination] = replacement
+        unique[name] = replacement
+    return unique
 
 
 def replace_recipe(source, recipes, name, replacement):

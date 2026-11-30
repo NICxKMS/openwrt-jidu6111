@@ -320,6 +320,26 @@ class PackageBuildTests(unittest.TestCase):
             with self.subTest(entries=entries), self.assertRaises(ValueError):
                 recipe_overrides("sqm-autorate", "/tmp/controller", entries)
 
+    def test_split_package_recipe_overrides_are_deduplicated_or_rejected(self):
+        from package_build import unique_recipe_overrides
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sdk"
+            recipe = source / "package/network/utils/curl"
+            recipe.mkdir(parents=True)
+            (recipe / "Makefile").touch()
+            (source / "tmp").mkdir()
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/network/utils/curl/Makefile\n"
+                "Package: curl\nPackage: libcurl\n")
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            with self.assertRaisesRegex(ValueError, "Conflicting overrides"):
+                unique_recipe_overrides(source, {"curl": a, "libcurl": b})
+            self.assertEqual(unique_recipe_overrides(source, {"curl": a, "libcurl": a, "new-tool": b}),
+                             {"curl": a, "new-tool": b})
+
     def test_multiple_new_recipes_have_distinct_sdk_paths(self):
         from package_build import replace_recipe
         with tempfile.TemporaryDirectory() as directory:
