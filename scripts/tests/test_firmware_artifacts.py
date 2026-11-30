@@ -50,6 +50,14 @@ class FirmwareArtifactTests(unittest.TestCase):
         ]
         validate_index(index, kernel, arch)
 
+    def test_build_rejects_invalid_verbosity_before_preparing_sources(self):
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "build-firmware.sh"), "--commit", "1" * 40,
+             "--output", "/nonexistent/output", "--signing-key", "/nonexistent",
+             "--verbosity", "anything"], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Build verbosity must be w", result.stderr)
+
     def test_build_refuses_to_replace_existing_output(self):
         revision = subprocess.check_output(['git', '-C', str(SCRIPTS.parent), 'rev-parse', 'HEAD'], text=True).strip()
         with tempfile.TemporaryDirectory() as temporary:

@@ -35,7 +35,7 @@ Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI lay
 | Setting | Value |
 | --- | --- |
 | Parallel jobs | 8 (`JOBS=N` overrides) |
-| Native logging | `V=w` (warnings visible; `V=s` for verbose diagnostics) |
+| Native logging | `V=w` (progress and warnings, no verbose compiler commands or per-package logs; explicitly use `V=s` for diagnostics) |
 | Local compiler cache | Enabled by `make configure` (`CCACHE=0` disables) |
 | Compiler cache policy | Content-based compiler identity, compression, 2 GB default limit |
 | Native intermediate retention | AUTOREMOVE enabled |
@@ -98,6 +98,8 @@ For a failure, inspect the first actionable diagnostic and retry with fewer jobs
 ```sh
 make build JOBS=1 V=s
 ```
+
+The same `V=s` override works with `make build-firmware` and `make package` (including channel-specific SDK builds); direct script calls accept `--verbosity s`. Without an override all three use warning mode. Do not enable persistent per-package logs.
 
 Keep the configuration, source commit, compiler identity, complete error context and disk/memory observations with bug reports. A successful build does not prove hardware functionality or reproducibility across independent builds.
 

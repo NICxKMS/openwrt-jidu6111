@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' 'Usage: scripts/build-firmware.sh --commit FULL_SHA --output NEW_DIR --signing-key FILE' \
-        '       [--jobs N]' \
+        '       [--jobs N] [--verbosity w|s] (default w; s for diagnostics)' \
         'JIDU6111_BUILD_ROOT controls the persistent workspace. Choose an output on the same disk.' \
         'Use CLEAN=1 for an independent build. Failed persistent builds can be resumed with the same inputs.'
 }
@@ -15,17 +15,18 @@ PATH=$(printf '%s' "$PATH" | command -p awk -v RS=: '/^\// && !/[[:space:]]/ { p
 export PATH
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-commit= output= key= jobs=8 package_metadata=
+commit= output= key= jobs=8 package_metadata= verbosity=w
 while (( $# )); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
-        --commit|--output|--signing-key|--jobs|--package-metadata)
+        --commit|--output|--signing-key|--jobs|--package-metadata|--verbosity)
             (( $# >= 2 )) || fail "Missing value for $1"
             case "$1" in
                 --commit) commit=$2 ;;
                 --output) output=$2 ;;
                 --signing-key) key=$2 ;;
                 --jobs) jobs=$2 ;;
+                --verbosity) verbosity=$2 ;;
                 --package-metadata) package_metadata=$(realpath -e -- "$2") ;;
             esac
             shift 2 ;;
@@ -35,6 +36,8 @@ done
 
 [[ $commit =~ ^[a-f0-9]{40}$ && -n $output && -n $key ]] || { usage >&2; exit 2; }
 [[ $jobs =~ ^[1-9][0-9]{0,2}$ ]] || fail 'Build jobs must be a positive integer up to 999.'
+[[ $verbosity == w || $verbosity == s ]] || fail 'Build verbosity must be w (warnings) or s (verbose diagnostics).'
+export V="$verbosity"
 [[ ! -e $output && ! -L $output ]] || fail "Output already exists: $output"
 output_parent=$(realpath -e -- "$(dirname -- "$output")")
 output="$output_parent/$(basename -- "$output")"
@@ -303,15 +306,15 @@ if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$openwrt/.config"; then
 fi
 if [[ -n $package_metadata ]]; then
     # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
-    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V=w prepare
-    "${guard[@]}" make -C "$openwrt" -j"$jobs" V=w package/system/apk/host/compile
-    "${guard[@]}" make -C "$openwrt" -j"$jobs" V=w package/kernel/linux/compile
+    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" prepare
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" package/system/apk/host/compile
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" package/kernel/linux/compile
     "${guard[@]}" python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
 else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
-"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V=w JIDU6111_NO_ROOTFS_CACHE=1
+"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" JIDU6111_NO_ROOTFS_CACHE=1
 [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'
 

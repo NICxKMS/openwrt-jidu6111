@@ -37,6 +37,7 @@ help:
 	  'make source feeds    Prepare pinned OpenWrt and package sources' \
 	  'make configure       Configure both radio variants. BUILD_RADIO=dual-band or wcss-off selects one.' \
 	  '                     Local ccache is enabled by default; use CCACHE=0 to disable it.' \
+	  '                     Builds show warnings by default; add V=s only for verbose diagnostics.' \
 	  'make menuconfig      Customize this local build' \
 	  'make download        Prefetch source archives' \
 	  'make build           Build the configured images and packages (JOBS=8 by default)' \
@@ -118,7 +119,7 @@ package: export OPENWRT_PACKAGE_CHANNEL = $(CHANNEL)
 package: export OPENWRT_PACKAGE_RECIPE = $(RECIPE)
 package:
 	@python3 -B scripts/package_build.py build --channel "$$OPENWRT_PACKAGE_CHANNEL" \
-	  --tag "$$JIDU_OP_TAG" --jobs "$(JOBS)" --key "$${JIDU_OP_SIGNING_KEY:?Set SIGNING_KEY}" \
+	  --tag "$$JIDU_OP_TAG" --jobs "$(JOBS)" --verbosity "$(V)" --key "$${JIDU_OP_SIGNING_KEY:?Set SIGNING_KEY}" \
 	  --output "$${JIDU_OP_OUTPUT:?Set OUTPUT to a new directory}" \
 	  --recipe "$$OPENWRT_PACKAGE_RECIPE" "$$OPENWRT_PACKAGE_NAME"
 else
@@ -171,7 +172,7 @@ export JIDU_OP_NOTES := $(NOTES)
 
 build-firmware:
 	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
-	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)"
+	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)"
 
 .PHONY: install-packages
 install-packages:

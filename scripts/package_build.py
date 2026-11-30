@@ -421,7 +421,7 @@ def compile_package(args):
                                     f"https://github.com/{REPO}.git", commit], check=True)
                 reconstruction = staging / "reconstructed"
                 subprocess.run(["bash", launcher, "--commit", expected["source_commit"], "--output", reconstruction,
-                                "--signing-key", key, "--jobs", args.jobs, "--package-metadata", manifest], check=True)
+                                "--signing-key", key, "--jobs", args.jobs, "--verbosity", args.verbosity, "--package-metadata", manifest], check=True)
                 with sdk_lock(sdk.parent):
                     # A release build may have produced the same SDK meanwhile.
                     if not sdk.exists():
@@ -505,7 +505,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
         raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
     recipe = package_recipe(source, args.package)
     run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
-        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", "V=w", f"{recipe}/compile")
+        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", f"V={args.verbosity}", f"{recipe}/compile")
     files = sorted((source / "bin").rglob("*.apk"))
     if not files:
         raise ValueError("The package build did not produce any APKs")
@@ -777,6 +777,7 @@ def main():
     build.add_argument("--channel", choices=("stable", "development"), required=True)
     build.add_argument("--tag")
     build.add_argument("--jobs", default="4")
+    build.add_argument("--verbosity", choices=("w", "s"), default="w")
     build.add_argument("--key", type=Path, required=True)
     build.add_argument("--recipe")
     build.add_argument("--output", type=lambda value: Path(value).absolute(), required=True)

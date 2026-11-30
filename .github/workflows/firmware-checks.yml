@@ -40,10 +40,10 @@ jobs:
           else
             changed="$RUNNER_TEMP/changed-files"
             git diff --name-only "$BASE" HEAD -- . ':(exclude)*.md' > "$changed"
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|source_transition|build-firmware|package_build|configure|firmware_artifacts|local-space|build-space|release_storage|prebuilt)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|source_transition|build-firmware|package_build|configure|firmware_artifacts|kernel_capabilities|local-space|build-space|release_storage|prebuilt)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'feed=true' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(firmware_artifacts|build-firmware|promotion|release_workflow|release_storage|release_feed|package_build)[.]|scripts/tests/test_(firmware_artifacts|firmware_channels|hardware_evidence|release_workflow)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
+            if grep -Eq '^(Makefile$|config/|sources/|scripts/(firmware_artifacts|kernel_capabilities|build-firmware|promotion|release_workflow|release_storage|release_feed|package_build)[.]|scripts/tests/test_(firmware_artifacts|kernel_capabilities|firmware_channels|hardware_evidence|release_workflow)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
               echo 'native=true' >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq '^(Makefile$|config/|sources/prebuilt[.]json$|scripts/(prebuilt[.]py|configure[.]sh|build-firmware[.]sh|package_build[.]py)$|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then

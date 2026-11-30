@@ -79,6 +79,21 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertEqual((project / "verbosity").read_text().splitlines(),
                              ["w", "s", "w"])
 
+    def test_release_and_sdk_build_verbosity_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copyfile(PROJECT / "Makefile", root / "Makefile")
+            env = dict(os.environ)
+            for name in ("V", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
+                env.pop(name, None)
+            for target in (["build-firmware"], ["package", "CHANNEL=development", "PACKAGE=demo"]):
+                for value, override in (("w", []), ("s", ["V=s"])):
+                    result = subprocess.run(
+                        ["make", "-n", *target, "COMMIT=" + "1" * 40,
+                         "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output", *override],
+                        cwd=root, env=env, capture_output=True, text=True, check=True)
+                    self.assertIn(f'--verbosity "{value}"', result.stdout)
+
     def test_feed_conflicts_preserve_older_video_sdk_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = Path(temp)

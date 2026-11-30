@@ -41,7 +41,7 @@ Treat prepared `openwrt/` trees, SDK extractions and build outputs as generated 
 ## 4. Build efficiency and storage
 
 - Use the repository's native Make entrypoints and pinned official OpenWrt host tools and GCC/musl compiler. Verify the imported resources and compiler identity; do not silently substitute another compiler or compile the toolchain unnecessarily.
-- Defaults: eight jobs, warning mode `V=w`, AUTOREMOVE, shared downloads, no extra rootfs cache, and a compressed content-checked local compiler cache limited to 2 GB. Release builds explicitly exclude compiler caching.
+- Defaults: eight jobs, warning mode `V=w` (use `V=s` only to diagnose a failure), AUTOREMOVE, shared downloads, no extra rootfs cache, and a compressed content-checked local compiler cache limited to 2 GB. Release builds explicitly exclude compiler caching.
 - The local compiler cache is outside the checkout and release build root, under `~/.local/state/jidu6111/ccache` by default. Shared downloads and release SDKs must survive routine cleanup. Respect supported path overrides and the build-space guard.
 - Reuse native stamps and compatible objects. Choose cleanup based on effective source/configuration changes and actual dependency boundaries. Changes to independently verified unrelated target data must not trigger gratuitous recompilation. Unknown or shared build-system changes require conservative invalidation.
 - Keep source seals, locks, ownership checks and failure handling intact. Never bypass an incompatible configuration, missing pin or disk-space guard to force a build.

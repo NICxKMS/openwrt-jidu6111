@@ -34,6 +34,16 @@ class PackageBuildTests(unittest.TestCase):
         self.dev = {**self.stable, "build_id": "a" * 32}
         self.package = {"name": "new-package", "version": "1.0-r1", "arch": "aarch64_cortex-a53"}
 
+    def test_sdk_cli_verbosity_defaults_to_warnings_and_accepts_explicit_verbose(self):
+        from unittest.mock import patch
+        from package_build import main
+        base = ["package_build.py", "build", "--channel", "development",
+                "--key", "/nonexistent", "--output", "/nonexistent", "demo"]
+        for expected, extra in (("w", []), ("s", ["--verbosity", "s"])):
+            with patch.object(sys, "argv", base + extra), patch("package_build.compile_package") as build:
+                self.assertEqual(main(), 0)
+                self.assertEqual(build.call_args.args[0].verbosity, expected)
+
     def test_external_sdk_compiler_is_relocated_without_original_tree(self):
         from package_build import external_toolchain_archive, restore_external_toolchain
         with tempfile.TemporaryDirectory() as directory:
