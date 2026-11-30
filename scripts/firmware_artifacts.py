@@ -16,7 +16,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from kernel_capabilities import check_kernel_config
+from kernel_capabilities import check_kernel_config, check_kernel_metadata
 from release_feed import DOWNLOAD_LIMIT, extract_feed
 from release_workflow import verify_local
 
@@ -410,9 +410,7 @@ def verify(args):
     if any(build.get(field) != value for field, value in identity.items()):
         raise ValueError('Manifest build identity differs from the firmware')
     info = json.loads(safe_file(args.directory, build['buildinfo']).read_text())
-    if 'kernel_capabilities' in info:
-        if check_kernel_config(info['resolved_kernel_config']) != info['kernel_capabilities']:
-            raise ValueError('Kernel capability metadata differs from the resolved configuration')
+    check_kernel_metadata(info)
     if info['installed_packages'] != json.loads(json.dumps(installed)):
         raise ValueError('Build information differs from the firmware package inventories')
     print(f'Verified both radio variants and their signed APK feed for {identity["kernel"]}.')

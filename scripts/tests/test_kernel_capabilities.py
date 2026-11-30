@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kernel_capabilities import REQUIRED, check_kernel_config
+from kernel_capabilities import REQUIRED, check_kernel_config, check_kernel_metadata
 
 
 class KernelCapabilitiesTests(unittest.TestCase):
@@ -26,8 +26,8 @@ class KernelCapabilitiesTests(unittest.TestCase):
             check_kernel_config(self.config(IRQ_TIME_ACCOUNTING="n"))
 
     def test_heavy_debugging(self):
-        with self.assertRaisesRegex(ValueError, "CONFIG_MEM_ALLOC_PROFILING"):
-            check_kernel_config(self.config(MEM_ALLOC_PROFILING="y"))
+        with self.assertRaisesRegex(ValueError, "CONFIG_MEM_ALLOC_PROFILING_DEBUG"):
+            check_kernel_config(self.config(MEM_ALLOC_PROFILING_DEBUG="y"))
 
     def test_unavailable_disabled_option(self):
         check_kernel_config(self.config(KASAN=None))
@@ -35,3 +35,17 @@ class KernelCapabilitiesTests(unittest.TestCase):
     def test_module_is_not_builtin(self):
         with self.assertRaisesRegex(ValueError, "CONFIG_IKCONFIG"):
             check_kernel_config(self.config(IKCONFIG="m"))
+
+    def test_profiling_must_not_activate_by_default(self):
+        with self.assertRaisesRegex(ValueError, "CONFIG_MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT"):
+            check_kernel_config(self.config(MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT="y"))
+
+    def test_metadata_required_and_exact(self):
+        info = {"resolved_kernel_config": self.config()}
+        with self.assertRaisesRegex(ValueError, "metadata is missing"):
+            check_kernel_metadata(info)
+        info["kernel_capabilities"] = check_kernel_config(info["resolved_kernel_config"])
+        check_kernel_metadata(info)
+        info["kernel_capabilities"]["CONFIG_MEM_ALLOC_PROFILING"] = "n"
+        with self.assertRaisesRegex(ValueError, "differs"):
+            check_kernel_metadata(info)

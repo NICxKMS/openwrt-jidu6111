@@ -1482,3 +1482,13 @@ diff --git a/target/sdk/Makefile b/target/sdk/Makefile
 +		tar -I '$(STAGING_DIR_HOST)/bin/zstd $(if $(JIDU6111_SDK_ZSTD),$(JIDU6111_SDK_ZSTD),-T0 --ultra -20)' -cf $@ $(SDK_NAME) \
  		--mtime="$(shell date --date=@$(SOURCE_DATE_EPOCH))"; \
  	)
+diff --git a/package/system/procd/Makefile b/package/system/procd/Makefile
+--- a/package/system/procd/Makefile
++++ b/package/system/procd/Makefile
+@@ -9,5 +9,5 @@
+ 
+ PKG_NAME:=procd
+-PKG_RELEASE:=3
++PKG_RELEASE:=4
+ 
+ PKG_SOURCE_PROTO:=git

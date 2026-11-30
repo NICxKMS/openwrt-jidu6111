@@ -18,13 +18,14 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **35 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **36 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
 | Patch | Purpose |
 | --- | --- |
 | [003-allow-compiler-command-arguments.patch](../sources/openwrt/package/libs/argp-standalone/patches/003-allow-compiler-command-arguments.patch) | Expand CC as a compiler command in the version probe, including wrapper arguments. |
+| [900-service-memory-accounting-opt-in.patch](../sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch) | Opt in to native service memory charging before the existing cgroup join; preserve startup on accounting failure. |
 | [openwrt.patch](../sources/openwrt.patch) | Integrate device profile, kernel pin, networking, Wi-Fi control, diagnostics and native build policy; see overlay section below. |
 
 ### Qualcomm Wi-Fi driver: ath11k
@@ -121,7 +122,7 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | Image assembly | Allow skipping the duplicate rootfs cache while maintaining the root filesystems needed by image assembly. |
 | SDK assembly | Support bounded SDK archive compression; the release/package builder uses two zstd threads at level 8. |
 
-The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is excluded from the production configuration. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
+The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling support is compiled with the normal boot default never; activating it requires a deliberate diagnostic boot. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
 
 ## Device-specific files
 

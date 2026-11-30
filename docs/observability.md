@@ -1,6 +1,6 @@
 # Kernel observability contract
 
-The JIDU6111 firmware supplies native Linux and Qualcomm diagnostic interfaces for the independent Nicx Router Monitor repository. Both radio profiles use one Linux configuration; the WCSS-off device tree changes radio availability and reserved memory, not the accounting policy. No monitor daemon, automatic diagnostic activation, flash logging or additional process hierarchy is introduced here.
+The JIDU6111 firmware supplies native Linux and Qualcomm diagnostic interfaces for the independent Nicx Router Monitor repository. Both radio profiles use one Linux configuration; the WCSS-off device tree changes radio availability and reserved memory, not the accounting policy. No monitor daemon, automatic advanced diagnostic activation, flash logging or additional process hierarchy is introduced here.
 
 ## Configuration and decisions
 
@@ -17,7 +17,7 @@ The pinned Linux 6.18.65 source and resolved configuration are the authority. Op
 | IKCONFIG, IKCONFIG_PROC, KALLSYMS | On | Compressed running configuration and symbol names, not a full debug-symbol image |
 | TASKSTATS, TASK_XACCT, TASK_IO_ACCOUNTING | On | Generic netlink and per-task I/O accounting; adds persistent per-task counters and exit-path work |
 | TASK_DELAY_ACCT, SCHEDSTATS | Compiled, runtime inactive | Delay and scheduler investigations; additional task fields, code and possible scheduling overhead even inactive |
-| MEM_ALLOC_PROFILING | Off | See below; cannot justify permanent overhead without safe diagnostic boot and measurements |
+| MEM_ALLOC_PROFILING | Compiled; default boot mode never | Allows a deliberately selected diagnostic boot; permanent code/tag overhead remains unmeasured |
 | PERF_EVENTS, KASAN, KCSAN, KFENCE, LOCKDEP, PAGE_OWNER, DEBUG_PAGEALLOC, ZRAM_MEMORY_TRACKING | Off | No demonstrated need for heavier debug instrumentation |
 | MAC80211_DEBUGFS, DEBUG_FS | Retained | Existing driver diagnostics; no automatic verbose logging or tracing |
 
@@ -39,7 +39,13 @@ sysctl -w kernel.sched_schedstats=0
 
 Delay structures are allocated for tasks created while delay accounting is active. Already-running tasks without a structure cannot be assumed to acquire one or report historical delay. Disabling stops collection; it is not an accounting reset or a guarantee of immediate reclamation of existing task structures. Scheduler counters may retain prior values; use interval deltas within one activation epoch. /proc/PID/schedstat provides runtime, runqueue wait and timeslice counts where supported; /proc/schedstat is versioned, per-CPU/domain data. TASKSTATS units vary by field (see include/uapi/linux/taskstats.h); delay fields are ns and counters may be unavailable.
 
-Allocation profiling is excluded from the production configuration. Documentation/mm/allocation-profiling.rst and lib/alloc_tag.c explicitly default to **never** when MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT is unset: the sysctl cannot enable support after that boot. If compiled and deliberately booted with sysctl.vm.mem_profiling=0,compressed, runtime activation may be available only if tag compression and initialization succeed. The uncompressed page-extension reference alone would be about 1 MiB for 512 MiB with 4 KiB pages (8 bytes per page), excluding extension alignment, sparse sections, tags, per-CPU counters and code. Compressed tags require available page flag bits and can fail; neither zero overhead nor later activation is guaranteed. Booting with support enabled can also change allocator metadata. No bootloader or boot arguments are modified. Reconsider only after a recovery-tested diagnostic boot method and measurements; no third radio flavor.
+Allocation profiling support is compiled in, with MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT and MEM_ALLOC_PROFILING_DEBUG disabled. Documentation/mm/allocation-profiling.rst and lib/alloc_tag.c explicitly default to **never**: /proc/sys/vm/mem_profiling is read-only and /proc/allocinfo is absent in a normal boot. The default is intentionally not a runtime-toggleable state.
+
+A recovery-tested diagnostic boot of the *same* image may supply the native kernel command-line parameter `sysctl.vm.mem_profiling=0,compressed` (inactive, potentially runtime-toggleable), or `sysctl.vm.mem_profiling=1,compressed` (active from boot). No boot arguments or bootloader settings are changed by the firmware or monitor. The safe device-specific method to supply a temporary boot argument has not been validated; do not edit persistent bootloader environment or flash a modified image merely to activate profiling.
+
+After a deliberately supported diagnostic boot, confirm /proc/allocinfo is readable and /proc/sys/vm/mem_profiling writable; check kernel warnings for failed initialization. An administrator may then enable collection with `sysctl -w vm.mem_profiling=1` and disable it with `sysctl -w vm.mem_profiling=0`. Reboot normally to return to never and release boot-time profiling metadata. Enabling after boot does not account for earlier allocations. Treat snapshots as outstanding tagged allocation bytes/counts, not cumulative allocation traffic or total kernel memory; use sparse on-demand reads.
+
+The uncompressed page-extension reference alone would be about 1 MiB for 512 MiB with 4 KiB pages (8 bytes per page), excluding extension alignment, sparse sections, tags, per-CPU counters and code. Compressed tags require available page flag bits and can fail; neither zero overhead nor later activation is guaranteed. Even never mode retains compiled code, static tags and changes to kernel structures (Kconfig selects CODE_TAGGING, PAGE_EXTENSION and SLAB_OBJ_EXT). Compare image size and idle memory against a configuration without profiling before accepting the candidate; remove support again if the cost is unjustified. No third firmware flavor.
 
 ## Service accounting and memory controller
 
@@ -47,7 +53,21 @@ Pinned procd fb611687 mounts cgroup2 in initd/early.c and places service instanc
 
 Use actual /proc/PID/cgroup membership, procd service list RPC and process start times to associate descendants. Sum instance CPU deltas or the parent aggregate, never both. For memory, use per-process PSS rollup with PID/start-time deduplication as the fallback; it is not equivalent to cgroup-charged memory.
 
-A future native procd opt-in could enable +memory at the root, services and per-service internal nodes **before** launching instance processes. It must verify cgroup2, controller availability and empty internal cgroup.procs, preserve existing controller settings, avoid limits and handle EBUSY/permission failures without disrupting service start. Existing allocations are not automatically reattributed when processes move; restarts can recreate cgroups. Root activation affects the hierarchy and may alter charging/reclaim behavior, so controller activation is deliberately deferred pending boot/lifecycle and memory-overhead tests. No monitor-side cgroup writes, manual hierarchy creation or process migration. CPU controller activation is not needed for basic cpu.stat usage accounting; do not activate CPU, I/O or pids controllers simply to increase metric coverage.
+The local procd patch implements an explicit opt-in within the existing service-start path. It checks the cgroup2 filesystem, prepares the existing service parent, and writes only +memory to the root, services and per-service subtree_control files before the instance joins its leaf. The kernel enforces controller availability and the no-internal-process rule. Failed writes produce a warning without replacing the original join result or changing VRF, restart, stop or cleanup behavior. The patch never sets limits, writes -memory or moves other processes. A partial activation can persist when an ancestor succeeds and a descendant fails; discover actual memory.current availability per instance rather than treating the marker as proof.
+
+On an authorized candidate **after hardware boot testing**, create the root-owned marker and reboot normally to activate accounting consistently; do not create it mid-session (newly started services would otherwise attempt activation while existing charges remain elsewhere):
+
+```sh
+touch /etc/jidu6111-service-memory-accounting
+# Reboot during an approved maintenance window, then inspect:
+cat /sys/fs/cgroup/cgroup.subtree_control
+cat /sys/fs/cgroup/services/cgroup.subtree_control
+# Inspect the service and instance discovered from actual cgroup membership.
+```
+
+To return to ordinary operation, remove the marker and reboot in an approved maintenance window. Removing it alone does not disable already enabled controllers. The marker is absent by default; recreate it explicitly after a firmware upgrade if not preserved. Root activation changes accounting for immediate children of the root and may alter charging/reclaim behavior. Existing allocations are not automatically reattributed when tasks move; memory limits are unchanged, but memory-controller overhead is real. Restarts can recreate cgroups, resetting their lifetime counters. Use the native hierarchy only; CPU controller activation is not needed for basic cpu.stat usage accounting. No monitor-side cgroup writes or process migration.
+
+The opt-in code is not a claim of successful live activation. Validate boot, normal and jailed service lifecycle, VRF-bound services, respawn, busy parent fallback, memory.current/peak/stat/events availability, overhead and no changes in limits on both radio configurations before relying on it. Use PSS fallback when the controller is inactive or unavailable.
 
 ## Interface contract for the monitoring repository
 
@@ -83,6 +103,7 @@ Read as an authorized local observer. Proc/sysfs accessibility varies by kernel 
 | tc -s qdisc show dev IF | Bytes/packets, drops, backlog, ECN and qdisc-specific delay fields | Conditional installed tc/qdisc; cumulative since qdisc creation, backlog instantaneous; 10–30 s |
 | iw dev IF station dump, iw dev IF survey dump | dBm, PHY bitrate, bytes/packets, retries/failures, airtime us where present; survey time ms and noise dBm | Station association/driver lifetime; 30 s; channel busy / active delta, not PHY throughput |
 | logread / dmesg | Events incl. OOM, ath11k crash/recovery, allocation failures | Bounded rings, timestamps and resets; consume incrementally, sanitize sensitive content; no persistent flash writes |
+| /proc/allocinfo (MEM_ALLOC_PROFILING, diagnostic boot only) | Outstanding bytes and allocation counts by source tag; not total kernel RAM | Privileged snapshot, on demand; absent in normal never mode, reset on boot, no pre-activation history |
 | /proc/config.gz, /proc/kallsyms | Kernel configuration and symbols | Boot identity; read once; addresses restricted by kernel policy |
 
 ### softnet_stat, Linux 6.18.65
@@ -97,7 +118,7 @@ The presence of PPE packet counters does not establish a flow count, flow-table 
 
 ## Verification and performance
 
-Before publication, inspect the resolved OpenWrt and Linux configurations, capability assertions and both image inventories. Verify the APK feed and SDK identity. Confirm /proc/config.gz matches the resolved config after boot and sample the interfaces above with the monitor disabled. Confirm task_delayacct and sched_schedstats are 0 before any diagnostic session. Check service startup/restart/stop, cgroup membership and missing controller behavior without activating limits.
+Before publication, inspect the resolved OpenWrt and Linux configurations, capability assertions and both image inventories. Verify the APK feed and SDK identity. Confirm /proc/config.gz matches the resolved config after boot and sample the interfaces above with the monitor disabled. Confirm task_delayacct and sched_schedstats are 0 before any diagnostic session. Check service startup/restart/stop, cgroup membership and missing controller behavior without activating limits. Compare marker absent and present only after approved reboots, and verify default never-mode profiling has no allocinfo file. Use a recovery-tested temporary diagnostic boot before measuring active profiling.
 
 Compare the currently installed firmware and candidate with identical router/client hardware, radio profile, MTU, routing/offload, test endpoints and environmental conditions. Record boot duration, idle CPU, MemAvailable/slab, task count, image sizes, interface/IRQ counters and thermal readings. At minimum repeat 3 comparable wired forwarding tests, Wi-Fi tests, loaded latency and SQM/CAKE tests, with offload and SQM measured in their appropriate separate modes; repeat monitor disabled/enabled and advanced modes inactive/active separately. Use identical sample intervals, report medians and variation; avoid attributing differences between unrelated kernel revisions to accounting alone. Prefer an accounting-only comparison using identical source/config apart from the new capabilities. Targets: less than 2% forwarding throughput regression, preferably less than 1 ms additional loaded latency, no material idle CPU/RAM regression, no persistent telemetry writes, no PPE or radio regressions. Record failure and unknown results. No physical results are claimed by build verification.
 

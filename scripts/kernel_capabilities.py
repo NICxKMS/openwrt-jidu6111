@@ -16,7 +16,9 @@ REQUIRED = {
     "PSI_DEFAULT_DISABLED": "n",
     "MEMCG_V1": "n",
     "SLUB_DEBUG_ON": "n",
-    "MEM_ALLOC_PROFILING": "n",
+    "MEM_ALLOC_PROFILING": "y",
+    "MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT": "n",
+    "MEM_ALLOC_PROFILING_DEBUG": "n",
     "PAGE_OWNER": "n",
     "KASAN": "n",
     "KCSAN": "n",
@@ -44,6 +46,12 @@ def check_kernel_config(text):
     if failures:
         raise ValueError("Kernel capability contract failed:\n" + "\n".join(failures))
     return {f"CONFIG_{name}": expected for name, expected in REQUIRED.items()}
+
+
+def check_kernel_metadata(info):
+    """Require the capability contract in every newly verified artifact set."""
+    if check_kernel_config(info["resolved_kernel_config"]) != info.get("kernel_capabilities"):
+        raise ValueError("Kernel capability metadata is missing or differs from the resolved configuration")
 
 
 if __name__ == "__main__":

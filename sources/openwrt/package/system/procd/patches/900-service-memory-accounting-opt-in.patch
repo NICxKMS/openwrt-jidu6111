@@ -1,0 +1,95 @@
+Subject: procd: opt in to memory accounting for native service cgroups
+
+Enable only the memory controller before joining the existing instance.
+Do not set limits or migrate existing processes. Fail open for service startup.
+
+--- a/service/instance.c
++++ b/service/instance.c
+@@ -17,6 +17,8 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/statfs.h>
++#include <linux/magic.h>
+ #include <sys/syscall.h>
+ #include <grp.h>
+ #include <net/if.h>
+@@ -735,6 +737,65 @@
+ 	exit(127);
+ }
+ 
++/*
++ * Opt-in service memory accounting. The administrator sets the marker before
++ * boot; never move existing processes or change limits. The kernel enforces
++ * controller availability and the no-internal-process rule atomically.
++ */
++static int
++instance_enable_memory(const char *dir)
++{
++	char path[256];
++	int fd, ret, saved_errno;
++	ssize_t written;
++
++	ret = snprintf(path, sizeof(path), "%s/cgroup.subtree_control", dir);
++	if (ret < 0 || (size_t)ret >= sizeof(path))
++		return -ENAMETOOLONG;
++
++	fd = open(path, O_WRONLY | O_CLOEXEC);
++	if (fd < 0)
++		return -errno;
++	written = write(fd, "+memory", sizeof("+memory") - 1);
++	saved_errno = errno;
++	close(fd);
++	if (written < 0)
++		return -saved_errno;
++	return written == sizeof("+memory") - 1 ? 0 : -EIO;
++}
++
++static int
++instance_memory_accounting(const char *service)
++{
++	struct statfs fs;
++	char parent[256], dir[256];
++	int ret;
++
++	if (access("/etc/jidu6111-service-memory-accounting", F_OK))
++		return 0;
++
++	if (statfs("/sys/fs/cgroup", &fs))
++		return -errno;
++	if (fs.f_type != CGROUP2_SUPER_MAGIC)
++		return -ENODEV;
++
++	ret = snprintf(parent, sizeof(parent), "%s/%s", CGROUP_BASEDIR, service);
++	if (ret < 0 || (size_t)ret >= sizeof(parent))
++		return -ENAMETOOLONG;
++
++	/* Prepare the same internal nodes used by cgroup_join(). */
++	snprintf(dir, sizeof(dir), "%s", parent);
++	if (mkdir_p(dir, 0700))
++		return -EPERM;
++
++	ret = instance_enable_memory("/sys/fs/cgroup");
++	if (!ret)
++		ret = instance_enable_memory(CGROUP_BASEDIR);
++	if (!ret)
++		ret = instance_enable_memory(parent);
++	return ret;
++}
++
+ static int
+ instance_add_cgroup(const char *service, const char *instance)
+ {
+@@ -745,6 +806,12 @@
+ 		       service, instance);
+ 	if (ret >= sizeof(cgnamebuf))
+ 		return -ENAMETOOLONG;
++
++	/* Accounting is best effort; it must not change join/VRF semantics. */
++	ret = instance_memory_accounting(service);
++	if (ret)
++		ULOG_WARN("memory accounting unavailable for %s: %s\n",
++			  service, strerror(-ret));
+ 
+ 	return cgroup_join(cgnamebuf);
+ }
