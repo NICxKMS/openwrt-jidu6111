@@ -274,11 +274,11 @@ images {
 kernel-1 {
 description = "test"; type = "kernel"; os = "linux"; arch = "arm64"; compression = "gzip";
 load = <0x41000000>; entry = <0x41000000>; data = /incbin/("linux.gz");
-hash-1 { algo = "sha1"; };
+hash-1 { algo = "sha1"; }; hash-2 { algo = "crc32"; };
 };
 fdt-1 {
 description = "test DTB"; type = "flat_dt"; arch = "arm64"; compression = "none";
-data = /incbin/("board.dtb"); hash-1 { algo = "sha1"; };
+data = /incbin/("board.dtb"); hash-1 { algo = "sha1"; }; hash-2 { algo = "crc32"; };
 };
 };
 configurations {
@@ -306,12 +306,45 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
             with self.assertRaisesRegex(ValueError, 'Invalid boot kernel'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
             its.write_text(fit)
+            for before, after, error in (
+                    ('arch = "arm64"', 'arch = "arm"', 'Invalid boot kernel'),
+                    ('entry = <0x41000000>', 'entry = <0x42000000>', 'Invalid kernel boot address'),
+                    ('hash-2 { algo = "crc32"; };', '', 'Missing FIT kernel checksum')):
+                its.write_text(fit.replace(before, after, 1))
+                subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+                with self.assertRaisesRegex(ValueError, error):
+                    inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+            its.write_text(fit)
+            subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+            subprocess.run(['fdtput', '-t', 'bx', image, '/images/kernel-1/hash-2',
+                            'value', '00', '00', '00', '00'], check=True)
+            with self.assertRaisesRegex(ValueError, 'crc32 checksum differs'):
+                inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
 
             subprocess.run(['fdtput', '-t', 's', dtb, '/soc@0/pcie@10000000/pcie@0/wifi@0,0',
                             'status', 'disabled'], check=True)
             subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
             with self.assertRaisesRegex(ValueError, '5 GHz PCI radio is disabled'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+
+    def test_radio_images_must_share_actual_rootfs_bytes(self):
+        from unittest.mock import patch
+        from firmware_artifacts import check_build, WCSS_SIZE
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            images = []
+            for radio in ("dual-band", "wcss-off"):
+                image = {"radio": radio, "file": radio + ".bin",
+                         "recovery_file": radio + ".itb",
+                         "wcss_reservation_bytes": WCSS_SIZE if radio == "dual-band" else 0}
+                images.append(image)
+                for field in ("file", "recovery_file"):
+                    (folder / image[field]).touch()
+            common = ({"build_id": "fixture"}, {}, b"key", "commit", "kernel", "recovery")
+            with patch("firmware_artifacts.inspect_image",
+                       side_effect=[(*common, "rootfs-a"), (*common, "rootfs-b")]):
+                with self.assertRaisesRegex(ValueError, "do not share one kernel, rootfs"):
+                    check_build("apk", folder, images, "feed.tar.gz", "commit")
 
     def test_feed_check_keeps_developer_configuration_and_rejects_wrong_pin(self):
         import shutil

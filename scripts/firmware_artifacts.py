@@ -244,20 +244,34 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
         name = fit_property(path, config, field)
         node = f'/images/{name}'
         if (nodes.count(name) != 1 or fit_property(path, node, 'type') != expected_type
-                or fit_property(path, node, 'compression') != compression):
+                or fit_property(path, node, 'compression') != compression
+                or fit_property(path, node, 'arch') != 'arm64'):
             raise ValueError(f'Invalid boot {field} in {path.name}')
+        # The pinned Qualcomm BE FitImage template uses this load/entry
+        # address for both JIDU6111 profiles (including RAM recovery).
+        if field == 'kernel' and (
+                fit_property(path, node, 'os') != 'linux'
+                or any(fit_property(path, node, prop, 'x') != '41000000'
+                       for prop in ('load', 'entry'))):
+            raise ValueError(f'Invalid kernel boot address or OS in {path.name}')
         payload = temp / field
         subprocess.run(['dumpimage', '-T', 'flat_dt', '-p', str(nodes.index(name)), '-o', payload, path],
                        check=True, capture_output=True)
         hashes = command('fdtget', '-l', path, node, text=True).split()
+        data = payload.read_bytes()
+        actual = {'sha1': hashlib.sha1(data).digest(),
+                  'crc32': struct.pack('>I', zlib.crc32(data))}
+        seen = set()
         for child in hashes:
             hash_node = f'{node}/{child}'
-            if fit_property(path, hash_node, 'algo') == 'sha1':
-                expected = bytes(int(part, 16) for part in fit_property(path, hash_node, 'value', 'bx').split())
-                if hashlib.sha1(payload.read_bytes()).digest() != expected:
-                    raise ValueError(f'FIT {field} checksum differs in {path.name}')
-                break
-        else:
+            algorithm = fit_property(path, hash_node, 'algo')
+            if algorithm not in actual or algorithm in seen:
+                raise ValueError(f'Unexpected or duplicate FIT {field} checksum in {path.name}')
+            expected = bytes(int(part, 16) for part in fit_property(path, hash_node, 'value', 'bx').split())
+            if actual[algorithm] != expected:
+                raise ValueError(f'FIT {field} {algorithm} checksum differs in {path.name}')
+            seen.add(algorithm)
+        if seen != actual.keys():
             raise ValueError(f'Missing FIT {field} checksum in {path.name}')
         result[field] = sha256(payload)
 
@@ -339,7 +353,7 @@ def inspect_image(path, temp, variant, recovery):
         raise ValueError(f'Recovery FIT does not match {path.name}')
     identity = {'architecture': architecture, 'kernel': packages['kernel'][0], 'firmware_revision': revision[1],
                 'key_sha256': hashlib.sha256(key).hexdigest(), 'build_id': marker[2]}
-    return identity, packages, key, marker[1], sysupgrade['kernel'], ramboot['kernel']
+    return identity, packages, key, marker[1], sysupgrade['kernel'], ramboot['kernel'], sha256(rootfs)
 
 
 def check_build(apk, folder, images, archive, commit):
@@ -353,12 +367,12 @@ def check_build(apk, folder, images, archive, commit):
             radio = image['radio']
             path = safe_file(folder, image['file'])
             recovery = safe_file(folder, image['recovery_file'])
-            identity, packages, key, source, kernel_hash, recovery_hash = inspect_image(path, staging, radio, recovery)
+            identity, packages, key, source, kernel_hash, recovery_hash, rootfs_hash = inspect_image(path, staging, radio, recovery)
             if source != commit or image['wcss_reservation_bytes'] != (WCSS_SIZE if radio == 'dual-band' else 0):
                 raise ValueError(f'Source identity or WCSS reservation differs in {path.name}')
-            current = (identity, packages, kernel_hash, recovery_hash)
+            current = (identity, packages, kernel_hash, recovery_hash, rootfs_hash)
             if expected is not None and current != expected:
-                raise ValueError('The two images do not share one kernel, package inventory and signing key')
+                raise ValueError('The two images do not share one kernel, rootfs, package inventory and signing key')
             expected = current
             installed[radio] = packages
         architecture, kernel = identity['architecture'], identity['kernel']
