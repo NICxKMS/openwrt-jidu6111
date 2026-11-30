@@ -1,7 +1,7 @@
 export const featured = {
   "luci-app-nicx-telemetry": {
     category: "monitoring", description: "Connect the router to your Nicx monitoring dashboard.",
-    note: "Configure the telemetry endpoint and enrollment after installation.",
+    note: "Current firmware uses independent signed monitor releases. Use the monitor release guide for installation or updates; older firmware feeds may list only their immutable bundled version.",
   },
   "vnstat2": {
     category: "monitoring", description: "Track interface traffic totals over time.",

@@ -6,7 +6,7 @@ These instructions apply to the entire repository. Follow the maintainer's task 
 
 - This is a personal OpenWrt firmware project for the JioRouter AX6000 JIDU6111, with a small maintenance footprint. Prefer the simplest reliable solution. Do not introduce infrastructure, abstractions, dependencies or compatibility layers without a demonstrated requirement.
 - Target `qualcommbe/ipq95xx`, board `jiorouter,ax6000-jidu6111`, package architecture `aarch64_cortex-a53`, Qualcomm IPQ9574/QCN9074 and 512 MB physical RAM. Maintain both dual-band and WCSS-off (5 GHz only) profiles using one canonical GCC configuration.
-- Own firmware, board support, patches, build tooling, signed APK distribution and the local package installer here. Nicx Router Monitor owns its telemetry agent, LuCI application and hosted service; integrate its pinned package feed.
+- Own firmware, board support, patches, build tooling, signed APK distribution and the local package installer here. Nicx Router Monitor owns its telemetry agent, LuCI application and hosted service; consume its independently released signed APKs with the exact firmware dependency feed.
 - Prioritize reliability, security, recovery, low router resource consumption and efficient local builds. Do not sacrifice correctness or package compatibility for speculative optimizations.
 
 ## 2. Before changing anything

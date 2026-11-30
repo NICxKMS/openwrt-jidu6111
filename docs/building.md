@@ -15,7 +15,7 @@ For release output, follow [release operations](release-operations.md) instead o
 
 ## Configuration and inputs
 
-The single [canonical configuration](../config/jidu6111.diffconfig) selects both radio profiles, the base system and optional APKs. `make feeds` prepares the immutable OpenWrt source, applies the overlay and installs the pinned packages, LuCI, routing and Nicx Monitor feeds. The source pin, overlay and toolchain layer digests are maintained in [sources](../sources/).
+The single [canonical configuration](../config/jidu6111.diffconfig) selects both radio profiles, the base system and optional APKs. `make feeds` prepares the immutable OpenWrt source, applies the overlay and installs the pinned packages, LuCI and routing feeds. The separately released monitor APKs are not built into this feed. The source pin, overlay and toolchain layer digests are maintained in [sources](../sources/).
 
 | Command | Purpose |
 | --- | --- |

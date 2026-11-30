@@ -156,13 +156,13 @@ Download both agent and LuCI APKs from the same compatible monitor release and v
 ```sh
 apk verify /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
 apk --repositories-file /dev/null -X file:///mnt/usb/canonical/packages.adb \
-  --simulate add /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+  --simulate add --force-non-repository /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
 # Inspect the transaction. Stop on signature, dependency or unexpected package changes.
 apk --repositories-file /dev/null -X file:///mnt/usb/canonical/packages.adb \
-  add /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+  add --force-non-repository /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
 ```
 
-Do not install an unverified key or use `--allow-untrusted`. Follow the monitor guide for enrollment and service configuration.
+The explicit local APK paths are not in the canonical repository index; `--force-non-repository` permits that local-file transaction, not untrusted signatures. Keep the verified pair for recovery. The old 6.18.60 Stable feed lacks coreutils-stat and cannot resolve the current pair without a compatible supplemental dependency. Do not install an unverified key or use `--allow-untrusted`. Follow the monitor guide for enrollment and service configuration.
 
 ## Signing and compatibility
 

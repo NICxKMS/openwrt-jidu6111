@@ -11,7 +11,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 | [OpenWrt pin](../sources/openwrt.commit) | Exact base source and board-support integration |
 | [Main overlay](../sources/openwrt.patch) | Kernel pin, board profile, networking, diagnostics and build integration |
 | [Device and package additions](../sources/openwrt/) | Driver patches, board data, device tree and hotplug script |
-| [Feed pins](../sources/feeds.conf) | Exact packages, LuCI, routing and Nicx Monitor revisions |
+| [Feed pins](../sources/feeds.conf) | Exact packages, LuCI and routing revisions |
 | [Packages overlay](../sources/feeds/packages.patch) | Collectd and AdGuard Home recipe fixes |
 | [Toolchain pins](../sources/prebuilt.json) | Verified official compiler and host-tool layer identities |
 | [Firmware configuration](../config/jidu6111.diffconfig) | Target, radio variants, built-in and modular packages and diagnostics |
