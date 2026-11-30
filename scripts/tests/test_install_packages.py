@@ -8,6 +8,8 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import signal
+import os
 import sys
 import tempfile
 from threading import Thread
@@ -46,11 +48,65 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn("--simulate", remote.call_args.args[1])
 
     def test_resource_metrics_use_one_read_only_command(self):
-        report = '{"memory":{"available":123}}\n--JIDU-DF--\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 100 40 60 40% /overlay\n'
+        report = '{"memory":{"available":123}}\n--JIDU-DF:0--\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 100 40 60 40% /overlay\n\n--JIDU-END:0--\n'
         with patch.object(INSTALLER, "remote", return_value=subprocess.CompletedProcess([], 0, report)) as remote:
             self.assertEqual(INSTALLER.resources([]), {
                 "memory": {"available": 123}, "storage": {"total": 102400, "free": 61440}})
             self.assertEqual(remote.call_count, 1)
+
+    def test_resource_probes_preserve_independent_successes(self):
+        df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 100 40 60 40% /overlay\n"
+        memory = '{"memory":{"available":123}}'
+        for report, expected in (
+            ("\n--JIDU-DF:1--\n" + df + "\n--JIDU-END:0--\n",
+             {"storage": {"total": 102400, "free": 61440}}),
+            (memory + "\n--JIDU-DF:0--\n\n--JIDU-END:1--\n",
+             {"memory": {"available": 123}}),
+            ("invalid\n--JIDU-DF:0--\n" + df + "\n--JIDU-END:0--\n",
+             {"storage": {"total": 102400, "free": 61440}}),
+        ):
+            with self.subTest(report=report), patch.object(INSTALLER, "remote", return_value=subprocess.CompletedProcess([], 0, report)) as remote:
+                self.assertEqual(INSTALLER.resources([]), expected)
+                self.assertEqual(remote.call_count, 1)
+
+    def test_terminal_defers_repeated_interrupts_during_admission_and_wait(self):
+        from unittest.mock import Mock
+        engine = Mock()
+        engine.installed = {}
+        engine.review.return_value = (200, {"id": "plan", "output": "review"})
+        def admit(payload):
+            os.kill(os.getpid(), signal.SIGINT)
+            return 202, {}
+        engine.install.side_effect = admit
+        engine.job_status.return_value = {"output": "done", "message": "verified", "state": "finished"}
+        engine.busy.side_effect = [True, True, False]
+        previous = signal.getsignal(signal.SIGINT)
+        with patch.object(INSTALLER, "PackageSession", return_value=engine), \
+             patch("builtins.input", side_effect=["1", "y"]), \
+             patch("time.sleep", side_effect=lambda _: os.kill(os.getpid(), signal.SIGINT)):
+            INSTALLER.package_menu([], ["apk"], {}, {"htop": {"version": "1"}})
+        self.assertEqual(engine.busy.call_count, 3)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_browser_defers_repeated_interrupts_until_job_finishes(self):
+        from threading import Lock
+        from unittest.mock import Mock
+        from package_dashboard import DashboardServer, serve_dashboard
+        engine = Mock(lock=Lock())
+        engine.busy.side_effect = [True, True, True, False]
+        previous = signal.getsignal(signal.SIGINT)
+
+        def serving(server):
+            os.kill(os.getpid(), signal.SIGINT)
+            server.service_actions()
+
+        with patch.object(DashboardServer, "serve_forever", serving), \
+             patch("time.sleep", side_effect=lambda _: os.kill(os.getpid(), signal.SIGINT)):
+            with self.assertRaises(KeyboardInterrupt):
+                serve_dashboard(engine, launch_browser=False)
+        self.assertTrue(engine.closing)
+        self.assertEqual(engine.busy.call_count, 4)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
     def test_profile_uses_names_not_old_version_pins(self):
         world = "luci\nhtop=1.0-r1\nhtop=2.0-r1\nluci-app-sqm@local\nkernel=old\n!blocked\n"

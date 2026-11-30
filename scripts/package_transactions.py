@@ -205,6 +205,8 @@ class PackageSession:
         if upgrade:
             if names[0] not in self.installed:
                 return 400, {"message": "Choose one installed package to update."}
+            if self.update_versions is None:
+                return 503, {"message": "Package versions could not be checked. Refresh and try again."}
             if names[0] not in self.updates:
                 return 400, {"message": "This signed feed has no newer version of the selected package."}
         else:

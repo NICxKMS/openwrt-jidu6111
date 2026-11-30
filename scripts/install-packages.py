@@ -11,6 +11,7 @@ import ipaddress
 import re
 from pathlib import Path
 import shlex
+import signal
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,7 @@ def remote(ssh, command, *, capture=False, check=True, stderr=None, on_output=No
         with subprocess.Popen(
             [*ssh, shlex.join(command)], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1,
+            start_new_session=True,
         ) as process:
             def drain():
                 for line in process.stdout:
@@ -93,17 +95,30 @@ def resources(ssh):
     result = {}
     try:
         report = remote(ssh, ["sh", "-c",
-            "ubus call system info; printf '\\n--JIDU-DF--\\n'; df -Pk /overlay"],
+            "ubus call system info; u=$?; printf '\n--JIDU-DF:%s--\n' \"$u\"; "
+            "df -Pk /overlay; d=$?; printf '\n--JIDU-END:%s--\n' \"$d\""],
             capture=True, timeout=15).stdout
-        info, output = report.split("\n--JIDU-DF--\n", 1)
-        result["memory"] = json.loads(info).get("memory", {})
-        values = output.splitlines()[-1].split()
-        result["storage"] = {
-            "total": int(values[-5]) * 1024,
-            "free": int(values[-3]) * 1024,
-        }
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        pass
+        match = re.fullmatch(r"(.*?)\n--JIDU-DF:(\d+)--\n(.*?)\n--JIDU-END:(\d+)--\n", report, re.S)
+        if not match:
+            return result
+        info, memory_status, output, storage_status = match.groups()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return result
+    if memory_status == "0":
+        try:
+            memory = json.loads(info).get("memory")
+            if isinstance(memory, dict):
+                result["memory"] = memory
+        except (ValueError, AttributeError):
+            pass
+    if storage_status == "0":
+        try:
+            values = output.splitlines()[-1].split()
+            total, free = int(values[-5]) * 1024, int(values[-3]) * 1024
+            if 0 <= free <= total:
+                result["storage"] = {"total": total, "free": free}
+        except (ValueError, IndexError):
+            pass
     return result
 
 
@@ -152,22 +167,41 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
         print(plan["output"])
         if input("Install these changes? [y/N] ").strip().lower() not in ("y", "yes"):
             continue
-        status, job = engine.install({"id": plan["id"]})
+        # Defer SIGINT across admission and the entire wait. An admitted
+        # transaction owns the feed until its worker has reached a final state.
+        interrupted = False
+
+        def request_exit(signum, frame):
+            nonlocal interrupted
+            interrupted = True
+
+        previous = signal.signal(signal.SIGINT, request_exit)
+        try:
+            if interrupted:
+                return
+            status, job = engine.install({"id": plan["id"]})
+        finally:
+            try:
+                notified = False
+                while engine.busy():
+                    if interrupted and not notified:
+                        print("Waiting for the active transaction before closing…")
+                        notified = True
+                    time.sleep(.2)
+            finally:
+                signal.signal(signal.SIGINT, previous)
         if status not in (200, 202):
             print(job["message"])
+            if interrupted:
+                return
             continue
-        try:
-            while engine.busy():
-                time.sleep(.2)
-        except KeyboardInterrupt:
-            print("Waiting for the active transaction before closing…")
-            while engine.busy():
-                time.sleep(.2)
         job = engine.job_status()
         print(job["output"])
         print(job["message"])
         if job["state"] == "unverified":
             raise RuntimeError("Verify the router before retrying.")
+        if interrupted:
+            return
 
 def snapshot_feed(source, destination):
     index = source / "packages.adb"

@@ -91,6 +91,13 @@ try {
   await page.click("#review");
   await page.waitForSelector("#confirm:not([disabled])");
   await page.click("#confirm");
+  if(process.env.FAST_TRANSACTION!=="1"){
+    await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Applying package changes"));
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector("#history").textContent.includes("Running"));
+    await page.click("#history .history-row button");
+    await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Applying package changes"));
+  }
   await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Transaction verified"),{timeout:20000});
   await page.waitForFunction(()=>document.querySelector("#history").textContent.includes("Verified"));
   await page.waitForFunction(()=>document.querySelector("#connection").dataset.connected==="true" && document.querySelector("#selection-count").textContent==="0 selected");
@@ -106,6 +113,15 @@ try {
   await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Transaction verified"),{timeout:20000});
   await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("htop") && document.querySelector("#transaction-content").textContent.includes("Transaction verified"));
   await page.waitForFunction(()=>!document.querySelector("#refresh").disabled && document.querySelector("#connection").dataset.connected==="true");
+  await page.click('[data-page="packages"]');
+  await page.type("#search","nlbwmon");
+  await page.waitForSelector('[data-package="luci-app-nlbwmon"]:not([disabled])');
+  await page.click('[data-package="luci-app-nlbwmon"]');
+  await page.click("#review");
+  await page.waitForSelector("#confirm:not([disabled])");
+  await page.click("#confirm");
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll("#transaction-content a")).some(a=>a.textContent.includes("View bandwidth usage")),{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector("#connection").dataset.connected==="true");
   await page.click('[data-page="overview"]');
   assert.match(await page.$eval("#identity",e=>e.textContent),/synthetic-test/);
   await page.click("#theme");
