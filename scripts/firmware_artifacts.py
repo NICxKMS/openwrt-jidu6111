@@ -4,6 +4,7 @@
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import platform
 import re
@@ -158,6 +159,26 @@ def has_recovery_marker(data, marker):
             and data[start:start + size] == marker)
 
 
+def embedded_kernel_capabilities(contents):
+    """Read the kernel's own IKCONFIG gzip payload, with a bounded decode."""
+    begin, end = b'IKCFG_ST', b'IKCFG_ED'
+    if contents.count(begin) != 1 or contents.count(end) != 1:
+        raise ValueError('Missing or ambiguous embedded kernel configuration')
+    start = contents.index(begin) + len(begin)
+    stop = contents.index(end)
+    limit = 2 * 1024 * 1024
+    if not 0 < stop - start <= limit:
+        raise ValueError('Invalid embedded kernel configuration length')
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(contents[start:stop])) as compressed:
+            config = compressed.read(limit + 1)
+        if len(config) > limit:
+            raise ValueError('Embedded kernel configuration exceeds size limit')
+        return check_kernel_config(config.decode('utf-8'))
+    except (OSError, EOFError, UnicodeError, zlib.error) as error:
+        raise ValueError('Invalid embedded kernel configuration') from error
+
+
 def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     configuration = fit_property(path, '/configurations', 'default')
     if configuration != 'config@1':
@@ -215,6 +236,7 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     if (f'Linux version {linux} '.encode() not in contents
             or (recovery_marker is not None and not has_recovery_marker(contents, recovery_marker))):
         raise ValueError(f'Compiled kernel or recovery identity differs in {path.name}')
+    result['capabilities'] = embedded_kernel_capabilities(contents)
     return result
 
 
@@ -258,7 +280,8 @@ def inspect_image(path, temp, variant, recovery):
     linux = packages['kernel'][0].split('~')[0]
     sysupgrade = inspect_fit(fit, temp, variant, linux)
     ramboot = inspect_fit(recovery, temp, variant, linux, build_marker)
-    if sysupgrade['fdt'] != ramboot['fdt'] or sysupgrade['kernel'] == ramboot['kernel']:
+    if (sysupgrade['fdt'] != ramboot['fdt'] or sysupgrade['kernel'] == ramboot['kernel']
+            or sysupgrade['capabilities'] != ramboot['capabilities']):
         raise ValueError(f'Recovery FIT does not match {path.name}')
     identity = {'architecture': architecture, 'kernel': packages['kernel'][0], 'firmware_revision': revision[1],
                 'key_sha256': hashlib.sha256(key).hexdigest(), 'build_id': marker[2]}

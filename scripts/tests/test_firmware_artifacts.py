@@ -10,10 +10,28 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from firmware_artifacts import installed_packages, sysupgrade_metadata, validate_index
+from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index
+from kernel_capabilities import REQUIRED
+
+
+def embedded_config_fixture(**changes):
+    import gzip
+    config = "\n".join(f"CONFIG_{name}={value}" if value != "n" else
+                       f"# CONFIG_{name} is not set"
+                       for name, value in (REQUIRED | changes).items())
+    return b"IKCFG_ST" + gzip.compress(config.encode()) + b"IKCFG_ED"
 
 
 class FirmwareArtifactTests(unittest.TestCase):
+    def test_embedded_kernel_configuration_is_required_and_validated(self):
+        self.assertEqual(embedded_kernel_capabilities(embedded_config_fixture()),
+                         {f"CONFIG_{name}": value for name, value in REQUIRED.items()})
+        for contents in (b"", b"IKCFG_STbadIKCFG_ED", embedded_config_fixture() * 2):
+            with self.subTest(contents=contents[:30]), self.assertRaises(ValueError):
+                embedded_kernel_capabilities(contents)
+        with self.assertRaisesRegex(ValueError, "CONFIG_IKCONFIG_PROC"):
+            embedded_kernel_capabilities(embedded_config_fixture(IKCONFIG_PROC="n"))
+
     def test_installed_kernel_identity_preserves_complete_abi(self):
         database = 'P:kernel\nV:6.18.65~012345abcdef-r1\nA:aarch64_cortex-a53\n\n'
         packages = installed_packages(database)
@@ -187,7 +205,7 @@ wifi@0,0 { compatible = "pci17cb,1104"; qcom,ath11k-calibration-variant = "JIDU6
             fields = (1, 0o100644, 0, 0, 1, 0, len(marker), 0, 0, 0, 0, len(path), 0)
             header = b'070701' + b''.join(f'{field:08x}'.encode() for field in fields)
             entry = header + path + bytes(-(len(header) + len(path)) % 4) + marker
-            (directory / 'linux.gz').write_bytes(gzip.compress(b'Linux version 6.18.65 (test)\0' + entry))
+            (directory / 'linux.gz').write_bytes(gzip.compress(b'Linux version 6.18.65 (test)\0' + embedded_config_fixture() + entry))
             its = directory / 'image.its'
             its.write_text('''/dts-v1/;
 / {

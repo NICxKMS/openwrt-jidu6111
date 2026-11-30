@@ -103,7 +103,7 @@ jobs:
           for package in luci luci-ssl dnsmasq dropbear firewall4 zram-swap; do
             grep -Fx "CONFIG_PACKAGE_${package}=y" openwrt/.config
           done
-          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full; do
+          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full conntrack tc-full; do
             grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
           done
           for package in adguardhome luci-app-adguardhome luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal rrdtool1 blkid dosfstools fdisk; do
@@ -111,6 +111,12 @@ jobs:
               echo "Unexpected default selection: $package" >&2
               exit 1
             fi
+          done
+          for option in IKCONFIG IKCONFIG_PROC TASKSTATS SCHEDSTATS MEM_ALLOC_PROFILING; do
+            grep -Fx "CONFIG_KERNEL_${option}=y" openwrt/.config
+          done
+          for option in MEM_ALLOC_PROFILING_DEBUG MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT; do
+            grep -Fx "# CONFIG_KERNEL_${option} is not set" openwrt/.config
           done
           test ! -e openwrt/feeds/video
           test ! -e openwrt/feeds/telephony
@@ -141,9 +147,9 @@ jobs:
           flock -n "$cache" make -C openwrt -j2 DL_DIR="$cache" toolchain/install
           openwrt/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc --version
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
-        name: Apply kernel and networking package patches
+        name: Apply kernel, procd and networking package patches
         run: >-
-          make -C openwrt target/linux/prepare package/kernel/mac80211/prepare
+          make -C openwrt target/linux/prepare package/system/procd/prepare package/kernel/mac80211/prepare
           package/network/services/hostapd/prepare package/network/utils/iw/prepare
           package/network/utils/iwinfo/prepare
 

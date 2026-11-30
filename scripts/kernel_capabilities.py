@@ -35,9 +35,13 @@ def check_kernel_config(text):
     for line in text.splitlines():
         if line.startswith("CONFIG_") and "=" in line:
             name, value = line.removeprefix("CONFIG_").split("=", 1)
-            config[name] = value
         elif line.startswith("# CONFIG_") and line.endswith(" is not set"):
-            config[line[9:-11]] = "n"
+            name, value = line[9:-11], "n"
+        else:
+            continue
+        if name in config:
+            raise ValueError(f"Duplicate kernel option CONFIG_{name}")
+        config[name] = value
     failures = [
         f"CONFIG_{name}: expected {expected}, got {config.get(name, 'absent')}"
         for name, expected in REQUIRED.items()

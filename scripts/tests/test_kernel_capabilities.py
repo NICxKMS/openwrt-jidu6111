@@ -17,6 +17,10 @@ class KernelCapabilitiesTests(unittest.TestCase):
     def test_expected_configuration(self):
         self.assertEqual(len(check_kernel_config(self.config())), len(REQUIRED))
 
+    def test_conflicting_or_duplicate_options_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate kernel option CONFIG_PSI"):
+            check_kernel_config(self.config() + "\nCONFIG_PSI=n")
+
     def test_missing_required_option(self):
         with self.assertRaisesRegex(ValueError, "CONFIG_IKCONFIG_PROC"):
             check_kernel_config(self.config(IKCONFIG_PROC=None))
