@@ -2,7 +2,7 @@ diff --git a/config/Config-kernel.in b/config/Config-kernel.in
 index 7c531cefbc..3adedc214d 100644
 --- a/config/Config-kernel.in
 +++ b/config/Config-kernel.in
-@@ -348,2 +348,8 @@ endif
+@@ -348,2 +348,20 @@ endif
  
 +config KERNEL_IRQ_TIME_ACCOUNTING
 +	bool "Account for CPU time spent in interrupt handlers"
@@ -10,8 +10,20 @@ index 7c531cefbc..3adedc214d 100644
 +	help
 +	  Track hard and soft interrupt time separately in the CPU statistics.
 +
++config KERNEL_IKCONFIG
++	bool "Embed the resolved Linux kernel configuration"
++
++config KERNEL_IKCONFIG_PROC
++	bool "Expose the running kernel configuration through /proc/config.gz"
++	depends on KERNEL_IKCONFIG
++
++config KERNEL_SCHEDSTATS
++	bool "Compile optional scheduler statistics support"
++	help
++	  Runtime collection remains disabled until explicitly requested.
++
  config KERNEL_PSI
-@@ -888,2 +894,11 @@ config KERNEL_STACKDEPOT_MAX_FRAMES
+@@ -888,2 +906,11 @@ config KERNEL_STACKDEPOT_MAX_FRAMES
  
 +config KERNEL_MEM_ALLOC_PROFILING
 +	bool "Enable kernel memory allocation profiling"

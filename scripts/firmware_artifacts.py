@@ -16,6 +16,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from kernel_capabilities import check_kernel_config
 from release_feed import DOWNLOAD_LIMIT, extract_feed
 from release_workflow import verify_local
 
@@ -363,6 +364,8 @@ def collect(args):
     if len(kernel_configs) != 1:
         raise ValueError('Expected one resolved qualcommbe/ipq95xx kernel configuration')
     kernel_config = kernel_configs[0]
+    resolved_kernel = kernel_config.read_text(encoding='utf-8')
+    capabilities = check_kernel_config(resolved_kernel)
     abi = (kernel_config.parent / '.vermagic').read_text().strip()
     if abi != identity['kernel'].split('~')[1].rsplit('-r', 1)[0]:
         raise ValueError('Resolved kernel ABI differs from the image kernel package')
@@ -381,7 +384,8 @@ def collect(args):
         'buildinfo': {name: portable((target / name).read_text(encoding='utf-8'))
                       for name in ('config.buildinfo', 'version.buildinfo', 'feeds.buildinfo')},
         'resolved_config': configuration,
-        'resolved_kernel_config': portable(kernel_config.read_text(encoding='utf-8')),
+        'resolved_kernel_config': portable(resolved_kernel),
+        'kernel_capabilities': capabilities,
         'source_inputs_sha256': input_hashes,
         'kernel': {**profiles['linux_kernel'], 'vermagic': abi},
         'kernel_source_sha256': sha256(kernel_source),
@@ -406,6 +410,9 @@ def verify(args):
     if any(build.get(field) != value for field, value in identity.items()):
         raise ValueError('Manifest build identity differs from the firmware')
     info = json.loads(safe_file(args.directory, build['buildinfo']).read_text())
+    if 'kernel_capabilities' in info:
+        if check_kernel_config(info['resolved_kernel_config']) != info['kernel_capabilities']:
+            raise ValueError('Kernel capability metadata differs from the resolved configuration')
     if info['installed_packages'] != json.loads(json.dumps(installed)):
         raise ValueError('Build information differs from the firmware package inventories')
     print(f'Verified both radio variants and their signed APK feed for {identity["kernel"]}.')

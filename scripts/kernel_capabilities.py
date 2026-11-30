@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Validate the actual JIDU6111 Linux configuration, not merely OpenWrt requests."""
+import argparse
+from pathlib import Path
+
+# Both radio images share the same kernel configuration and ABI.
+REQUIRED = {
+    **dict.fromkeys((
+        "PROC_FS", "SYSFS", "PROC_PAGE_MONITOR", "VM_EVENT_COUNTERS",
+        "PSI", "TICK_CPU_ACCOUNTING", "IRQ_TIME_ACCOUNTING", "CPU_FREQ_STAT",
+        "CGROUPS", "CGROUP_CPUACCT", "CGROUP_SCHED", "MEMCG", "BLK_CGROUP",
+        "CGROUP_PIDS", "SLUB_DEBUG", "IKCONFIG", "IKCONFIG_PROC", "KALLSYMS",
+        "TASKSTATS", "TASK_DELAY_ACCT", "TASK_XACCT", "TASK_IO_ACCOUNTING",
+        "SCHEDSTATS", "SCHED_INFO", "RPS", "XPS", "DEBUG_FS",
+    ), "y"),
+    "PSI_DEFAULT_DISABLED": "n",
+    "MEMCG_V1": "n",
+    "SLUB_DEBUG_ON": "n",
+    "MEM_ALLOC_PROFILING": "n",
+    "PAGE_OWNER": "n",
+    "KASAN": "n",
+    "KCSAN": "n",
+    "KFENCE": "n",
+    "LOCKDEP": "n",
+    "DEBUG_PAGEALLOC": "n",
+    "ZRAM_MEMORY_TRACKING": "n",
+    "PERF_EVENTS": "n",
+}
+
+
+def check_kernel_config(text):
+    config = {}
+    for line in text.splitlines():
+        if line.startswith("CONFIG_") and "=" in line:
+            name, value = line.removeprefix("CONFIG_").split("=", 1)
+            config[name] = value
+        elif line.startswith("# CONFIG_") and line.endswith(" is not set"):
+            config[line[9:-11]] = "n"
+    failures = [
+        f"CONFIG_{name}: expected {expected}, got {config.get(name, 'absent')}"
+        for name, expected in REQUIRED.items()
+        if config.get(name, "n" if expected == "n" else "absent") != expected
+    ]
+    if failures:
+        raise ValueError("Kernel capability contract failed:\n" + "\n".join(failures))
+    return {f"CONFIG_{name}": expected for name, expected in REQUIRED.items()}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    args = parser.parse_args()
+    print(f"Verified {len(check_kernel_config(args.config.read_text()))} kernel capability assertions.")

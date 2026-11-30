@@ -34,6 +34,7 @@ Treat prepared `openwrt/` trees, SDK extractions and build outputs as generated 
 
 - Pin source revisions and toolchain layers by immutable identities. Verify the actual effective patch content, upstream status, dependencies, ordering and compatibility with the pinned kernel and package versions. Never infer inclusion from a PR title or link.
 - Keep patches focused. Preserve attribution, licensing, calibration data, device IDs, flash partitions and recovery behavior. Review changes against both radio profiles and shared code used by the target.
+- Preserve the [kernel observability contract](docs/observability.md). Validate the generated Linux configuration rather than only the OpenWrt seed; keep expensive collection inactive and the monitoring agent read-only. Do not activate cgroup controllers, alter boot arguments or add debug instrumentation without justified resource and lifecycle tests.
 - Review ath11k and PPE/EDMA changes for buffer ownership, DMA lifetime, IRQ/NAPI transitions, concurrency, allocation failures, teardown and firmware recovery. Check hostapd/netifd changes for regulatory handling, interface lifecycle, isolation, roaming and reconnects.
 - Keep `sources/patches.json`, [the patch catalog](docs/patches.md) and [platform provenance](sources/jidu6111-driver-audit.md) aligned with actual source changes.
 

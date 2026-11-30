@@ -45,7 +45,7 @@ iw dev
 logread
 ```
 
-Compare interrupt and interface counters over a known interval rather than using cumulative counts as rates. Inspect RX queue steering settings and Wi-Fi station counters for the actual configured interfaces. Sanitize logs, network identifiers, addresses and configuration before publishing results. Kernel allocation profiling is a configurable diagnostic capability, not an enabled-by-default requirement.
+Compare interrupt and interface counters over a known interval rather than using cumulative counts as rates. Inspect RX queue steering settings and Wi-Fi station counters for the actual configured interfaces. Sanitize logs, network identifiers, addresses and configuration before publishing results. Follow the [kernel observability contract](observability.md) for interface semantics, advanced diagnostic activation and repeatable performance tests.
 
 ## Stable evidence
 

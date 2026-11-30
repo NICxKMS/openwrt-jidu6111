@@ -40,7 +40,7 @@ Build AdGuard Home, collectd/RRD statistics and extra disk utilities on demand a
 
 The source integration includes Qualcomm PPE/EDMA fixes, ath11k firmware-recovery and IRQ lifecycle fixes, bounded wireless buffers, RAM-scaled transmit queues, Wi-Fi management and roaming fixes, DHCP handling, kernel diagnostics, packet-steering hotplug and targeted package fixes.
 
-See the [complete patch catalog](docs/patches.md) for every included patch, the board-data and device-tree additions, and the main OpenWrt overlay. See [platform and driver support](sources/jidu6111-driver-audit.md) for upstream provenance. The changes target correctness, recoverability and resource use; hardware results must be recorded for the exact tested build.
+See the [kernel observability contract](docs/observability.md) and [complete patch catalog](docs/patches.md) for every included patch, the board-data and device-tree additions, and the main OpenWrt overlay. See [platform and driver support](sources/jidu6111-driver-audit.md) for upstream provenance. The changes target correctness, recoverability and resource use; hardware results must be recorded for the exact tested build.
 
 ## Install safely
 

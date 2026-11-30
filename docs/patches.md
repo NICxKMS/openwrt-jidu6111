@@ -115,13 +115,13 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | hostapd 824 | Wait indefinitely in epoll when no timeout exists, rather than busy-loop while idle. |
 | hostapd 897 | Set RSNXE Used only when the AP advertises an RSNXE. |
 | hostapd ubus | Guard allocation failures, retain requested channel across restart and validate supported 160 MHz channel switches. |
-| Kernel diagnostics | Expose interrupt CPU-time accounting and optional kernel allocation profiling settings. |
+| Kernel diagnostics | Expose interrupt CPU-time accounting, running kernel configuration, optional scheduler statistics and allocation profiling configuration controls. |
 | Build preparation | Include relevant build configuration in package preparation stamps to prevent incompatible object reuse. |
 | Compiler integration | Enable supported source-path prefix mapping for the pinned official GCC; configure content-checked compressed local compiler caching. |
 | Image assembly | Allow skipping the duplicate rootfs cache while maintaining the root filesystems needed by image assembly. |
 | SDK assembly | Support bounded SDK archive compression; the release/package builder uses two zstd threads at level 8. |
 
-The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is an available configuration option, not an enabled default feature.
+The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is excluded from the production configuration. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
 
 ## Device-specific files
 
