@@ -1,5 +1,5 @@
 import {api, read, write, token} from "./api.js";
-import {featured, filterPackages, actionFor} from "./catalog.js";
+import {featured, filterPackages, actionFor, category} from "./catalog.js";
 const $ = id => document.getElementById(id);
 const node = (tag, text, cls) => {
   const e = document.createElement(tag);
@@ -23,19 +23,24 @@ const pendingKey = "pending:" + token;
 const state = {page:"packages", filter:"all", index:0, data:null, selected:new Map(), preview:null,
   job:null, viewed:null, reviewError:null, busy:false, closed:false, online:false, pending:read(pendingKey,null), timer:null, restored:false};
 const allowed = () => state.online && !state.busy && !state.closed && !state.pending && !["running","unverified"].includes(state.job?.state);
+const libraryPages = ["packages","all","installed","updates"];
 const currentPackages = () => state.data?.packages || [];
 const find = name => currentPackages().find(p=>p.name===name);
 function notice(message="", error=false) {
   $("notice").hidden=!message; $("notice").textContent=message; $("notice").dataset.error=String(error);
 }
 function setPending(id) { state.pending=id; write(pendingKey,id); }
-function saveQueue() {if(state.data) write("queue:"+token,[...state.selected]);}
+function saveQueue() {
+  if(state.preview && JSON.stringify([...state.selected.keys()].sort())!==JSON.stringify(state.preview.changes.filter(c=>c.requested).map(c=>c.name).sort()))state.preview=null;
+  if(state.data)write("queue:"+token,[...state.selected]);
+}
 function controls() {
   $("connection").dataset.connected=String(state.online && !state.closed);
-  $("connection").textContent=state.closed?"Session ended":state.online?"Router checked · "+state.data.router:"Connection needs refresh";
+  $("connection").textContent=state.closed?"Session ended":state.online?"Router checked":"Connection needs refresh";
   $("refresh").disabled=state.busy||state.closed||state.job?.state==="running";
   $("end").disabled=state.busy||state.closed||!!state.pending||state.job?.state==="running";
   $("search").disabled=!state.data;
+  $("activity-indicator").hidden=!(state.job?.state==="running"||state.pending||state.job?.state==="unverified");
   $("export").disabled=!allowed();
   $("profile-file").disabled=!allowed();
   $("review").disabled=!allowed()||!state.selected.size;
@@ -44,23 +49,37 @@ function controls() {
 }
 function busy(value) {state.busy=value;controls();renderLibrary();renderTransaction();renderQueueDialog();}
 function route(page, focus=false) {
-  const previous = state.page;
+  const previous=state.page;
+  if(previous==="transactions"&&page!==previous)state.preview=null;
   state.page=page;
-  if (previous!==page && ["packages","updates"].includes(page)) {
-    $("search").value=""; $("category").value="all";
+  if(previous!==page && $("notice").dataset.error!=="true" && !state.busy)notice("");
+  if(previous!==page && libraryPages.includes(page)) {
+    $("search").value=""; $("category").value="all"; state.filter="all";
+    for(const b of $("filters").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.filter==="all"));
   }
-  for (const id of ["overview","transactions","profiles"]) $(id).hidden=id!==page;
-  $("library").hidden=!["packages","updates"].includes(page);
-  for (const b of $("nav").querySelectorAll("button")) {
+  for(const id of ["overview","transactions","profiles"])$(id).hidden=id!==page;
+  $("library").hidden=!libraryPages.includes(page);
+  for(const b of $("nav").querySelectorAll("button")) {
     if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
-  $("library-title").textContent=page==="updates"?"Updates":"Packages";
-  $("library-description").textContent=page==="updates"?"Newer versions confirmed by the router's APK version comparison.":"Find software, inspect versions and queue changes for your router.";
-  $("filters").hidden=page==="updates";
+  const labels={
+    packages:["Discover","Recommended packages for this router."],
+    all:["All packages","Browse packages, libraries and drivers from the selected repository."],
+    installed:["Installed","Packages currently installed on this router."],
+    updates:["Updates","Newer versions confirmed by APK."]
+  };
+  if(labels[page]){
+    $("library-title").textContent=labels[page][0];
+    $("library-description").textContent=labels[page][1];
+  }
+  $("filters").hidden=["installed","updates"].includes(page);
+  $("search").placeholder=page==="installed"?"Search installed packages…":page==="updates"?"Search available updates…":"Search packages or features…";
+  $("search").setAttribute("aria-label",$("search").placeholder.replace("…",""));
   state.index=0;
-  if(page==="transactions") renderTransaction();
-  if(["packages","updates"].includes(page))renderLibrary();
-  if(focus)$("main").focus({preventScroll:true});
+  if(page==="transactions")renderTransaction();
+  if(libraryPages.includes(page))renderLibrary();
+  renderSelection();
+  if(focus){$("main").focus({preventScroll:true});window.scrollTo({top:0});}
 }
 function selectPackage(name) {
   if(!allowed())return;
@@ -76,51 +95,111 @@ function selectPackage(name) {
     state.selected.set(name,action);
   }
   saveQueue();renderLibrary();controls();renderQueueDialog();
-  document.querySelectorAll("[data-package]").forEach(b=>{if(b.dataset.package===name)b.focus({preventScroll:true});});
+  if($("queue-dialog").open){
+    const next=$("queue-items").querySelector("button")||$("close-queue");next.focus();
+  }else{
+    const target=[...document.querySelectorAll("[data-package]")].find(b=>b.dataset.package===name);
+    target?.focus({preventScroll:true});
+  }
+}
+const featureNames={
+  "luci-app-sqm":"Smart Queue Management","luci-app-nicx-telemetry":"Nicx Router Monitor",
+  "luci-app-adguardhome":"AdGuard Home","luci-app-adblock-fast":"Adblock Fast",
+  "luci-app-https-dns-proxy":"Encrypted DNS","luci-proto-wireguard":"WireGuard",
+  "luci-app-nlbwmon":"Bandwidth monitor","luci-app-statistics":"System graphs",
+  "vnstat2":"Traffic totals","zram-swap":"Compressed swap","htop":"Process monitor"
+};
+const groupNames={network:"Networking & VPN",dns:"DNS & privacy",monitoring:"Monitoring",system:"System & storage",drivers:"Drivers & libraries",other:"Other"};
+const featureOrder=["luci-app-sqm","luci-proto-wireguard","luci-app-adblock-fast","luci-app-adguardhome","luci-app-https-dns-proxy","luci-app-nicx-telemetry","luci-app-nlbwmon","vnstat2","htop","zram-swap","luci-app-statistics"];
+function packageName(p){return featureNames[p.name]||p.title||p.name;}
+function packageAction(p){
+  const action=actionFor(p);
+  const selected=state.selected.has(p.name);
+  const label=selected?"Selected":action==="update"?"Queue update":action?"Add":"Details";
+  const add=button(label,()=>action?selectPackage(p.name):showDetails(p.name),action&&!selected?"primary":"secondary");
+  add.dataset.package=p.name;
+  add.disabled=!!action&&!allowed();
+  if(action)add.setAttribute("aria-pressed",String(selected));
+  add.setAttribute("aria-label",label+" "+packageName(p));
+  return add;
+}
+function statusFor(p){
+  const status=node("span",p.update_available?"Update available":p.installed?(p.available?"Installed":"Outside feed"):"Not installed","status");
+  status.dataset.kind=p.update_available?"update":p.installed?"installed":"available";
+  return status;
+}
+function featureCard(p){
+  const card=node("article",undefined,"package-row feature-card");
+  card.dataset.selected=String(state.selected.has(p.name));
+  const top=node("div",undefined,"feature-top");
+  const title=node("button",packageName(p),"package-title");title.addEventListener("click",()=>showDetails(p.name));
+  top.append(title,statusFor(p));
+  const bottom=node("div",undefined,"feature-bottom"),meta=node("div",undefined,"feature-meta");
+  meta.append(node("code",p.name,"feature-name"),node("small",bytes(p.size)+" · package only"));
+  bottom.append(meta,packageAction(p));
+  card.append(node("span",groupNames[category(p.name)],"feature-category"),top,node("p",featured[p.name]?.description||p.description||"No description supplied.","feature-description"),bottom);
+  return card;
 }
 function packageRow(p) {
   const row=node("article",undefined,"package-row");
   row.dataset.selected=String(state.selected.has(p.name));
   const n=node("div",undefined,"name");
-  const title=node("button",p.title||p.name,"package-title");title.addEventListener("click",()=>showDetails(p.name));
+  const title=node("button",packageName(p),"package-title");title.addEventListener("click",()=>showDetails(p.name));
   n.append(title);
-  if(p.title)n.append(node("code",p.name));
+  if(packageName(p)!==p.name)n.append(node("code",p.name));
   n.append(node("p",featured[p.name]?.description||p.description||"No description supplied.","description"));
   const version=node("div",p.installed||p.version,"version");
   if(p.installed && p.available && p.installed!==p.version)version.append(node("small","Feed: "+p.version));
-  const status=node("span",p.update_available?"Update available":p.installed?(p.available?"Installed":"Installed only"):"Available","status");
-  status.dataset.kind=p.update_available?"update":p.installed?"installed":"available";
-  const action=actionFor(p);
-  const add=button(state.selected.has(p.name)?"Queued ✓":action==="update"?"Queue update":action?"Add +":"Details",()=>action?selectPackage(p.name):showDetails(p.name));
-  add.dataset.package=p.name;
-  add.disabled=!!action&&!allowed();
-  if(action)add.setAttribute("aria-pressed",String(state.selected.has(p.name)));
-  add.setAttribute("aria-label",add.textContent+" "+p.name);
+  const status=statusFor(p),add=packageAction(p);
   const size=node("span",bytes(p.size),"size");
   size.title=p.available?"Feed package installed size, excluding dependencies":"Installed package size";
   row.append(n,version,size,status,add);
   return row;
 }
+function renderSelection(){
+  $("selection").hidden=!state.selected.size||state.page==="transactions"||state.closed;
+  $("selection-count").textContent=state.selected.size+" selected";
+  $("selection-hint").textContent=[...state.selected.keys()].slice(0,2).map(n=>packageName(find(n)||{name:n})).join(", ")+(state.selected.size>2?" + "+(state.selected.size-2)+" more":"");
+}
 function renderLibrary() {
   if(!state.data)return;
-  const list=filterPackages(currentPackages(),{query:$("search").value,filter:state.filter,group:$("category").value,sort:$("sort").value,updates:state.page==="updates"});
-  const pageSize=20, pages=Math.max(1,Math.ceil(list.length/pageSize));
+  const query=$("search").value.trim();
+  const discover=state.page==="packages"&&!query;
+  const list=filterPackages(currentPackages(),{query,filter:state.page==="installed"?"installed":state.filter,group:$("category").value,sort:$("sort").value,updates:state.page==="updates"})
+    .filter(p=>!discover||Object.hasOwn(featured,p.name));
+  if(discover&&$("sort").value==="recommended")list.sort((a,b)=>Number(!actionFor(a))-Number(!actionFor(b))||featureOrder.indexOf(a.name)-featureOrder.indexOf(b.name));
+  const pageSize=discover?24:30, pages=Math.max(1,Math.ceil(list.length/pageSize));
   state.index=Math.min(state.index,pages-1);
-  const head=node("div",undefined,"table-head");
-  for(const label of ["Package","Version","Size","Status","Action"])head.append(node("span",label));
-  $("package-list").replaceChildren();
-  if(list.length)$("package-list").append(head,...list.slice(state.index*pageSize,(state.index+1)*pageSize).map(packageRow));
-  else $("package-list").append(node("p",state.page==="updates"&&!state.data.updates_checked?"Update comparison unavailable. Refresh to retry.":"No matching packages. Try another filter or search.","empty"));
-  $("package-list").setAttribute("aria-busy","false");
+  const root=$("package-list");
+  root.className=discover?"feature-grid":list.length?"package-table":"";
+  root.replaceChildren();
+  if(list.length){
+    if(!discover){
+      const head=node("div",undefined,"table-head");
+      for(const label of ["Package","Version","Package size","Status","Action"])head.append(node("span",label));
+      root.append(head);
+    }
+    root.append(...list.slice(state.index*pageSize,(state.index+1)*pageSize).map(discover?featureCard:packageRow));
+  }else{
+    const message=state.page==="updates"&&!state.data.updates_checked?"Could not check for updates. Refresh to retry.":state.page==="updates"&&!query&&$("category").value==="all"?"No available updates in this repository.":"No matching packages.";
+    const empty=node("div",undefined,"empty");empty.append(node("strong",message));
+    if(state.page!=="updates"||query||$("category").value!=="all")empty.append(button("Reset filters",()=>{
+      $("search").value="";$("category").value="all";state.filter="all";state.index=0;
+      for(const b of $("filters").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.filter==="all"));
+      renderLibrary();
+    }));
+    root.append(empty);
+  }
+  root.setAttribute("aria-busy","false");
+  $("search-clear").hidden=!query;
+  $("browse-more").hidden=!discover;
   $("result-count").textContent=list.length+(list.length===1?" package":" packages");
-  $("library-total").textContent=currentPackages().filter(p=>p.available).length+" in matching feed";
+  $("library-title").textContent=query&&state.page==="packages"?"Search results":({packages:"Discover",all:"All packages",installed:"Installed",updates:"Updates"})[state.page]||"Software";
+  $("library-description").textContent=query&&state.page==="packages"?"Results from the full package catalog.":({packages:"Recommended packages for this router.",all:"Browse packages, libraries and drivers from the selected repository.",installed:"Packages currently installed on this router.",updates:"Newer versions confirmed by APK."})[state.page]||"";
   $("pagination").hidden=pages===1;
   $("page-count").textContent="Page "+(state.index+1)+" of "+pages;
   $("prev").disabled=state.index===0;$("next").disabled=state.index===pages-1;
-  $("selection").hidden=!state.selected.size;
-  $("selection-count").textContent=state.selected.size+" selected";
-  $("selection-hint").textContent=[...state.selected.keys()].slice(0,2).join(", ")+(state.selected.size>2?" + "+(state.selected.size-2)+" more":"");
-  controls();
+  renderSelection();controls();
 }
 function renderQueueDialog(){
   const list=$("queue-items");
@@ -128,7 +207,7 @@ function renderQueueDialog(){
   list.replaceChildren();
   for(const [name,action] of state.selected){
     const row=node("div",undefined,"queue-item"), label=node("div");
-    label.append(node("strong",find(name)?.title||name),node("code",name),node("span",action==="update"?"Update":"Install","muted"));
+    label.append(node("strong",packageName(find(name)||{name})),node("code",name),node("span",action==="update"?"Update":"Install","muted"));
     const remove=button("Remove",()=>selectPackage(name),"quiet");remove.disabled=!allowed();remove.setAttribute("aria-label","Remove "+name+" from queue");
     row.append(label,remove);list.append(row);
   }
@@ -137,10 +216,10 @@ function renderQueueDialog(){
 function routerUrl(path="/"){const host=state.data.router;return "https://"+(host.includes(":")?"["+host+"]":host)+path;}
 function showDetails(name) {
   const p=find(name);if(!p)return;
-  $("detail-title").textContent=p.title||name;
+  $("detail-title").textContent=packageName(p);
   const body=$("detail-content"), dl=node("dl",undefined,"identity");
-  for(const [k,v] of [["Package",name],["Installed",p.installed||"Not installed"],["Feed version",p.available?p.version:"Not in feed"],["Installed size",bytes(p.size)],["Download",bytes(p.download)],["Architecture",p.arch||"Unknown"],["License",p.license||"Unknown"]])dl.append(node("dt",k),node("dd",v));
-  body.replaceChildren(node("p",featured[name]?.description||p.description||"No description supplied."),dl);
+  for(const [k,v] of [["Package",name],["Installed",p.installed||"Not installed"],["Feed version",p.available?p.version:"Not in feed"],["Package installed size",bytes(p.size)],["Package download",bytes(p.download)],["Architecture",p.arch||"Unknown"],["License",p.license||"Unknown"]])dl.append(node("dt",k),node("dd",v));
+  body.replaceChildren(node("p",featured[name]?.description||p.description||"No description supplied."),dl,node("p","Sizes exclude dependencies. Review the resolved installation plan for the combined estimate.","muted"));
   if(featured[name]?.note)body.append(node("p",featured[name].note,"notice"));
   if(name==="luci-app-adblock-fast"&&!p.installed){
     const tools=["gawk","grep","sed","coreutils-sort"].filter(n=>actionFor(find(n))==="install"&&!state.selected.has(n));
@@ -166,8 +245,14 @@ function applyCatalog(data) {
   if(!state.restored){const saved=read("queue:"+token,[]);if(Array.isArray(saved))for(const item of saved)if(Array.isArray(item)&&item.length===2&&actionFor(find(item[0]))===item[1])state.selected.set(...item);state.restored=true;}
   for(const [name,action] of state.selected)if(actionFor(find(name))!==action)state.selected.delete(name);
   saveQueue();
-  $("router-address").textContent=data.router;$("feed-name").textContent=data.feed_label;
+  $("router-address").textContent="JIDU6111 · "+data.router;
+  $("connection").title="Last checked: "+time(data.checked_at);$("feed-name").textContent=data.feed_label;
   $("luci").href=routerUrl();$("luci").hidden=false;
+  $("installed-count").textContent=data.packages.filter(p=>p.installed).length;
+  const storage=data.resources?.storage;
+  $("storage-short").textContent=Number.isFinite(storage?.free)?bytes(storage.free)+" free":"Storage unknown";
+  $("storage-meter").hidden=!(Number.isFinite(storage?.total)&&storage.total>0&&Number.isFinite(storage?.free));
+  if(!$("storage-meter").hidden)$("storage-meter").value=Math.max(0,Math.min(100,100*(1-storage.free/storage.total)));
   $("update-count").textContent=data.updates_checked===false?"?":data.packages.filter(p=>p.update_available).length;
   $("checked").textContent="Checked "+time(data.checked_at);
   const metrics=$("metrics");metrics.replaceChildren();
@@ -179,7 +264,7 @@ function applyCatalog(data) {
   $("identity").replaceChildren();
   for(const [key,value] of Object.entries({...data.identity,kernel:data.kernel}))if(value)$("identity").append(node("dt",key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase())),node("dd",value));
   $("trust-copy").textContent=data.feed_label+" · kernel compatibility checked at startup. "+(data.feed_label.startsWith("Local")?"A manually supplied feed is not equivalent to a verified release manifest.":"The release feed is matched to the router identity.");
-  controls();renderLibrary();renderTransaction();
+  controls();renderLibrary();renderTransaction();renderQueueDialog();
 }
 function download(text,name){const url=URL.createObjectURL(new Blob([text],{type:"text/plain"}));const a=node("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function logView(parent, output) {
@@ -203,10 +288,18 @@ function renderTransaction() {
     const summary=node("div",undefined,"plan-summary");
     for(const [k,v] of [["Operations",plan.changes.length],["Estimated installed size",bytes(plan.size)],["Free storage",bytes(plan.storage?.free)]]){const cell=node("div");cell.append(node("span",k),node("strong",v));summary.append(cell);}
     content.append(summary,node("p","Estimate includes full installed sizes, not the net storage difference. Plan expires at "+time(plan.expires_at)+".","muted"));
-    for(const change of plan.changes){const row=node("div",undefined,"change-row");const name=node("div");name.append(node("code",change.name),node("small",change.version));row.append(node("strong",change.action),name,node("span",(change.requested?"Requested":"Dependency")+" · "+bytes(change.size)));content.append(row);}
+    for(const [label,items] of [["Selected packages",plan.changes.filter(c=>c.requested)],["Required dependency changes",plan.changes.filter(c=>!c.requested)]]){
+      if(!items.length)continue;
+      content.append(node("h3",label+" ("+items.length+")","change-heading"));
+      for(const change of items){
+        const row=node("div",undefined,"change-row");const name=node("div");
+        name.append(node("code",change.name),node("small",change.version));
+        row.append(node("strong",change.action==="Installing"?"Install":"Update"),name,node("span",bytes(change.size),"muted"));content.append(row);
+      }
+    }
     logView(content,plan.output);
     const actions=node("div",undefined,"action-row");
-    const confirm=button("Confirm and apply",submit,"primary");confirm.disabled=!allowed()||Date.now()/1000>=plan.expires_at;confirm.id="confirm";
+    const confirm=button("Confirm installation",submit,"primary");confirm.disabled=!allowed()||Date.now()/1000>=plan.expires_at;confirm.id="confirm";
     const back=button("Back to selection",()=>{state.preview=null;route("packages",true);});back.disabled=state.busy;
     actions.append(confirm,back);content.append(actions);
   }else if(state.pending){
@@ -265,12 +358,16 @@ async function review() {
   try {
     const names=[...state.selected.keys()], updates=[...state.selected].filter(([,a])=>a==="update").map(([n])=>n);
     const plan=await api("preview",{names,upgrade:updates.length===1});
-    applyCatalog(plan.catalog);state.preview=plan;notice("");
+    applyCatalog(plan.catalog);
+    if(state.page==="transactions"){
+      state.preview=plan;notice("");
+      setTimeout(()=>{if(state.preview?.id===plan.id){renderTransaction();notice("The review has expired. Return to the selection and review again.",true);}},Math.max(0,plan.expires_at*1000-Date.now())+100);
+    }else notice("Review discarded because you left Activity. Review your selection again.");
   }catch(e){state.reviewError=e;notice(e.message,true);if(e.status===503)state.online=false;}
   finally{busy(false);}
 }
 async function submit() {
-  if(!allowed()||!state.preview)return;
+  if(!allowed()||!state.preview||Date.now()/1000>=state.preview.expires_at)return;
   const id=state.preview.id;setPending(id);state.preview=null;busy(true);notice("Submitting reviewed plan…");
   try{state.job=await api("install",{id});setPending(null);state.viewed=null;notice("");}
   catch(e){if(e.status===400||e.status===422){setPending(null);}notice(e.message+" Refresh to verify whether the request started.",true);}
@@ -297,6 +394,11 @@ async function poll(){
   }catch(e){state.online=false;notice(e.message,true);controls();}
   if(state.job?.state==="running"||state.pending)schedule(1500);
 }
+$("home-link").addEventListener("click",e=>{e.preventDefault();route("packages",true);});
+$("router-details").addEventListener("click",()=>route("overview",true));
+$("browse-all").addEventListener("click",()=>route("all",true));
+$("return-library").addEventListener("click",()=>route("packages",true));
+$("search-clear").addEventListener("click",()=>{$("search").value="";state.index=0;renderLibrary();$("search").focus();});
 $("nav").addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(b)route(b.dataset.page,true);});
 $("filters").addEventListener("click",e=>{const b=e.target.closest("[data-filter]");if(!b)return;state.filter=b.dataset.filter;state.index=0;for(const f of $("filters").querySelectorAll("button"))f.setAttribute("aria-pressed",String(f===b));renderLibrary();});
 for(const id of ["search","category","sort"])$(id).addEventListener(id==="search"?"input":"change",()=>{state.index=0;renderLibrary();});
@@ -326,5 +428,6 @@ const theme=read("theme",matchMedia("(prefers-color-scheme: dark)").matches?"dar
 function setTheme(value){document.documentElement.dataset.theme=value==="dark"?"dark":"light";$("theme").textContent=value==="dark"?"Light":"Dark";$("theme").setAttribute("aria-label","Switch to "+(value==="dark"?"light":"dark")+" theme");}
 setTheme(theme);
 $("theme").addEventListener("click",()=>{const value=document.documentElement.dataset.theme==="dark"?"light":"dark";setTheme(value);write("theme",value,true);});
-document.addEventListener("keydown",e=>{if(e.key==="/"&&!$("details").open&&!$("queue-dialog").open&&!e.target.matches("input,textarea,select")){e.preventDefault();if(!["packages","updates"].includes(state.page))route("packages");$("search").focus();}});
-api("catalog").then(data=>{applyCatalog(data);if(state.job?.state==="running"||state.pending){route("transactions");schedule();}}).catch(e=>{notice(e.message,true);$("package-list").replaceChildren(node("p","Open the dashboard URL printed in WSL.","empty"));controls();});
+document.addEventListener("keydown",e=>{if(e.key==="/"&&!$("details").open&&!$("queue-dialog").open&&!e.target.matches("input,textarea,select")){e.preventDefault();if(!libraryPages.includes(state.page))route("all");$("search").focus();}});
+route("packages");
+api("catalog").then(data=>{applyCatalog(data);if(state.job?.state==="running"||state.pending){route("transactions");schedule();}}).catch(e=>{notice(e.message,true);const empty=node("div",undefined,"empty");empty.append(node("p","Check the WSL installer and open its session URL."),button("Retry connection",()=>location.reload()));$("package-list").replaceChildren(empty);$("package-list").setAttribute("aria-busy","false");controls();});

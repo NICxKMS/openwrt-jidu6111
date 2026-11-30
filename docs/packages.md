@@ -31,11 +31,13 @@ The browser workspace provides:
 
 | View | Purpose |
 | --- | --- |
-| Overview | Last checked router identity, matched feed, memory and writable storage |
-| Packages | Search names and descriptions, filter by status/category and queue available packages |
+| Discover | Recommended networking features, with search across the package catalog |
+| All packages | Full package catalog with categories, search and availability filters |
+| Installed | Packages reported by the connected router |
 | Updates | Review one explicitly selected newer version confirmed by native APK |
-| Transactions | Review exact versions and dependencies, confirm, follow the result and inspect recent transactions |
-| Package lists | Export requested package names and preview restoration against the current feed |
+| Activity | Review exact versions and dependencies, confirm, follow results and inspect session history |
+| Backup | Export requested package names and preview restoration |
+| Router | Last checked device identity, repository, memory and writable storage |
 
 Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
 
