@@ -114,6 +114,19 @@ def validate_sqm_feed(packages, installed):
         raise ValueError("Optional SQM/autorate packages unexpectedly installed: " + ", ".join(sorted(bundled)))
 
 
+def verify_sqm_dependencies(apk, root, index, architecture, installed):
+    """Resolve the optional stack offline, preserving every base package version."""
+    options = (apk, '--quiet', '--root', root, '--keys-dir', 'etc/apk/keys',
+               '--arch', architecture, '--repositories-file', '/dev/null',
+               '--no-network', '--no-scripts', '--usermode')
+    command(*options, 'add', '--initdb')
+    constraints = [f'{name}={version}' for name, (version, _) in sorted(installed.items())]
+    # An empty simulated root with the exact base inventory constrained is
+    # sufficient for dependency closure; no target binaries or scripts run.
+    command(*options, '--repository', index.as_uri(), 'add', '--simulate',
+            *constraints, 'luci-app-sqm', 'tc-tiny', 'bash', 'fping')
+
+
 def sysupgrade_metadata(path: Path) -> dict:
     trailer = struct.Struct('>4sIB3xI')
     with path.open('rb') as image:
@@ -348,6 +361,7 @@ def check_build(apk, folder, images, archive, commit):
                          if (name, version, arch) not in available)
         if missing:
             raise ValueError(f'Installed packages missing from the signed feed: {", ".join(missing)}')
+        verify_sqm_dependencies(apk, staging, index, architecture, installed['dual-band'])
     return identity, installed
 
 

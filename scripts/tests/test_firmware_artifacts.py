@@ -10,7 +10,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed
+from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed, verify_sqm_dependencies
 from kernel_capabilities import REQUIRED
 
 
@@ -43,6 +43,21 @@ class FirmwareArtifactTests(unittest.TestCase):
             validate_sqm_feed(packages + [{"name": "tc-full"}], {})
         with self.assertRaisesRegex(ValueError, "unexpectedly installed: bash"):
             validate_sqm_feed(packages, {"bash": ("1", "aarch64_cortex-a53")})
+
+    def test_sqm_solver_is_offline_and_preserves_base_versions(self):
+        from unittest.mock import patch
+        with patch("firmware_artifacts.command") as command:
+            verify_sqm_dependencies("apk", Path("/tmp/root"), Path("/tmp/feed/packages.adb"),
+                                    "aarch64_cortex-a53", {"kernel": ("6.18.65~abcd-r1", "aarch64_cortex-a53"),
+                                                           "libc": ("1.2.6-r5", "aarch64_cortex-a53")})
+        initialize, solve = [call.args for call in command.call_args_list]
+        self.assertEqual(initialize[-2:], ("add", "--initdb"))
+        self.assertIn("--no-network", solve)
+        self.assertIn("--no-scripts", solve)
+        self.assertIn("--simulate", solve)
+        self.assertIn("kernel=6.18.65~abcd-r1", solve)
+        self.assertIn("libc=1.2.6-r5", solve)
+        self.assertEqual(solve[-4:], ("luci-app-sqm", "tc-tiny", "bash", "fping"))
 
     def test_installed_kernel_identity_preserves_complete_abi(self):
         database = 'P:kernel\nV:6.18.65~012345abcdef-r1\nA:aarch64_cortex-a53\n\n'
