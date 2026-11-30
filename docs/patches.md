@@ -11,20 +11,21 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 | [OpenWrt pin](../sources/openwrt.commit) | Exact base source and board-support integration |
 | [Main overlay](../sources/openwrt.patch) | Kernel pin, board profile, networking, diagnostics and build integration |
 | [Device and package additions](../sources/openwrt/) | Driver patches, board data, device tree and hotplug script |
-| [Feed pins](../sources/feeds.conf) | Exact packages, LuCI, routing and Nicx Monitor revisions |
+| [Feed pins](../sources/feeds.conf) | Exact packages, LuCI and routing revisions |
 | [Packages overlay](../sources/feeds/packages.patch) | Collectd and AdGuard Home recipe fixes |
 | [Toolchain pins](../sources/prebuilt.json) | Verified official compiler and host-tool layer identities |
 | [Firmware configuration](../config/jidu6111.diffconfig) | Target, radio variants, built-in and modular packages and diagnostics |
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **35 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **36 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
 | Patch | Purpose |
 | --- | --- |
 | [003-allow-compiler-command-arguments.patch](../sources/openwrt/package/libs/argp-standalone/patches/003-allow-compiler-command-arguments.patch) | Expand CC as a compiler command in the version probe, including wrapper arguments. |
+| [900-service-memory-accounting-opt-in.patch](../sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch) | Opt in to native service memory charging before the existing cgroup join; preserve startup on accounting failure. |
 | [openwrt.patch](../sources/openwrt.patch) | Integrate device profile, kernel pin, networking, Wi-Fi control, diagnostics and native build policy; see overlay section below. |
 
 ### Qualcomm Wi-Fi driver: ath11k
@@ -115,13 +116,13 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | hostapd 824 | Wait indefinitely in epoll when no timeout exists, rather than busy-loop while idle. |
 | hostapd 897 | Set RSNXE Used only when the AP advertises an RSNXE. |
 | hostapd ubus | Guard allocation failures, retain requested channel across restart and validate supported 160 MHz channel switches. |
-| Kernel diagnostics | Expose interrupt CPU-time accounting and optional kernel allocation profiling settings. |
+| Kernel diagnostics | Expose interrupt CPU-time accounting, running kernel configuration, optional scheduler statistics and allocation profiling configuration controls. |
 | Build preparation | Include relevant build configuration in package preparation stamps to prevent incompatible object reuse. |
 | Compiler integration | Enable supported source-path prefix mapping for the pinned official GCC; configure content-checked compressed local compiler caching. |
 | Image assembly | Allow skipping the duplicate rootfs cache while maintaining the root filesystems needed by image assembly. |
 | SDK assembly | Support bounded SDK archive compression; the release/package builder uses two zstd threads at level 8. |
 
-The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is an available configuration option, not an enabled default feature.
+The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is excluded from the normal build; the mapping is retained for deliberate developer experiments. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
 
 ## Device-specific files
 

@@ -10,10 +10,84 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from firmware_artifacts import installed_packages, sysupgrade_metadata, validate_index
+from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed, validate_monitor_feed, MONITOR_DEPENDENCIES, verify_simulated_inventory, verify_optional_dependencies
+from kernel_capabilities import REQUIRED
+
+
+def embedded_config_fixture(**changes):
+    import gzip
+    config = "\n".join(f"CONFIG_{name}={value}" if value != "n" else
+                       f"# CONFIG_{name} is not set"
+                       for name, value in (REQUIRED | changes).items())
+    return b"IKCFG_ST" + gzip.compress(config.encode()) + b"IKCFG_ED"
 
 
 class FirmwareArtifactTests(unittest.TestCase):
+    def test_embedded_kernel_configuration_is_required_and_validated(self):
+        self.assertEqual(embedded_kernel_capabilities(embedded_config_fixture()),
+                         {f"CONFIG_{name}": value for name, value in REQUIRED.items()})
+        for contents in (b"", b"IKCFG_STbadIKCFG_ED", embedded_config_fixture() * 2):
+            with self.subTest(contents=contents[:30]), self.assertRaises(ValueError):
+                embedded_kernel_capabilities(contents)
+        with self.assertRaisesRegex(ValueError, "CONFIG_IKCONFIG_PROC"):
+            embedded_kernel_capabilities(embedded_config_fixture(IKCONFIG_PROC="n"))
+
+    def test_sqm_feed_keeps_required_packages_optional(self):
+        names = ["luci-app-sqm", "sqm-scripts", "tc-tiny", "kmod-sched-core",
+                 "kmod-sched-cake", "kmod-ifb", "bash", "fping"]
+        packages = [{"name": name} for name in names]
+        validate_sqm_feed(packages, {})
+        with self.assertRaisesRegex(ValueError, "Missing signed SQM/autorate packages: fping"):
+            validate_sqm_feed(packages[:-1], {})
+        with self.assertRaisesRegex(ValueError, "Unexpected default tc alternatives: tc-full"):
+            validate_sqm_feed(packages + [{"name": "tc-full"}], {})
+        with self.assertRaisesRegex(ValueError, "unexpectedly installed: bash"):
+            validate_sqm_feed(packages, {"bash": ("1", "aarch64_cortex-a53")})
+
+    def test_monitor_dependencies_present_without_duplicate_monitor_ownership(self):
+        packages = [{"name": name} for name in MONITOR_DEPENDENCIES]
+        validate_monitor_feed(packages, {})
+        with self.assertRaisesRegex(ValueError, "coreutils-stat"):
+            validate_monitor_feed([p for p in packages if p["name"] != "coreutils-stat"], {})
+        for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "Independent monitor APKs"):
+                    validate_monitor_feed(packages + [{"name": name}], {})
+                with self.assertRaisesRegex(ValueError, "Independent monitor APKs"):
+                    validate_monitor_feed(packages, {name: ("1", "noarch")})
+
+    def test_optional_dependency_solver_is_offline_and_preserves_base_versions(self):
+        from unittest.mock import patch
+        requested = ("luci-app-sqm", "tc-tiny", "bash", "fping", *MONITOR_DEPENDENCIES)
+        entries = [("kernel", "6.18.65~abcd-r1"), ("libc", "1.2.6-r5"),
+                   *((name, "1") for name in requested)]
+        output = "\n".join(f"({i}/{len(entries)}) Installing {name} ({version})"
+                           for i, (name, version) in enumerate(entries, 1))
+        with patch("firmware_artifacts.command", return_value=output) as command:
+            verify_optional_dependencies("apk", Path("/tmp/root"), Path("/tmp/feed/packages.adb"),
+                                    "aarch64_cortex-a53", {"kernel": ("6.18.65~abcd-r1", "aarch64_cortex-a53"),
+                                                           "libc": ("1.2.6-r5", "aarch64_cortex-a53")})
+        initialize, solve = [call.args for call in command.call_args_list]
+        self.assertEqual(initialize[-2:], ("add", "--initdb"))
+        self.assertIn("--no-network", solve)
+        self.assertIn("--no-scripts", solve)
+        self.assertIn("--simulate", solve)
+        self.assertIn("kernel=6.18.65~abcd-r1", solve)
+        self.assertIn("libc=1.2.6-r5", solve)
+        self.assertEqual(solve[-len(requested):], requested)
+
+    def test_simulation_rejects_virtual_replacements_and_wrong_versions(self):
+        required = {"kernel": "6.18.65~abcd-r1", "dnsmasq": None, "controller": "1"}
+        output = "( 1/3) Installing kernel (6.18.65~abcd-r1)\n( 2/3) Installing dnsmasq (3)\n( 3/3) Installing controller (1)\n"
+        verify_simulated_inventory(output, required)
+        for old, new, missing in (("dnsmasq (3)", "other-provider (3)", "dnsmasq"),
+                                  ("kernel (6.18.65~abcd-r1)", "kernel (wrong)", "kernel"),
+                                  ("controller (1)", "controller (2)", "controller")):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                verify_simulated_inventory(output.replace(old, new), required)
+        with self.assertRaises(ValueError):
+            verify_simulated_inventory("OK: 1 MiB in 3 packages", required)
+
     def test_installed_kernel_identity_preserves_complete_abi(self):
         database = 'P:kernel\nV:6.18.65~012345abcdef-r1\nA:aarch64_cortex-a53\n\n'
         packages = installed_packages(database)
@@ -49,6 +123,14 @@ class FirmwareArtifactTests(unittest.TestCase):
             {'name': 'luci-app-foo', 'version': '1.0-r1', 'arch': 'noarch'},
         ]
         validate_index(index, kernel, arch)
+
+    def test_build_rejects_invalid_verbosity_before_preparing_sources(self):
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "build-firmware.sh"), "--commit", "1" * 40,
+             "--output", "/nonexistent/output", "--signing-key", "/nonexistent",
+             "--verbosity", "anything"], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Build verbosity must be w", result.stderr)
 
     def test_build_refuses_to_replace_existing_output(self):
         revision = subprocess.check_output(['git', '-C', str(SCRIPTS.parent), 'rev-parse', 'HEAD'], text=True).strip()
@@ -90,7 +172,7 @@ class FirmwareArtifactTests(unittest.TestCase):
                 'case ":$PATH:" in *:./relative-bin:*|*:"/path with spaces":*) exit 70;; esac\n'
                 'test "$(git -C "$2" rev-parse HEAD)" = "$CANDIDATE_COMMIT"\n'
                 'git -C "$2" diff --exit-code HEAD -- sources/feeds.conf\n'
-                'grep -Eq "^src-git nicx_monitor https://github[.]com/NICxKMS/openwrt-router-monitor[.]git\\^[0-9a-f]{40}$" "$2/sources/feeds.conf"\n'
+                'grep -Eq "^src-git packages https://github[.]com/openwrt/packages[.]git\\^[0-9a-f]{40}$" "$2/sources/feeds.conf"\n'
                 'printf "source preparation stopped\\n" >&2\nexit 73\n', encoding='utf-8',
             )
             make.chmod(0o700)
@@ -182,7 +264,7 @@ wifi@0,0 { compatible = "pci17cb,1104"; qcom,ath11k-calibration-variant = "JIDU6
             fields = (1, 0o100644, 0, 0, 1, 0, len(marker), 0, 0, 0, 0, len(path), 0)
             header = b'070701' + b''.join(f'{field:08x}'.encode() for field in fields)
             entry = header + path + bytes(-(len(header) + len(path)) % 4) + marker
-            (directory / 'linux.gz').write_bytes(gzip.compress(b'Linux version 6.18.65 (test)\0' + entry))
+            (directory / 'linux.gz').write_bytes(gzip.compress(b'Linux version 6.18.65 (test)\0' + embedded_config_fixture() + entry))
             its = directory / 'image.its'
             its.write_text('''/dts-v1/;
 / {
@@ -192,11 +274,11 @@ images {
 kernel-1 {
 description = "test"; type = "kernel"; os = "linux"; arch = "arm64"; compression = "gzip";
 load = <0x41000000>; entry = <0x41000000>; data = /incbin/("linux.gz");
-hash-1 { algo = "sha1"; };
+hash-1 { algo = "sha1"; }; hash-2 { algo = "crc32"; };
 };
 fdt-1 {
 description = "test DTB"; type = "flat_dt"; arch = "arm64"; compression = "none";
-data = /incbin/("board.dtb"); hash-1 { algo = "sha1"; };
+data = /incbin/("board.dtb"); hash-1 { algo = "sha1"; }; hash-2 { algo = "crc32"; };
 };
 };
 configurations {
@@ -224,12 +306,45 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
             with self.assertRaisesRegex(ValueError, 'Invalid boot kernel'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
             its.write_text(fit)
+            for before, after, error in (
+                    ('arch = "arm64"', 'arch = "arm"', 'Invalid boot kernel'),
+                    ('entry = <0x41000000>', 'entry = <0x42000000>', 'Invalid kernel boot address'),
+                    ('hash-2 { algo = "crc32"; };', '', 'Missing FIT kernel checksum')):
+                its.write_text(fit.replace(before, after, 1))
+                subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+                with self.assertRaisesRegex(ValueError, error):
+                    inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+            its.write_text(fit)
+            subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+            subprocess.run(['fdtput', '-t', 'bx', image, '/images/kernel-1/hash-2',
+                            'value', '00', '00', '00', '00'], check=True)
+            with self.assertRaisesRegex(ValueError, 'crc32 checksum differs'):
+                inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
 
             subprocess.run(['fdtput', '-t', 's', dtb, '/soc@0/pcie@10000000/pcie@0/wifi@0,0',
                             'status', 'disabled'], check=True)
             subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
             with self.assertRaisesRegex(ValueError, '5 GHz PCI radio is disabled'):
                 inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+
+    def test_radio_images_must_share_actual_rootfs_bytes(self):
+        from unittest.mock import patch
+        from firmware_artifacts import check_build, WCSS_SIZE
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            images = []
+            for radio in ("dual-band", "wcss-off"):
+                image = {"radio": radio, "file": radio + ".bin",
+                         "recovery_file": radio + ".itb",
+                         "wcss_reservation_bytes": WCSS_SIZE if radio == "dual-band" else 0}
+                images.append(image)
+                for field in ("file", "recovery_file"):
+                    (folder / image[field]).touch()
+            common = ({"build_id": "fixture"}, {}, b"key", "commit", "kernel", "recovery")
+            with patch("firmware_artifacts.inspect_image",
+                       side_effect=[(*common, "rootfs-a"), (*common, "rootfs-b")]):
+                with self.assertRaisesRegex(ValueError, "do not share one kernel, rootfs"):
+                    check_build("apk", folder, images, "feed.tar.gz", "commit")
 
     def test_feed_check_keeps_developer_configuration_and_rejects_wrong_pin(self):
         import shutil

@@ -1,2 +1,3 @@
 sources/feeds/*.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt.patch whitespace=-blank-at-eol,-space-before-tab
+sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch whitespace=-blank-at-eol,-space-before-tab

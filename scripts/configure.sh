@@ -26,13 +26,15 @@ case "$radio" in
     wcss-off) excluded=CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111 ;;
     *) printf 'Unknown radio variant %s\n' "$radio" >&2; exit 2 ;;
 esac
+# Monitor APKs are released by their own repository, not this firmware.
+# Refuse stale local recipe links rather than silently including an older agent.
 for package in nicx-telemetry luci-app-nicx-telemetry; do
-    source="feeds/nicx_monitor/openwrt/$package"
-    destination="package/feeds/nicx_monitor/$package"
-    if [[ -e "package/$package" || -L "package/$package" || ! "$source" -ef "$destination" ]]; then
-        printf 'Expected %s from the pinned Nicx Monitor feed. Run make feeds in a clean OpenWrt checkout.\n' "$package" >&2
-        exit 1
-    fi
+    for recipe in "package/$package" "package/feeds/nicx_monitor/$package"; do
+        if [[ -e "$recipe" || -L "$recipe" ]]; then
+            printf 'Remove or move aside the retired monitor recipe %s before configuring.\n' "$recipe" >&2
+            exit 1
+        fi
+    done
 done
 
 make scripts/config/conf prepare-tmpinfo

@@ -34,6 +34,16 @@ class PackageBuildTests(unittest.TestCase):
         self.dev = {**self.stable, "build_id": "a" * 32}
         self.package = {"name": "new-package", "version": "1.0-r1", "arch": "aarch64_cortex-a53"}
 
+    def test_sdk_cli_verbosity_defaults_to_warnings_and_accepts_explicit_verbose(self):
+        from unittest.mock import patch
+        from package_build import main
+        base = ["package_build.py", "build", "--channel", "development",
+                "--key", "/nonexistent", "--output", "/nonexistent", "demo"]
+        for expected, extra in (("w", []), ("s", ["--verbosity", "s"])):
+            with patch.object(sys, "argv", base + extra), patch("package_build.compile_package") as build:
+                self.assertEqual(main(), 0)
+                self.assertEqual(build.call_args.args[0].verbosity, expected)
+
     def test_external_sdk_compiler_is_relocated_without_original_tree(self):
         from package_build import external_toolchain_archive, restore_external_toolchain
         with tempfile.TemporaryDirectory() as directory:
@@ -104,6 +114,46 @@ class PackageBuildTests(unittest.TestCase):
                 resolve_release(github, "stable", None, Path(directory))
         github.download.assert_not_called()
 
+    def test_invalid_signing_key_stops_before_buildinfo_and_feed_download(self):
+        from unittest.mock import Mock, patch
+        from package_build import resolve_release
+        github = Mock()
+        document = manifest_fixture()
+        github.tag_commit.return_value = document["source_commit"]
+        github.api.return_value = {"tag_name": "v1.0.0", "immutable": True,
+                                   "draft": False, "prerelease": False,
+                                   "body": "<!-- jidu6111-managed -->"}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            def fetch(_github, _release, target, name, _expected):
+                self.assertEqual(name, "release-manifest.json")
+                path = target / name
+                path.write_text(json.dumps(document))
+                return path
+            with patch("package_build.remote_assets", return_value={"release-manifest.json": {}}), \
+                 patch("package_build.download_asset", side_effect=fetch) as download:
+                with self.assertRaisesRegex(ValueError, "Signing key differs"):
+                    resolve_release(github, "stable", None, folder, key_sha256="0" * 64)
+                self.assertEqual(download.call_count, 1)
+
+    def test_invalid_external_inputs_fail_before_workspace_setup(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from package_build import compile_package
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(package="controller", recipe=str(root / "missing"),
+                                   dependency_recipe=[], jobs="8", key=root / "missing-key",
+                                   output=root / "output")
+            with patch("package_build.build_root") as workspace:
+                with self.assertRaises(FileNotFoundError):
+                    compile_package(args)
+                args.recipe = None
+                args.output.mkdir()
+                with self.assertRaisesRegex(ValueError, "OUTPUT must name"):
+                    compile_package(args)
+                workspace.assert_not_called()
+
     def test_never_republishes_existing_identity(self):
         new = {**self.package, "version": "1.0-r2"}
         self.assertEqual(list(compatible_entries([self.package, new], [self.package], self.dev)), [new])
@@ -135,6 +185,26 @@ class PackageBuildTests(unittest.TestCase):
         self.assertIn(baseline.as_uri(), second)
         self.assertIn(supplement.as_uri(), second)
 
+    def test_supplement_can_coexist_with_base_without_replacing_kernel(self):
+        from unittest.mock import patch
+        from package_build import base_package_constraints, simulate_install
+        kernel = self.dev["kernel"]
+        installed = {"kernel": [kernel, self.dev["architecture"]],
+                     "libc": ["1.2.6-r5", self.dev["architecture"]],
+                     "dnsmasq": ["2.93-r13", self.dev["architecture"]]}
+        constraints = base_package_constraints(installed, kernel)
+        self.assertEqual(constraints, ("dnsmasq", f"kernel={kernel}", "libc"))
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            base_package_constraints(installed, "wrong")
+        with patch("package_build.command") as command:
+            simulate_install(("apk", "--root", "/private/root"), self.dev["architecture"],
+                             Path("/private/base.adb"), Path("/private/extra.adb"),
+                             "sqm-autorate=1", initialize=False, constraints=constraints)
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.args[-5:], ("--simulate", *constraints, "sqm-autorate=1"))
+        self.assertIn("--no-network", command.call_args.args)
+        self.assertIn("--no-scripts", command.call_args.args)
+
     def test_native_solver_returns_concrete_selected_versions(self):
         from unittest.mock import patch
         from package_build import resolved_packages
@@ -162,6 +232,10 @@ class PackageBuildTests(unittest.TestCase):
             recipe.mkdir(parents=True)
             (tree / "package").mkdir()
             (recipe / "Makefile").write_text("include ../../luci.mk\n")
+            companion = feed / "applications/luci-app-companion"
+            companion.mkdir()
+            (companion / "Makefile").write_text(
+                "PKG_SRC_VERSION:=custom-2\ninclude ../../luci.mk\n")
             (feed / "luci.mk").write_text(
                 "PKG_SRC_VERSION?=$(shell git log -1 --format=%h --abbrev=7)\n"
                 "PKG_PO_VERSION?=26.100.12345~abcdef0\n"
@@ -174,8 +248,14 @@ class PackageBuildTests(unittest.TestCase):
                             "commit", "-qm", "test"], check=True)
             # Git output is a native package version here, not a timestamp.
             metadata = root / "luci-versions.json"
-            capture_luci_versions(tree, metadata)
+            capture_luci_versions(tree, metadata, workers=4)
+            serial = root / "serial.json"
+            capture_luci_versions(tree, serial, workers=1)
+            self.assertEqual(metadata.read_bytes(), serial.read_bytes())
             records = json.loads(metadata.read_text())
+            self.assertEqual(len(records), 2)
+            self.assertEqual(records["feeds/luci/applications/luci-app-companion/Makefile"]["source"],
+                             "custom-2")
             relative = "feeds/luci/applications/luci-app-demo/Makefile"
             expected = records[relative]
             self.assertRegex(expected["source"], r"^[a-f0-9]{7}$")
@@ -279,6 +359,87 @@ class PackageBuildTests(unittest.TestCase):
                 with package_workspace(root) as staging:
                     pass
                 self.assertFalse(staging.exists())
+
+    def test_external_dependency_recipe_arguments(self):
+        from package_build import recipe_overrides
+        self.assertEqual(recipe_overrides("sqm-autorate", "/tmp/controller",
+                         ["lua-vstruct=/tmp/vstruct"]),
+                         {"sqm-autorate": Path("/tmp/controller"), "lua-vstruct": Path("/tmp/vstruct")})
+        for entries in (["invalid"], ["../escape=/tmp/x"], ["sqm-autorate=/tmp/x"],
+                        ["dep=/tmp/x", "dep=/tmp/y"], ["dep="]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                recipe_overrides("sqm-autorate", "/tmp/controller", entries)
+
+    def test_split_package_recipe_overrides_are_deduplicated_or_rejected(self):
+        from package_build import unique_recipe_overrides
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sdk"
+            recipe = source / "package/network/utils/curl"
+            recipe.mkdir(parents=True)
+            (recipe / "Makefile").touch()
+            (source / "tmp").mkdir()
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/network/utils/curl/Makefile\n"
+                "Package: curl\nPackage: libcurl\n")
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            with self.assertRaisesRegex(ValueError, "Conflicting overrides"):
+                unique_recipe_overrides(source, {"curl": a, "libcurl": b})
+            self.assertEqual(unique_recipe_overrides(source, {"curl": a, "libcurl": a, "new-tool": b}),
+                             {"curl": a, "new-tool": b})
+
+    def test_new_split_packages_share_one_replacement(self):
+        from package_build import unique_recipe_overrides
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sdk"
+            (source / "tmp").mkdir(parents=True)
+            (source / "tmp/.packageinfo").write_text("")
+            a, b = root / "a", root / "b"
+            a.mkdir()
+            b.mkdir()
+            self.assertEqual(unique_recipe_overrides(source, {"suite": a, "helper": a, "other": b}),
+                             {"suite": a, "other": b})
+            (source / "package/suite").mkdir(parents=True)
+            (source / "package/suite/Makefile").touch()
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/suite/Makefile\nPackage: suite\n")
+            self.assertEqual(unique_recipe_overrides(source, {"helper": a, "suite": a}),
+                             {"suite": a})
+
+    def test_multiple_new_recipes_have_distinct_sdk_paths(self):
+        from package_build import replace_recipe
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, recipes = root / "sdk", root / "recipes"
+            (source / "tmp").mkdir(parents=True)
+            (source / "tmp/.packageinfo").write_text("")
+            (source / "package").mkdir()
+            recipes.mkdir()
+            for name in ("sqm-autorate", "lua-vstruct"):
+                replacement = root / name
+                replacement.mkdir()
+                (replacement / "Makefile").write_text(f"PKG_NAME:={name}\n")
+                replace_recipe(source, recipes, name, replacement)
+                self.assertEqual((source / "package/jidu6111-local" / name / "Makefile").read_text(),
+                                 f"PKG_NAME:={name}\n")
+            # The initial metadata snapshot is deliberately unchanged while
+            # external recipes are copied. Do not overwrite an unindexed path.
+            self.assertEqual((source / "tmp/.packageinfo").read_text(), "")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                replace_recipe(source, recipes, "lua-vstruct", root / "lua-vstruct")
+            # Once native metadata is regenerated, this is an ordinary
+            # replacement of a discovered recipe, not a new-path collision.
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/jidu6111-local/lua-vstruct/Makefile\n"
+                "Package: lua-vstruct\n")
+            replacement = root / "lua-vstruct"
+            (replacement / "Makefile").write_text("PKG_NAME:=lua-vstruct\nPKG_RELEASE:=2\n")
+            replace_recipe(source, recipes, "lua-vstruct", replacement)
+            self.assertEqual((source / "package/jidu6111-local/lua-vstruct/Makefile").read_text(),
+                             (replacement / "Makefile").read_text())
 
     def test_recipe_symlink_is_refused_before_replacement(self):
         from package_build import replace_recipe

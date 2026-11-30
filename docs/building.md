@@ -15,7 +15,7 @@ For release output, follow [release operations](release-operations.md) instead o
 
 ## Configuration and inputs
 
-The single [canonical configuration](../config/jidu6111.diffconfig) selects both radio profiles, the base system and optional APKs. `make feeds` prepares the immutable OpenWrt source, applies the overlay and installs the pinned packages, LuCI, routing and Nicx Monitor feeds. The source pin, overlay and toolchain layer digests are maintained in [sources](../sources/).
+The single [canonical configuration](../config/jidu6111.diffconfig) selects both radio profiles, the base system and optional APKs. `make feeds` prepares the immutable OpenWrt source, applies the overlay and installs the pinned packages, LuCI and routing feeds. The separately released monitor APKs are not built into this feed. The source pin, overlay and toolchain layer digests are maintained in [sources](../sources/).
 
 | Command | Purpose |
 | --- | --- |
@@ -35,7 +35,7 @@ Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI lay
 | Setting | Value |
 | --- | --- |
 | Parallel jobs | 8 (`JOBS=N` overrides) |
-| Native logging | `V=w` (warnings visible; `V=s` for verbose diagnostics) |
+| Native logging | `V=w` (progress and warnings, no verbose compiler commands or per-package logs; explicitly use `V=s` for diagnostics) |
 | Local compiler cache | Enabled by `make configure` (`CCACHE=0` disables) |
 | Compiler cache policy | Content-based compiler identity, compression, 2 GB default limit |
 | Native intermediate retention | AUTOREMOVE enabled |
@@ -66,11 +66,15 @@ make build JOBS=8
 make storage-report
 ```
 
-The build-space guard checks free space and available inodes during compilation. Its default reserve is 1536 MiB; set `JIDU6111_RESERVE_MIB` to a value from 256 through 16384 to override it. A reserve violation terminates the guarded build. SDK archive creation uses zstd level 8 with two compression threads. The log timestamps describe when output arrives; parallel tasks overlap.
+The build-space guard checks free space and available inodes during compilation. Its default reserve is 1536 MiB; set `JIDU6111_RESERVE_MIB` to a value from 256 through 16384 to override it. A reserve violation terminates the guarded build. SDK archive creation uses zstd level 8 with two compression threads. Exact LuCI recipe-version capture uses up to four independent native Make probes after compilation, preserving the same deterministic metadata and limiting additional host CPU use. The log timestamps describe when output arrives; parallel tasks overlap.
 
 ## Incremental compilation
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
+
+Measured WSL validation on 2026-11-30 (eight jobs, shared download cache): the initial efficient observability build took 32m 17.77s, while a descendant containing only host-side tooling and documentation changes took 1m 45.86s using the same retained native workspace. The latter included new images, a signed feed, and an archived SDK; the resolved kernel configuration and base package inventories were identical and independently verified. This demonstrates compatible incremental reuse, not a cold-build speedup or a guarantee for kernel/recipe changes. The reported GNU time maximum RSS is per-process/child maximum, not total parallel-build RAM. Eight jobs remains the standard build setting.
+
+Host-only SDK-builder changes run repository/native tests in CI without re-preparing the canonical firmware sources or official compiler. Changes to firmware inputs still receive the full configuration and relevant native-tool/patch checks.
 
 The source refresh checks the sealed checkout, prepares the requested source pin independently, applies downstream patches and compares effective Git trees by content and mode. The cleanup level depends on the changed inputs:
 
@@ -98,6 +102,8 @@ For a failure, inspect the first actionable diagnostic and retry with fewer jobs
 ```sh
 make build JOBS=1 V=s
 ```
+
+The same `V=s` override works with `make build-firmware` and `make package` (including channel-specific SDK builds); direct script calls accept `--verbosity s`. Without an override all three use warning mode. Do not enable persistent per-package logs.
 
 Keep the configuration, source commit, compiler identity, complete error context and disk/memory observations with bug reports. A successful build does not prove hardware functionality or reproducibility across independent builds.
 

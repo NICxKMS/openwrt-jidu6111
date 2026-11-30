@@ -1,0 +1,35 @@
+qdisc cake 806d: root refcnt 5 bandwidth 86Mbit diffserv3 triple-isolate nat nowash no-ack-filter split-gso rtt 100ms raw overhead 0
+ Sent 534926704 bytes 4323345 pkt (dropped 8, overlimits 2660255 requeues 0)
+ backlog 0b 0p requeues 0
+ memory used: 1027840b of 4300000b
+ capacity estimate: 86Mbit
+ min/max network layer size:           42 /    1392
+ min/max overhead-adjusted size:       42 /    1392
+ active queues:                         0
+ average network hdr offset:           14
+
+                   Bulk  Best Effort        Voice
+  thresh       5375Kbit       86Mbit    21500Kbit
+  target            5ms          5ms          5ms
+  interval        100ms        100ms        100ms
+  pk_delay          0us        399us          4us
+  av_delay          0us         22us          2us
+  sp_delay          0us         10us          2us
+  backlog            0b           0b           0b
+  pkts                0      4318268         5085
+  bytes               0    534640731       295591
+  way_inds            0        99495            0
+  way_miss            0        13561           29
+  way_cols            0            0            0
+  drops               0            8            0
+  marks               0            0            0
+  ack_drop            0            0            0
+  sp_flows            0            0            0
+  bk_flows            0            1            0
+  un_flows            0            0            0
+  max_len             0        56072          590
+  quantum           300         1514          656
+
+qdisc ingress ffff: parent ffff:fff1 ----------------
+ Sent 12953210317 bytes 10436435 pkt (dropped 0, overlimits 0 requeues 0)
+ backlog 0b 0p requeues 0

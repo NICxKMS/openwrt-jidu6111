@@ -1,13 +1,25 @@
-## Change
+## Change and scope
 
-Describe the purpose and resulting behavior. Identify affected firmware, tooling, package or documentation contracts.
+Problem, intended outcome, concrete changes, affected contracts and intentionally excluded work.
+
+## PR structure
+
+- Target branch / immediate parent (protected integration branch by default):
+- Related or dependent PRs and required review/merge order, if applicable:
+- Why a separate PR is justified, or which existing scope is being extended:
+- Superseded PRs and preservation evidence, if applicable (original heads, changed paths, evolved source, features and tests):
 
 ## Verification
 
-List the actual checks and results, with variant/build identity where applicable. Distinguish fixtures, native builds, artifact verification and physical-router evidence.
+Record the exact tested head/base revisions, commands, results, failures, skips and outstanding checks. Distinguish fixtures, local tests, built artifacts, hosted services and hardware evidence.
 
-## Compatibility and recovery
+## Compatibility, rollout and recovery
 
-Describe package, kernel ABI, image, trust, configuration and recovery implications. State limitations and required maintainer actions.
+Firmware profiles, kernel ABI, source pins, signed feed/package identity, configuration, build/cache implications and recovery instructions.
 
-Keep secrets and private telemetry outside Git. Update the relevant documentation and patch inventory when applicable.
+## Readiness and maintainer actions
+
+- Remaining blockers, acceptance criteria and owner decisions:
+- Merge strategy and dependent-PR follow-up, if applicable:
+
+Keep this description current as scope, head, base, dependencies or evidence change. Preserve reviewer discussions. Keep secrets and private telemetry outside Git. Stay in draft until maintainer-approved readiness; merging, branch deletion, publication, deployment and live changes require separate explicit authorization.

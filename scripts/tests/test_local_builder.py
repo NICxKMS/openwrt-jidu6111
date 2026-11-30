@@ -79,6 +79,21 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertEqual((project / "verbosity").read_text().splitlines(),
                              ["w", "s", "w"])
 
+    def test_release_and_sdk_build_verbosity_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copyfile(PROJECT / "Makefile", root / "Makefile")
+            env = dict(os.environ)
+            for name in ("V", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
+                env.pop(name, None)
+            for target in (["build-firmware"], ["package", "CHANNEL=development", "PACKAGE=demo"]):
+                for value, override in (("w", []), ("s", ["V=s"])):
+                    result = subprocess.run(
+                        ["make", "-n", *target, "COMMIT=" + "1" * 40,
+                         "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output", *override],
+                        cwd=root, env=env, capture_output=True, text=True, check=True)
+                    self.assertIn(f'--verbosity "{value}"', result.stdout)
+
     def test_feed_conflicts_preserve_older_video_sdk_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = Path(temp)
@@ -118,12 +133,6 @@ class LocalBuilderTests(unittest.TestCase):
             (tree / "Makefile").write_text(
                 ".PHONY: scripts/config/conf prepare-tmpinfo dirclean\n"
                 "scripts/config/conf prepare-tmpinfo dirclean:\n\t@true\n")
-            for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
-                recipe = tree / "feeds/nicx_monitor/openwrt" / name
-                recipe.mkdir(parents=True)
-                link = tree / "package/feeds/nicx_monitor" / name
-                link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(recipe, target_is_directory=True)
             (project / "config").mkdir()
             (project / "config/jidu6111.diffconfig").write_text(
                 "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n")
@@ -142,6 +151,25 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertIn("CONFIG_CCACHE=y", (tree / ".config").read_text())
             self.assertIn(f'CONFIG_CCACHE_DIR="{cache}"', (tree / ".config").read_text())
             self.assertTrue(cache.is_dir())
+            # Both historical recipe locations and dangling links must fail.
+            for parent in (tree / "package", tree / "package/feeds/nicx_monitor"):
+                parent.mkdir(parents=True, exist_ok=True)
+                for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+                    recipe = parent / name
+                    for dangling in (False, True):
+                        with self.subTest(recipe=str(recipe), dangling=dangling):
+                            if dangling:
+                                recipe.symlink_to(parent / "missing-recipe")
+                            else:
+                                recipe.mkdir()
+                            result = run("configure")
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("retired monitor recipe", result.stderr)
+                            if dangling:
+                                recipe.unlink()
+                            else:
+                                recipe.rmdir()
+            self.assertEqual(run("configure").returncode, 0)
             (cache / "sentinel").touch()
             result = run("clean-local", "FULL=1")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -198,12 +226,6 @@ class LocalBuilderTests(unittest.TestCase):
                 "scripts/config/conf prepare-tmpinfo:\n\t@true\n"
                 "clean:\n\t@echo clean >> ../calls\n"
             )
-            for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
-                recipe = tree / "feeds/nicx_monitor/openwrt" / name
-                recipe.mkdir(parents=True)
-                link = tree / "package/feeds/nicx_monitor" / name
-                link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(recipe, target_is_directory=True)
             (tree / "tmp/.packageinfo").write_text("Package: demo\n")
             metadata = tree / "staging_dir/toolchain-fixture/info.mk"
             metadata.parent.mkdir(parents=True)

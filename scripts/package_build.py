@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 from hashlib import sha256
 import json
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from firmware_artifacts import command, output_json, safe_file
+from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
 from release_storage import build_root, cleanup
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
@@ -94,9 +95,10 @@ LUCI_INCLUDE = re.compile(r"^include[ \t]+[^\n]*luci\.mk[ \t]*(?:#.*)?$", re.MUL
 LUCI_VERSION_RECORD = "luci-versions.json"
 
 
-def capture_luci_versions(openwrt, output):
+def capture_luci_versions(openwrt, output, *, workers=4):
     """Capture native LuCI version variables without archiving Git history."""
     records = {}
+    paths_to_probe = []
     roots = [openwrt, *(p for p in (openwrt / "feeds").iterdir() if (p / ".git").exists())]
     env = native_environment()
     for key in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "DUMP",
@@ -120,14 +122,23 @@ def capture_luci_versions(openwrt, output):
                 path = root / os.fsdecode(raw)
                 if not path.is_file() or path.is_symlink() or not LUCI_INCLUDE.search(path.read_text(errors="replace")):
                     continue
-                native = command("make", "-s", "--no-print-directory", "-C", path.parent,
-                                 f"TOPDIR={openwrt}", "-f", "Makefile", "-f", probe,
-                                 "jidu-sdk-versions", env=env, text=True)
-                values = dict(re.findall(r"^JIDU_(source|translations|branch)=(.*)$", native, re.MULTILINE))
-                if values.keys() != {"source", "translations", "branch"}:
-                    raise ValueError(f"Cannot capture native LuCI versions from {path}")
-                validate_luci_versions(values)
-                records[path.relative_to(openwrt).as_posix()] = values
+                paths_to_probe.append(path)
+
+        def probe_version(path):
+            native = command("make", "-s", "--no-print-directory", "-C", path.parent,
+                             f"TOPDIR={openwrt}", "-f", "Makefile", "-f", probe,
+                             "jidu-sdk-versions", env=env, text=True)
+            values = dict(re.findall(r"^JIDU_(source|translations|branch)=(.*)$", native, re.MULTILINE))
+            if values.keys() != {"source", "translations", "branch"}:
+                raise ValueError(f"Cannot capture native LuCI versions from {path}")
+            validate_luci_versions(values)
+            return path.relative_to(openwrt).as_posix(), values
+
+        # Native Make still computes each recipe's exact version. Run a small
+        # bounded set of independent probes after compilation, without changing
+        # recipe definitions, Git history, or the deterministic archive metadata.
+        with ThreadPoolExecutor(max_workers=min(workers, os.cpu_count() or 1)) as executor:
+            records.update(executor.map(probe_version, paths_to_probe))
     if not records:
         raise ValueError("No pinned LuCI recipes found for SDK version metadata")
     output_json(output, records)
@@ -295,7 +306,7 @@ def download_asset(github, release, directory, name, expected):
     return path
 
 
-def resolve_release(github, channel, tag, directory):
+def resolve_release(github, channel, tag, directory, *, key_sha256=None):
     if tag:
         if not TAGS[channel].fullmatch(tag):
             raise ValueError("TAG belongs to a different release channel")
@@ -318,7 +329,9 @@ def resolve_release(github, channel, tag, directory):
     document = json.loads(manifest.read_text())
     if document["schema"] != 1 or document["source_commit"] != commit:
         raise ValueError("Release manifest differs from its source tag")
-    identity(document)
+    expected = identity(document)
+    if key_sha256 is not None and key_sha256 != expected["key_sha256"]:
+        raise ValueError("Signing key differs from the selected firmware's APK trust")
     buildinfo = document["build"]["buildinfo"]
     if document["assets"][buildinfo] != assets[buildinfo]:
         raise ValueError("Build information differs from the published manifest")
@@ -378,8 +391,13 @@ def package_workspace(root):
 def compile_package(args):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
+    for replacement in recipe_overrides(args.package, args.recipe, args.dependency_recipe).values():
+        validate_external_recipe(replacement)
     if not re.fullmatch(r"[1-9][0-9]{0,2}", args.jobs):
         raise ValueError("JOBS must be a positive integer below 1000")
+    args.output = args.output.parent.resolve(strict=True) / args.output.name
+    if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
+        raise ValueError("OUTPUT must name a new directory under an existing parent")
     key = args.key.resolve(strict=True)
     if not key.is_file() or key.stat().st_mode & 0o077:
         raise ValueError("Use a private EC signing key (chmod 600)")
@@ -392,7 +410,6 @@ def compile_package(args):
         raise ValueError("The build root must be private (chmod 700)")
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(root)):
         raise ValueError("Choose a simple Linux path for the package workspace")
-    args.output = args.output.parent.resolve(strict=True) / args.output.name
     for path in (key, args.output):
         if path.is_relative_to(root):
             relative = path.relative_to(root).parts
@@ -402,10 +419,9 @@ def compile_package(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         cleanup(root, apply=True, automatic=True)
         with package_workspace(root) as staging:
-            tag, manifest, document, feed = resolve_release(GitHub(REPO), args.channel, args.tag, staging)
+            tag, manifest, document, feed = resolve_release(
+                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(public).hexdigest())
             expected = identity(document)
-            if sha256(public).hexdigest() != expected["key_sha256"]:
-                raise ValueError("Signing key differs from the selected firmware's APK trust")
             if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
                 raise ValueError("OUTPUT must name a new directory under an existing parent")
             sdk = root / "sdk" / expected["build_id"]
@@ -421,7 +437,7 @@ def compile_package(args):
                                     f"https://github.com/{REPO}.git", commit], check=True)
                 reconstruction = staging / "reconstructed"
                 subprocess.run(["bash", launcher, "--commit", expected["source_commit"], "--output", reconstruction,
-                                "--signing-key", key, "--jobs", args.jobs, "--package-metadata", manifest], check=True)
+                                "--signing-key", key, "--jobs", args.jobs, "--verbosity", args.verbosity, "--package-metadata", manifest], check=True)
                 with sdk_lock(sdk.parent):
                     # A release build may have produced the same SDK meanwhile.
                     if not sdk.exists():
@@ -431,7 +447,12 @@ def compile_package(args):
             if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
                 print("Space advisory: SDK extraction may require additional disk space; live reserve protection remains active.",
                       file=sys.stderr)
-            build_supplement(args, sdk, staging, tag, expected, feed, key, public)
+            buildinfo = json.loads(safe_file(manifest.parent, document["build"]["buildinfo"]).read_text())
+            installed = buildinfo["installed_packages"]
+            if installed["dual-band"] != installed["wcss-off"]:
+                raise ValueError("The release radio profiles have different package inventories")
+            build_supplement(args, sdk, staging, tag, expected, feed, key, public,
+                             installed=installed["dual-band"])
 
 
 def native_environment():
@@ -447,7 +468,7 @@ def native_environment():
     return env
 
 
-def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed):
     source = staging / "openwrt"
     source.mkdir()
     recipes = staging / "recipes"
@@ -490,10 +511,18 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
         run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
 
     prepare_feeds()
-    if args.recipe:
+    external_recipes = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
+    if external_recipes:
         run("make", "prepare-tmpinfo")
-        replace_recipe(source, recipes, args.package, Path(args.recipe))
-        prepare_feeds()
+        overrides = unique_recipe_overrides(source, external_recipes)
+        # New local recipes are discovered by native defconfig below. Only
+        # replacements of known recipes can invalidate the linked feed indexes.
+        refresh = any(package_recipe(source, name, allow_missing=True)
+                      for name in overrides)
+        for name, path in overrides.items():
+            replace_recipe(source, recipes, name, path)
+        if refresh:
+            prepare_feeds()
     symbol = f"CONFIG_PACKAGE_{args.package}"
     with (source / ".config").open("w") as config:
         config.write(f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
@@ -503,13 +532,15 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     config = (source / ".config").read_text().splitlines()
     if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
         raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
+    for name in external_recipes:
+        package_recipe(source, name)
     recipe = package_recipe(source, args.package)
     run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
-        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", "V=w", f"{recipe}/compile")
+        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", f"V={args.verbosity}", f"{recipe}/compile")
     files = sorted((source / "bin").rglob("*.apk"))
     if not files:
         raise ValueError("The package build did not produce any APKs")
-    build_feed(args, source, staging, tag, expected, feed, key, public, files)
+    build_feed(args, source, staging, tag, expected, feed, key, public, files, installed=installed)
 
 
 def package_recipe(source, name, *, allow_missing=False):
@@ -531,27 +562,82 @@ def package_recipe(source, name, *, allow_missing=False):
     return recipe.removesuffix("/Makefile")
 
 
+def recipe_overrides(package, recipe, dependencies):
+    """Allow a small set of explicit, trusted recipes in one disposable SDK."""
+    result = {package: Path(recipe)} if recipe else {}
+    for entry in dependencies:
+        name, separator, path = entry.partition("=")
+        if not separator or not path or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", name):
+            raise ValueError("Dependency recipe must be NAME=PATH")
+        if name == package or name in result:
+            raise ValueError(f"Duplicate external recipe for {name}")
+        result[name] = Path(path)
+    return result
+
+
+def unique_recipe_overrides(source, overrides):
+    """One replacement per native recipe directory, even for split packages."""
+    unique = {}
+    destinations = {}
+    known_replacements = set()
+    pending = []
+    for name, replacement in overrides.items():
+        existing = package_recipe(source, name, allow_missing=True)
+        replacement = replacement.resolve(strict=True)
+        if not existing:
+            pending.append((name, replacement))
+            continue
+        destination = (source / existing).resolve()
+        if destination in destinations:
+            if destinations[destination] != replacement:
+                raise ValueError(f"Conflicting overrides for the same OpenWrt recipe: {name}")
+            continue
+        destinations[destination] = replacement
+        known_replacements.add(replacement)
+        unique[name] = replacement
+    # New split packages sharing one external directory must be scanned once.
+    # Prefer an existing native destination when a new split package shares it.
+    for name, replacement in pending:
+        if replacement in known_replacements:
+            continue
+        destination = (source / "package/jidu6111-local" / name).resolve()
+        if destination in destinations and destinations[destination] != replacement:
+            raise ValueError(f"Conflicting overrides for the same OpenWrt recipe: {name}")
+        destinations[destination] = replacement
+        known_replacements.add(replacement)
+        unique[name] = replacement
+    return unique
+
+
+def validate_external_recipe(replacement):
+    replacement = replacement.resolve(strict=True)
+    makefile = replacement / "Makefile"
+    if makefile.is_symlink() or not makefile.is_file():
+        raise ValueError("RECIPE must be a directory containing a regular OpenWrt package Makefile")
+    text = makefile.read_text()
+    if LUCI_INCLUDE.search(text) and not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]", text, re.MULTILINE):
+        raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
+    return replacement
+
+
 def replace_recipe(source, recipes, name, replacement):
     """Replace an existing pinned recipe, or add one genuinely new recipe.
 
     The extracted SDK and recipe archive are private disposable scratch.
     Never write to the caller's source checkout or create duplicate names.
     """
-    replacement = replacement.resolve(strict=True)
-    if (replacement / "Makefile").is_symlink() or not (replacement / "Makefile").is_file():
-        raise ValueError("RECIPE must be a directory containing a regular OpenWrt package Makefile")
+    replacement = validate_external_recipe(replacement)
     existing = package_recipe(source, name, allow_missing=True)
-    destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local"
+    destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local" / name
     if not (destination.is_relative_to(recipes.resolve()) or destination.is_relative_to((source / "package").resolve())):
         raise ValueError("Recipe destination is outside the disposable SDK")
     if destination == replacement or replacement.is_relative_to(destination) or destination.is_relative_to(replacement):
         raise ValueError("RECIPE overlaps the disposable SDK")
     local_luci = LUCI_INCLUDE.search((replacement / "Makefile").read_text())
-    if local_luci and not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]",
-                                    (replacement / "Makefile").read_text(), re.MULTILINE):
-        raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
     if existing:
         shutil.rmtree(destination)
+    elif destination.exists() or destination.is_symlink():
+        raise ValueError(f"External recipe destination already exists for {name}")
     shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     if local_luci:
         set_luci_versions(destination / "Makefile")
@@ -560,16 +646,16 @@ def replace_recipe(source, recipes, name, replacement):
     (destination / "Makefile").touch()
 
 
-def simulate_install(apk, architecture, baseline, supplement, package, *, initialize=True):
+def simulate_install(apk, architecture, baseline, supplement, package, *, initialize=True, constraints=()):
     # APK's --simulate cannot create the initial database. Initialize a
     # private, empty user-mode root first, without repositories or scripts.
     # Then solve dependencies offline against the two signed indexes.
     options = (*apk, "--arch", architecture, "--repositories-file", "/dev/null",
-               "--no-network", "--no-scripts", "--usermode")
+               "--no-network", "--no-scripts", "--usermode", "--progress=no")
     if initialize:
         command(*options, "add", "--initdb")
-    command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
-            "add", "--simulate", package)
+    return command(*options, "--repository", baseline.as_uri(), "--repository", supplement.as_uri(),
+                   "add", "--simulate", *constraints, package, text=True)
 
 
 def resolved_packages(apk, architecture, baseline, supplement, package):
@@ -585,7 +671,14 @@ def resolved_packages(apk, architecture, baseline, supplement, package):
     return {(entry["name"], entry["version"], entry["arch"]) for entry in entries}
 
 
-def build_feed(args, source, staging, tag, expected, feed, key, public, files):
+def base_package_constraints(installed, kernel):
+    if installed.get("kernel", [None])[0] != kernel:
+        raise ValueError("Base package inventory differs from the selected release kernel")
+    return tuple(f"kernel={kernel}" if name == "kernel" else name
+                 for name in sorted(installed))
+
+
+def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed):
     canonical = staging / "canonical"
     extract_feed(feed, canonical)
     root = staging / "apk-root"
@@ -633,6 +726,15 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files):
             command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
             command(*apk, "verify", index)
             simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
+        # The final subset must coexist with the entire base image, not just
+        # resolve in an empty root. Allow compatible upgrades, but never a
+        # different kernel or removal of a base package. A deliberate update
+        # to a base package is still supported.
+        constraints = base_package_constraints(installed, expected["kernel"])
+        output = simulate_install(apk, expected["architecture"], baseline, index, constraint,
+                                  initialize=False, constraints=constraints)
+        verify_simulated_inventory(output, dict.fromkeys(installed) |
+                                   {"kernel": expected["kernel"], args.package: selected[0]["version"]})
         output_json(result / "firmware.json", {"tag": tag, "build": expected,
                                              "assets": {path.name: digest(path) for path in result.iterdir()}})
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)
@@ -777,8 +879,11 @@ def main():
     build.add_argument("--channel", choices=("stable", "development"), required=True)
     build.add_argument("--tag")
     build.add_argument("--jobs", default="4")
+    build.add_argument("--verbosity", choices=("w", "s"), default="w")
     build.add_argument("--key", type=Path, required=True)
     build.add_argument("--recipe")
+    build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
+                       help="Additional trusted recipe for a dependency; repeat as needed")
     build.add_argument("--output", type=lambda value: Path(value).absolute(), required=True)
     build.add_argument("package")
     args = parser.parse_args()

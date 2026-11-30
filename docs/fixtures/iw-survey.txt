@@ -1,0 +1,62 @@
+Survey data from phy1-ap0
+	frequency:			5180 MHz
+Survey data from phy1-ap0
+	frequency:			5200 MHz
+Survey data from phy1-ap0
+	frequency:			5220 MHz
+Survey data from phy1-ap0
+	frequency:			5240 MHz
+Survey data from phy1-ap0
+	frequency:			5260 MHz
+Survey data from phy1-ap0
+	frequency:			5280 MHz
+Survey data from phy1-ap0
+	frequency:			5300 MHz
+Survey data from phy1-ap0
+	frequency:			5320 MHz
+Survey data from phy1-ap0
+	frequency:			5500 MHz
+Survey data from phy1-ap0
+	frequency:			5520 MHz
+Survey data from phy1-ap0
+	frequency:			5540 MHz
+Survey data from phy1-ap0
+	frequency:			5560 MHz
+Survey data from phy1-ap0
+	frequency:			5580 MHz
+Survey data from phy1-ap0
+	frequency:			5600 MHz
+Survey data from phy1-ap0
+	frequency:			5620 MHz
+Survey data from phy1-ap0
+	frequency:			5640 MHz
+Survey data from phy1-ap0
+	frequency:			5660 MHz
+Survey data from phy1-ap0
+	frequency:			5680 MHz
+Survey data from phy1-ap0
+	frequency:			5700 MHz
+Survey data from phy1-ap0
+	frequency:			5720 MHz
+Survey data from phy1-ap0
+	frequency:			5745 MHz [in use]
+	noise:				-105 dBm
+	channel active time:		184505147 ms
+	channel busy time:		7892189 ms
+	channel receive time:		3510974 ms
+	channel transmit time:		3890851 ms
+Survey data from phy1-ap0
+	frequency:			5765 MHz
+	noise:				-95 dBm
+	channel active time:		149 ms
+	channel busy time:		2 ms
+Survey data from phy1-ap0
+	frequency:			5785 MHz
+Survey data from phy1-ap0
+	frequency:			5805 MHz
+Survey data from phy1-ap0
+	frequency:			5825 MHz
+Survey data from phy1-ap0
+	frequency:			5845 MHz
+Survey data from phy1-ap0
+	frequency:			5865 MHz

@@ -1,0 +1,69 @@
+--- cpu.stat ---
+usage_usec 6745829991
+user_usec 3372094423
+system_usec 3373735568
+nice_usec 2959160000
+
+--- controllers ---
+cpuset cpu io memory pids rdma
+
+--- root subtree ---
+
+--- services subtree ---
+--- /proc/pressure/cpu ---
+[unavailable: ENOENT]
+--- /proc/pressure/memory ---
+[unavailable: ENOENT]
+--- /proc/pressure/io ---
+[unavailable: ENOENT]
+--- /proc/net/stat/nf_conntrack ---
+entries  clashres found new invalid ignore delete chainlength insert insert_failed drop early_drop icmp_error  expect_new expect_create expect_delete search_restart
+000000c7  00000000 00000000 00000000 000001da 00000000 00000000 00000000 00000000 00000000 00000000 00000000 0000099d  00000000 00000000 00000000 00000000
+000000c7  00000000 00000000 00000000 000001d9 00000000 00000000 00000000 00000000 00000000 00000000 00000000 000009d1  00000000 00000000 00000000 00000000
+000000c7  00000000 00000000 00000000 000002b6 00000000 00000000 00000000 00000000 00000000 00000000 00000000 000008e2  00000000 00000000 00000000 00000000
+000000c7  00000000 00000000 00000000 00000247 00000000 00000000 00000000 00000000 00000000 00000000 00000000 000009cc  00000000 00000000 00000000 00000000
+--- /sys/devices/system/cpu/cpufreq/policy0/stats/time_in_state ---
+936000 18249111
+1104000 192619
+1200000 23013
+1416000 44194
+1488000 77056
+--- thermal_zone0 ---
+nss-top-thermal
+49000
+--- thermal_zone1 ---
+ubi-0-thermal
+49300
+--- thermal_zone10 ---
+cpu3-thermal
+50600
+--- thermal_zone11 ---
+wcss-phyb-thermal
+49300
+--- thermal_zone12 ---
+top-glue-thermal
+50300
+--- thermal_zone2 ---
+ubi-1-thermal
+49300
+--- thermal_zone3 ---
+ubi-2-thermal
+49300
+--- thermal_zone4 ---
+ubi-3-thermal
+48700
+--- thermal_zone5 ---
+cpuss0-thermal
+50300
+--- thermal_zone6 ---
+cpuss1-thermal
+50300
+--- thermal_zone7 ---
+cpu0-thermal
+50300
+--- thermal_zone8 ---
+cpu1-thermal
+50600
+--- thermal_zone9 ---
+cpu2-thermal
+48700

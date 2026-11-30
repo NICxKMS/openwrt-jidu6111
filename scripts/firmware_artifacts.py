@@ -4,6 +4,7 @@
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import platform
 import re
@@ -16,6 +17,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from kernel_capabilities import check_kernel_config, check_kernel_metadata
 from release_feed import DOWNLOAD_LIMIT, extract_feed
 from release_workflow import verify_local
 
@@ -99,6 +101,60 @@ def validate_index(packages, kernel, architecture):
             raise ValueError(f'Wrong kernel ABI for {name}')
 
 
+def validate_sqm_feed(packages, installed):
+    """The default feed supports CAKE without bundling a rate controller or full tc."""
+    required = {"luci-app-sqm", "sqm-scripts", "tc-tiny", "kmod-sched-core",
+                "kmod-sched-cake", "kmod-ifb", "bash", "fping"}
+    available = {package["name"] for package in packages}
+    if missing := required - available:
+        raise ValueError("Missing signed SQM/autorate packages: " + ", ".join(sorted(missing)))
+    if unwanted := available & {"tc-full", "tc-bpf"}:
+        raise ValueError("Unexpected default tc alternatives: " + ", ".join(sorted(unwanted)))
+    if bundled := required & installed.keys():
+        raise ValueError("Optional SQM/autorate packages unexpectedly installed: " + ", ".join(sorted(bundled)))
+
+
+# Runtime dependencies declared by the independently released monitor pair.
+# Keep this contract aligned with its package recipes, without importing them.
+MONITOR_DEPENDENCIES = ("curl", "ca-bundle", "jshn", "jsonfilter", "ubus",
+                        "uci", "rpcd", "coreutils-stat", "luci-base")
+MONITOR_PACKAGES = frozenset(("nicx-telemetry", "luci-app-nicx-telemetry"))
+
+
+def validate_monitor_feed(packages, installed):
+    available = {package["name"] for package in packages}
+    if missing := set(MONITOR_DEPENDENCIES) - available:
+        raise ValueError("Missing signed monitor runtime dependencies: " + ", ".join(sorted(missing)))
+    if bundled := MONITOR_PACKAGES & (available | installed.keys()):
+        raise ValueError("Independent monitor APKs must not be built into firmware or feed: "
+                         + ", ".join(sorted(bundled)))
+
+
+def verify_simulated_inventory(output, required):
+    """Check concrete installs from APK's empty-root simulation, not virtual provides."""
+    selected = dict(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$',
+                               output, re.MULTILINE))
+    missing = sorted(name for name, version in required.items()
+                     if name not in selected or (version is not None and selected[name] != version))
+    if missing:
+        raise ValueError("APK simulation omitted required concrete packages or versions: "
+                         + ", ".join(missing))
+
+
+def verify_optional_dependencies(apk, root, index, architecture, installed):
+    """Resolve SQM and monitor prerequisites offline without replacing base packages."""
+    options = (apk, '--root', root, '--keys-dir', 'etc/apk/keys',
+               '--arch', architecture, '--repositories-file', '/dev/null',
+               '--no-network', '--no-scripts', '--usermode', '--progress=no')
+    command(*options, 'add', '--initdb')
+    constraints = [f'{name}={version}' for name, (version, _) in sorted(installed.items())]
+    requested = ('luci-app-sqm', 'tc-tiny', 'bash', 'fping', *MONITOR_DEPENDENCIES)
+    output = command(*options, '--repository', index.as_uri(), 'add', '--simulate',
+                     *constraints, *requested, text=True)
+    verify_simulated_inventory(output, dict.fromkeys(requested) |
+                               {name: version for name, (version, _) in installed.items()})
+
+
 def sysupgrade_metadata(path: Path) -> dict:
     trailer = struct.Struct('>4sIB3xI')
     with path.open('rb') as image:
@@ -157,6 +213,26 @@ def has_recovery_marker(data, marker):
             and data[start:start + size] == marker)
 
 
+def embedded_kernel_capabilities(contents):
+    """Read the kernel's own IKCONFIG gzip payload, with a bounded decode."""
+    begin, end = b'IKCFG_ST', b'IKCFG_ED'
+    if contents.count(begin) != 1 or contents.count(end) != 1:
+        raise ValueError('Missing or ambiguous embedded kernel configuration')
+    start = contents.index(begin) + len(begin)
+    stop = contents.index(end)
+    limit = 2 * 1024 * 1024
+    if not 0 < stop - start <= limit:
+        raise ValueError('Invalid embedded kernel configuration length')
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(contents[start:stop])) as compressed:
+            config = compressed.read(limit + 1)
+        if len(config) > limit:
+            raise ValueError('Embedded kernel configuration exceeds size limit')
+        return check_kernel_config(config.decode('utf-8'))
+    except (OSError, EOFError, UnicodeError, zlib.error) as error:
+        raise ValueError('Invalid embedded kernel configuration') from error
+
+
 def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     configuration = fit_property(path, '/configurations', 'default')
     if configuration != 'config@1':
@@ -168,20 +244,34 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
         name = fit_property(path, config, field)
         node = f'/images/{name}'
         if (nodes.count(name) != 1 or fit_property(path, node, 'type') != expected_type
-                or fit_property(path, node, 'compression') != compression):
+                or fit_property(path, node, 'compression') != compression
+                or fit_property(path, node, 'arch') != 'arm64'):
             raise ValueError(f'Invalid boot {field} in {path.name}')
+        # The pinned Qualcomm BE FitImage template uses this load/entry
+        # address for both JIDU6111 profiles (including RAM recovery).
+        if field == 'kernel' and (
+                fit_property(path, node, 'os') != 'linux'
+                or any(fit_property(path, node, prop, 'x') != '41000000'
+                       for prop in ('load', 'entry'))):
+            raise ValueError(f'Invalid kernel boot address or OS in {path.name}')
         payload = temp / field
         subprocess.run(['dumpimage', '-T', 'flat_dt', '-p', str(nodes.index(name)), '-o', payload, path],
                        check=True, capture_output=True)
         hashes = command('fdtget', '-l', path, node, text=True).split()
+        data = payload.read_bytes()
+        actual = {'sha1': hashlib.sha1(data).digest(),
+                  'crc32': struct.pack('>I', zlib.crc32(data))}
+        seen = set()
         for child in hashes:
             hash_node = f'{node}/{child}'
-            if fit_property(path, hash_node, 'algo') == 'sha1':
-                expected = bytes(int(part, 16) for part in fit_property(path, hash_node, 'value', 'bx').split())
-                if hashlib.sha1(payload.read_bytes()).digest() != expected:
-                    raise ValueError(f'FIT {field} checksum differs in {path.name}')
-                break
-        else:
+            algorithm = fit_property(path, hash_node, 'algo')
+            if algorithm not in actual or algorithm in seen:
+                raise ValueError(f'Unexpected or duplicate FIT {field} checksum in {path.name}')
+            expected = bytes(int(part, 16) for part in fit_property(path, hash_node, 'value', 'bx').split())
+            if actual[algorithm] != expected:
+                raise ValueError(f'FIT {field} {algorithm} checksum differs in {path.name}')
+            seen.add(algorithm)
+        if seen != actual.keys():
             raise ValueError(f'Missing FIT {field} checksum in {path.name}')
         result[field] = sha256(payload)
 
@@ -214,6 +304,7 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
     if (f'Linux version {linux} '.encode() not in contents
             or (recovery_marker is not None and not has_recovery_marker(contents, recovery_marker))):
         raise ValueError(f'Compiled kernel or recovery identity differs in {path.name}')
+    result['capabilities'] = embedded_kernel_capabilities(contents)
     return result
 
 
@@ -257,11 +348,12 @@ def inspect_image(path, temp, variant, recovery):
     linux = packages['kernel'][0].split('~')[0]
     sysupgrade = inspect_fit(fit, temp, variant, linux)
     ramboot = inspect_fit(recovery, temp, variant, linux, build_marker)
-    if sysupgrade['fdt'] != ramboot['fdt'] or sysupgrade['kernel'] == ramboot['kernel']:
+    if (sysupgrade['fdt'] != ramboot['fdt'] or sysupgrade['kernel'] == ramboot['kernel']
+            or sysupgrade['capabilities'] != ramboot['capabilities']):
         raise ValueError(f'Recovery FIT does not match {path.name}')
     identity = {'architecture': architecture, 'kernel': packages['kernel'][0], 'firmware_revision': revision[1],
                 'key_sha256': hashlib.sha256(key).hexdigest(), 'build_id': marker[2]}
-    return identity, packages, key, marker[1], sysupgrade['kernel'], ramboot['kernel']
+    return identity, packages, key, marker[1], sysupgrade['kernel'], ramboot['kernel'], sha256(rootfs)
 
 
 def check_build(apk, folder, images, archive, commit):
@@ -275,12 +367,12 @@ def check_build(apk, folder, images, archive, commit):
             radio = image['radio']
             path = safe_file(folder, image['file'])
             recovery = safe_file(folder, image['recovery_file'])
-            identity, packages, key, source, kernel_hash, recovery_hash = inspect_image(path, staging, radio, recovery)
+            identity, packages, key, source, kernel_hash, recovery_hash, rootfs_hash = inspect_image(path, staging, radio, recovery)
             if source != commit or image['wcss_reservation_bytes'] != (WCSS_SIZE if radio == 'dual-band' else 0):
                 raise ValueError(f'Source identity or WCSS reservation differs in {path.name}')
-            current = (identity, packages, kernel_hash, recovery_hash)
+            current = (identity, packages, kernel_hash, recovery_hash, rootfs_hash)
             if expected is not None and current != expected:
-                raise ValueError('The two images do not share one kernel, package inventory and signing key')
+                raise ValueError('The two images do not share one kernel, rootfs, package inventory and signing key')
             expected = current
             installed[radio] = packages
         architecture, kernel = identity['architecture'], identity['kernel']
@@ -300,6 +392,8 @@ def check_build(apk, folder, images, archive, commit):
             command(*apk_verify, 'verify', *apk_paths[start:start + 100])
         packages = json.loads(command(apk, 'adbdump', '--format', 'json', index))['packages']
         validate_index(packages, kernel, architecture)
+        validate_sqm_feed(packages, installed["dual-band"])
+        validate_monitor_feed(packages, installed["dual-band"])
         regenerated = staging / 'regenerated.adb'
         command(*apk_verify, 'mkndx', '--output', regenerated, *apk_paths)
         regenerated_packages = json.loads(command(apk, 'adbdump', '--format', 'json', regenerated))['packages']
@@ -310,6 +404,7 @@ def check_build(apk, folder, images, archive, commit):
                          if (name, version, arch) not in available)
         if missing:
             raise ValueError(f'Installed packages missing from the signed feed: {", ".join(missing)}')
+        verify_optional_dependencies(apk, staging, index, architecture, installed['dual-band'])
     return identity, installed
 
 
@@ -363,6 +458,8 @@ def collect(args):
     if len(kernel_configs) != 1:
         raise ValueError('Expected one resolved qualcommbe/ipq95xx kernel configuration')
     kernel_config = kernel_configs[0]
+    resolved_kernel = kernel_config.read_text(encoding='utf-8')
+    capabilities = check_kernel_config(resolved_kernel)
     abi = (kernel_config.parent / '.vermagic').read_text().strip()
     if abi != identity['kernel'].split('~')[1].rsplit('-r', 1)[0]:
         raise ValueError('Resolved kernel ABI differs from the image kernel package')
@@ -381,7 +478,8 @@ def collect(args):
         'buildinfo': {name: portable((target / name).read_text(encoding='utf-8'))
                       for name in ('config.buildinfo', 'version.buildinfo', 'feeds.buildinfo')},
         'resolved_config': configuration,
-        'resolved_kernel_config': portable(kernel_config.read_text(encoding='utf-8')),
+        'resolved_kernel_config': portable(resolved_kernel),
+        'kernel_capabilities': capabilities,
         'source_inputs_sha256': input_hashes,
         'kernel': {**profiles['linux_kernel'], 'vermagic': abi},
         'kernel_source_sha256': sha256(kernel_source),
@@ -406,6 +504,7 @@ def verify(args):
     if any(build.get(field) != value for field, value in identity.items()):
         raise ValueError('Manifest build identity differs from the firmware')
     info = json.loads(safe_file(args.directory, build['buildinfo']).read_text())
+    check_kernel_metadata(info)
     if info['installed_packages'] != json.loads(json.dumps(installed)):
         raise ValueError('Build information differs from the firmware package inventories')
     print(f'Verified both radio variants and their signed APK feed for {identity["kernel"]}.')

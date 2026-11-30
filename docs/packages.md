@@ -9,11 +9,11 @@ The base image contains essential networking, web management, SSH, recovery and 
 | Traffic shaping | `luci-app-sqm` |
 | VPN | `luci-proto-wireguard`, `kmod-tun` |
 | DNS filtering and privacy | `luci-app-adblock-fast`, `luci-app-https-dns-proxy` |
-| Monitoring | `luci-app-nicx-telemetry`, `nicx-telemetry`, `luci-app-nlbwmon`, `vnstat2` |
+| Monitoring | `luci-app-nlbwmon`, `vnstat2`; Nicx Monitor from its separate signed releases |
 | Diagnostics | `iperf3`, `ip-full`, `htop` |
 | Extra hardware | `kmod-usb-net-rtl8152`, `kmod-usb-net-asix-ax88179`, `kmod-usb-storage-extras`, `kmod-fs-ntfs3` |
 
-AdGuard Home, collectd/RRD statistics and disk utilities such as blkid, dosfstools and fdisk are available through on-demand SDK compilation. AdGuard Home requires Go compilation. The supported feed set is packages, LuCI, routing and Nicx Monitor; trusted additional recipes can be supplied explicitly.
+AdGuard Home, collectd/RRD statistics and disk utilities such as blkid, dosfstools and fdisk are available through on-demand SDK compilation. AdGuard Home requires Go compilation. The supported feed set is packages, LuCI and routing; trusted additional recipes can be supplied explicitly.
 
 ## Install packages with the browser dashboard
 
@@ -78,9 +78,20 @@ make package PACKAGE=luci-app-adguardhome CHANNEL=development \
 
 Use `CHANNEL=stable` for the production build or `CHANNEL=development` for the candidate. Optionally specify `TAG` alongside the required `CHANNEL` to select an exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed packages a new version or release; custom LuCI recipes need an explicit package version. Prepare required supplements before installing the target firmware.
 
+If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. Entirely new local recipes use native package metadata regeneration without a redundant feed refresh. Replacing a previously indexed recipe still refreshes the feed indexes. For example, after reviewing and pinning an upstream controller and its companion recipe:
+
+```sh
+python3 -B scripts/package_build.py build --channel development --jobs 8 \
+  --key /private/firmware.pem --output /linux/path/autorate-apks \
+  --recipe /trusted/recipes/sqm-autorate \
+  --dependency-recipe lua-vstruct=/trusted/recipes/lua-vstruct sqm-autorate
+```
+
+Invalid local recipe paths and existing output directories are rejected before SDK preparation. The signing key must match the selected release manifest before its build information and feed are downloaded. This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
+
 The builder selects the exact firmware build ID and corresponding SDK, or reconstructs the SDK from the release's pinned source and configuration when necessary. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
 
-The output contains signed APKs, `packages.adb` and `firmware.json`, which identifies the target firmware and asset digests. Dependency verification is performed against the canonical signed index. Runtime compatibility requires separate testing. Packages requiring unavailable kernel options or incompatible firmware libraries need a new firmware build.
+The output contains signed APKs, `packages.adb` and `firmware.json`, which identifies the target firmware and asset digests. Dependency verification is performed against the canonical signed index. The final supplemental subset must also resolve alongside all base firmware package names and the exact kernel package version. The verifier checks concrete APK installation actions so a virtual provider cannot silently replace a required base package. This prevents an incompatible dependency from requiring removal of a base package or replacement of the kernel; compatible package upgrades remain possible and require review on the router. Runtime compatibility requires separate testing. Packages requiring unavailable kernel options or incompatible firmware libraries need a new firmware build.
 
 Install a supplemental feed alongside the canonical feed:
 
@@ -136,7 +147,22 @@ For an experimental local build, select the package with `make menuconfig`, comp
 
 ## Monitoring
 
-[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. Its pinned feed supplies both router recipes. Install the compatible signed packages and configure the service using that project's documentation. Independent compatible package updates do not require a firmware rebuild. Treat package dependencies, API compatibility and signing trust as separate requirements.
+[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. The firmware no longer builds its own copy of these recipes. Use the official signed APK pair from the monitor release, verified against the trusted firmware key, with the exact canonical firmware dependency feed. Follow the monitor project's installation guide and review the native APK transaction before installing. Older firmware releases retain their original immutable feed; do not treat their embedded monitor recipes as current releases. For existing local source trees, preserve local edits and prepare a clean feed configuration without the retired monitor recipe links. Independent compatible package updates do not require a firmware rebuild. Artifact verification checks the signed feed for the monitor runtime dependencies and rejects either monitor package in the firmware inventory or canonical feed. The same offline solver used for optional SQM checks must resolve the monitor prerequisites while preserving every base package version. This validates the dependency feed, not the independently signed monitor release itself. Treat package dependencies, API compatibility and signing trust as separate requirements.
+
+### Install the independent APK pair
+
+Download both agent and LuCI APKs from the same compatible monitor release and verify their published checksums. Transfer the two files to a temporary router directory. Use the already trusted signing key (or authenticate a separately published key as described below) and the canonical feed for the installed firmware. For example, with the matching feed on USB and the release filenames substituted:
+
+```sh
+apk verify /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+apk --repositories-file /dev/null -X file:///mnt/usb/canonical/packages.adb \
+  --simulate add --force-non-repository /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+# Inspect the transaction. Stop on signature, dependency or unexpected package changes.
+apk --repositories-file /dev/null -X file:///mnt/usb/canonical/packages.adb \
+  add --force-non-repository /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+```
+
+The explicit local APK paths are not in the canonical repository index; `--force-non-repository` permits that local-file transaction, not untrusted signatures. Keep the verified pair for recovery. The old 6.18.60 Stable feed lacks coreutils-stat and cannot resolve the current pair without a compatible supplemental dependency. Do not install an unverified key or use `--allow-untrusted`. Follow the monitor guide for enrollment and service configuration.
 
 ## Signing and compatibility
 
