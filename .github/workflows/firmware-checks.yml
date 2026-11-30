@@ -139,7 +139,9 @@ jobs:
           fi
           make configure CCACHE=0
           test ! -e openwrt/feeds/nicx_monitor
-          ! grep -Eq '^CONFIG_PACKAGE_(nicx-telemetry|luci-app-nicx-telemetry)=[ym]$' openwrt/.config
+          if grep -Eq '^CONFIG_PACKAGE_(nicx-telemetry|luci-app-nicx-telemetry)=[ym]$' openwrt/.config; then
+            echo 'Retired monitor package selected' >&2; exit 1
+          fi
           for package in ca-bundle jshn jsonfilter ubus uci rpcd; do
             grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config
           done

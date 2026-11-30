@@ -151,6 +151,25 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertIn("CONFIG_CCACHE=y", (tree / ".config").read_text())
             self.assertIn(f'CONFIG_CCACHE_DIR="{cache}"', (tree / ".config").read_text())
             self.assertTrue(cache.is_dir())
+            # Both historical recipe locations and dangling links must fail.
+            for parent in (tree / "package", tree / "package/feeds/nicx_monitor"):
+                parent.mkdir(parents=True, exist_ok=True)
+                for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+                    recipe = parent / name
+                    for dangling in (False, True):
+                        with self.subTest(recipe=str(recipe), dangling=dangling):
+                            if dangling:
+                                recipe.symlink_to(parent / "missing-recipe")
+                            else:
+                                recipe.mkdir()
+                            result = run("configure")
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("retired monitor recipe", result.stderr)
+                            if dangling:
+                                recipe.unlink()
+                            else:
+                                recipe.rmdir()
+            self.assertEqual(run("configure").returncode, 0)
             (cache / "sentinel").touch()
             result = run("clean-local", "FULL=1")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

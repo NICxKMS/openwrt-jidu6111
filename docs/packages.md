@@ -149,6 +149,21 @@ For an experimental local build, select the package with `make menuconfig`, comp
 
 [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. The firmware no longer builds its own copy of these recipes. Use the official signed APK pair from the monitor release, verified against the trusted firmware key, with the exact canonical firmware dependency feed. Follow the monitor project's installation guide and review the native APK transaction before installing. Older firmware releases retain their original immutable feed; do not treat their embedded monitor recipes as current releases. For existing local source trees, preserve local edits and prepare a clean feed configuration without the retired monitor recipe links. Independent compatible package updates do not require a firmware rebuild. Treat package dependencies, API compatibility and signing trust as separate requirements.
 
+### Install the independent APK pair
+
+Download both agent and LuCI APKs from the same compatible monitor release and verify their published checksums. Transfer the two files to a temporary router directory. Use the already trusted signing key (or authenticate a separately published key as described below) and the canonical feed for the installed firmware. For example, with the matching feed on USB and the release filenames substituted:
+
+```sh
+apk verify /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+apk --repositories-file /dev/null -X file:///mnt/usb/canonical/packages.adb \
+  --simulate add /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+# Inspect the transaction. Stop on signature, dependency or unexpected package changes.
+apk --repositories-file /dev/null -X file:///mnt/usb/canonical/packages.adb \
+  add /tmp/nicx-telemetry-VERSION.apk /tmp/luci-app-nicx-telemetry-VERSION.apk
+```
+
+Do not install an unverified key or use `--allow-untrusted`. Follow the monitor guide for enrollment and service configuration.
+
 ## Signing and compatibility
 
 The firmware maintainer uses an access-restricted OpenWrt EC APK private key held outside Git and build output. The corresponding public PEM is embedded in the firmware; the manifest records its SHA-256 fingerprint. The package files and repository index are signed. Keep encrypted offline key backups.
