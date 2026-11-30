@@ -184,8 +184,11 @@ class FirmwareArtifactTests(unittest.TestCase):
                 helper.write_text('#!/bin/sh\nexit 99\n', encoding='utf-8')
                 helper.chmod(0o700)
             signing_key = parent / 'key.pem'
+            # Do not depend on the host OpenSSL's default output permissions.
+            signing_key.touch(mode=0o600)
             subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(signing_key)],
                            check=True, capture_output=True)
+            signing_key.chmod(0o600)
             output = parent / 'release'
             builds = parent / 'builds'
             env = {**os.environ, 'PATH': f'{tools}:./relative-bin:/path with spaces:{os.environ["PATH"]}',
