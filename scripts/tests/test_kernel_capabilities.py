@@ -44,13 +44,22 @@ class KernelCapabilitiesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CONFIG_MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT"):
             check_kernel_config(self.config(MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT="y"))
 
+    def test_profiling_is_excluded_from_normal_build(self):
+        with self.assertRaisesRegex(ValueError, "CONFIG_MEM_ALLOC_PROFILING"):
+            check_kernel_config(self.config(MEM_ALLOC_PROFILING="y"))
+
+    def test_cake_and_ifb_modules_are_required(self):
+        for name in ("NET_SCH_CAKE", "IFB", "NET_SCH_INGRESS", "NET_ACT_MIRRED"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                check_kernel_config(self.config(**{name: "n"}))
+
     def test_metadata_required_and_exact(self):
         info = {"resolved_kernel_config": self.config()}
         with self.assertRaisesRegex(ValueError, "metadata is missing"):
             check_kernel_metadata(info)
         info["kernel_capabilities"] = check_kernel_config(info["resolved_kernel_config"])
         check_kernel_metadata(info)
-        info["kernel_capabilities"]["CONFIG_MEM_ALLOC_PROFILING"] = "n"
+        info["kernel_capabilities"]["CONFIG_MEM_ALLOC_PROFILING"] = "y"
         with self.assertRaisesRegex(ValueError, "differs"):
             check_kernel_metadata(info)
 

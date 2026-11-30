@@ -103,19 +103,19 @@ jobs:
           for package in luci luci-ssl dnsmasq dropbear firewall4 zram-swap; do
             grep -Fx "CONFIG_PACKAGE_${package}=y" openwrt/.config
           done
-          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full conntrack tc-full; do
+          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full conntrack tc-tiny bash fping kmod-ifb kmod-sched-cake sqm-scripts; do
             grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
           done
-          for package in adguardhome luci-app-adguardhome luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal rrdtool1 blkid dosfstools fdisk; do
+          for package in adguardhome luci-app-adguardhome luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal rrdtool1 blkid dosfstools fdisk tc-full tc-bpf; do
             if grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config; then
               echo "Unexpected default selection: $package" >&2
               exit 1
             fi
           done
-          for option in IKCONFIG IKCONFIG_PROC TASKSTATS SCHEDSTATS MEM_ALLOC_PROFILING; do
+          for option in IKCONFIG IKCONFIG_PROC TASKSTATS SCHEDSTATS; do
             grep -Fx "CONFIG_KERNEL_${option}=y" openwrt/.config
           done
-          for option in MEM_ALLOC_PROFILING_DEBUG MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT; do
+          for option in MEM_ALLOC_PROFILING; do
             grep -Fx "# CONFIG_KERNEL_${option} is not set" openwrt/.config
           done
           test ! -e openwrt/feeds/video

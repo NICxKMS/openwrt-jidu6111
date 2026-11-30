@@ -101,6 +101,19 @@ def validate_index(packages, kernel, architecture):
             raise ValueError(f'Wrong kernel ABI for {name}')
 
 
+def validate_sqm_feed(packages, installed):
+    """The default feed supports CAKE without bundling a rate controller or full tc."""
+    required = {"luci-app-sqm", "sqm-scripts", "tc-tiny", "kmod-sched-core",
+                "kmod-sched-cake", "kmod-ifb", "bash", "fping"}
+    available = {package["name"] for package in packages}
+    if missing := required - available:
+        raise ValueError("Missing signed SQM/autorate packages: " + ", ".join(sorted(missing)))
+    if unwanted := available & {"tc-full", "tc-bpf"}:
+        raise ValueError("Unexpected default tc alternatives: " + ", ".join(sorted(unwanted)))
+    if bundled := required & installed.keys():
+        raise ValueError("Optional SQM/autorate packages unexpectedly installed: " + ", ".join(sorted(bundled)))
+
+
 def sysupgrade_metadata(path: Path) -> dict:
     trailer = struct.Struct('>4sIB3xI')
     with path.open('rb') as image:
@@ -324,6 +337,7 @@ def check_build(apk, folder, images, archive, commit):
             command(*apk_verify, 'verify', *apk_paths[start:start + 100])
         packages = json.loads(command(apk, 'adbdump', '--format', 'json', index))['packages']
         validate_index(packages, kernel, architecture)
+        validate_sqm_feed(packages, installed["dual-band"])
         regenerated = staging / 'regenerated.adb'
         command(*apk_verify, 'mkndx', '--output', regenerated, *apk_paths)
         regenerated_packages = json.loads(command(apk, 'adbdump', '--format', 'json', regenerated))['packages']

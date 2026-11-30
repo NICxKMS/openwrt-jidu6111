@@ -10,7 +10,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index
+from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed
 from kernel_capabilities import REQUIRED
 
 
@@ -31,6 +31,18 @@ class FirmwareArtifactTests(unittest.TestCase):
                 embedded_kernel_capabilities(contents)
         with self.assertRaisesRegex(ValueError, "CONFIG_IKCONFIG_PROC"):
             embedded_kernel_capabilities(embedded_config_fixture(IKCONFIG_PROC="n"))
+
+    def test_sqm_feed_keeps_required_packages_optional(self):
+        names = ["luci-app-sqm", "sqm-scripts", "tc-tiny", "kmod-sched-core",
+                 "kmod-sched-cake", "kmod-ifb", "bash", "fping"]
+        packages = [{"name": name} for name in names]
+        validate_sqm_feed(packages, {})
+        with self.assertRaisesRegex(ValueError, "Missing signed SQM/autorate packages: fping"):
+            validate_sqm_feed(packages[:-1], {})
+        with self.assertRaisesRegex(ValueError, "Unexpected default tc alternatives: tc-full"):
+            validate_sqm_feed(packages + [{"name": "tc-full"}], {})
+        with self.assertRaisesRegex(ValueError, "unexpectedly installed: bash"):
+            validate_sqm_feed(packages, {"bash": ("1", "aarch64_cortex-a53")})
 
     def test_installed_kernel_identity_preserves_complete_abi(self):
         database = 'P:kernel\nV:6.18.65~012345abcdef-r1\nA:aarch64_cortex-a53\n\n'

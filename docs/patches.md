@@ -122,7 +122,7 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | Image assembly | Allow skipping the duplicate rootfs cache while maintaining the root filesystems needed by image assembly. |
 | SDK assembly | Support bounded SDK archive compression; the release/package builder uses two zstd threads at level 8. |
 
-The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling support is compiled with the normal boot default never; activating it requires a deliberate diagnostic boot. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
+The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is excluded from the normal build; the mapping is retained for deliberate developer experiments. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
 
 ## Device-specific files
 

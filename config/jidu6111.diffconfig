@@ -48,7 +48,10 @@ CONFIG_PACKAGE_iperf3=m
 CONFIG_PACKAGE_ip-full=m
 CONFIG_PACKAGE_htop=m
 CONFIG_PACKAGE_conntrack=m
-CONFIG_PACKAGE_tc-full=m
+CONFIG_PACKAGE_tc-tiny=m
+# Optional dependencies for external CAKE rate controllers; no controller is preinstalled.
+CONFIG_PACKAGE_bash=m
+CONFIG_PACKAGE_fping=m
 
 # Additional USB adapters, storage formats, and disk utilities
 CONFIG_PACKAGE_kmod-usb-net-rtl8152=m
@@ -96,9 +99,7 @@ CONFIG_KERNEL_CGROUP_CPUACCT=y
 CONFIG_KERNEL_CGROUP_SCHED=y
 CONFIG_KERNEL_MEMCG=y
 # CONFIG_KERNEL_MEMCG_V1 is not set
-CONFIG_KERNEL_MEM_ALLOC_PROFILING=y
-# CONFIG_KERNEL_MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT is not set
-# CONFIG_KERNEL_MEM_ALLOC_PROFILING_DEBUG is not set
+# CONFIG_KERNEL_MEM_ALLOC_PROFILING is not set
 # CONFIG_KERNEL_SLUB_DEBUG_ON is not set
 
 # Optional local telemetry and traffic accounting.
