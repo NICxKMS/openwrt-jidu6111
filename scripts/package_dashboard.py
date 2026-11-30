@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import subprocess
 from threading import Thread
 import time
@@ -157,22 +158,39 @@ def open_dashboard(url):
         pass
 
 
+class DashboardServer(ThreadingHTTPServer):
+    interrupted = False
+
+    def service_actions(self):
+        # Observe the interrupt at a safe point in the serving loop, rather
+        # than raising asynchronously during request admission or cleanup.
+        if self.interrupted:
+            raise KeyboardInterrupt
+
+
 def serve_dashboard(dashboard, *, launch_browser):
     token = secrets.token_urlsafe(24)
     handler = partial(RequestHandler, dashboard=dashboard, token=token)
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    with DashboardServer(("127.0.0.1", 0), handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/#{token}"
         print(f"\nOpen the package dashboard: {url}", flush=True)
         print("Keep this terminal open while installing packages.", flush=True)
         if launch_browser:
             Thread(target=open_dashboard, args=(url,), daemon=True).start()
+        previous = signal.signal(signal.SIGINT, lambda *_: setattr(server, "interrupted", True))
         try:
-            server.serve_forever()
+            try:
+                server.serve_forever()
+            finally:
+                with dashboard.lock:
+                    dashboard.closing = True
+                # Also wait for installs admitted just before Ctrl+C. Repeated
+                # interrupts only set the flag until the admitted job finishes.
+                if dashboard.busy():
+                    print("Finishing the active installation before closing…", flush=True)
+                while dashboard.busy():
+                    time.sleep(0.25)
+            if server.interrupted:
+                raise KeyboardInterrupt
         finally:
-            with dashboard.lock:
-                dashboard.closing = True
-            # Also wait for installs admitted just before Ctrl+C.
-            if dashboard.busy():
-                print("Finishing the active installation before closing…", flush=True)
-            while dashboard.busy():
-                time.sleep(0.25)
+            signal.signal(signal.SIGINT, previous)

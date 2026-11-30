@@ -88,6 +88,26 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(engine.busy.call_count, 3)
         self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
+    def test_browser_defers_repeated_interrupts_until_job_finishes(self):
+        from threading import Lock
+        from unittest.mock import Mock
+        from package_dashboard import DashboardServer, serve_dashboard
+        engine = Mock(lock=Lock())
+        engine.busy.side_effect = [True, True, True, False]
+        previous = signal.getsignal(signal.SIGINT)
+
+        def serving(server):
+            os.kill(os.getpid(), signal.SIGINT)
+            server.service_actions()
+
+        with patch.object(DashboardServer, "serve_forever", serving), \
+             patch("time.sleep", side_effect=lambda _: os.kill(os.getpid(), signal.SIGINT)):
+            with self.assertRaises(KeyboardInterrupt):
+                serve_dashboard(engine, launch_browser=False)
+        self.assertTrue(engine.closing)
+        self.assertEqual(engine.busy.call_count, 4)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
     def test_profile_uses_names_not_old_version_pins(self):
         world = "luci\nhtop=1.0-r1\nhtop=2.0-r1\nluci-app-sqm@local\nkernel=old\n!blocked\n"
         self.assertEqual(INSTALLER.world_profile(world), ["htop", "luci", "luci-app-sqm"])
