@@ -34,7 +34,7 @@ WCSS-off disables the integrated radio and its WCSS reserved-memory region. Actu
 | Nano, ethtool, tcpdump-mini, lsusb | Nicx telemetry, nlbwmon, vnStat |
 | Board calibration and recovery support | iperf3, ip-full, htop, additional USB adapters and NTFS3 |
 
-Build AdGuard Home, collectd/RRD statistics and extra disk utilities on demand against the matching firmware SDK. The [package guide](docs/packages.md) explains installation, trust and supplemental packages. [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) supplies its router packages through a pinned feed.
+Build AdGuard Home, collectd/RRD statistics and extra disk utilities on demand against the matching firmware SDK. The [package guide](docs/packages.md) explains installation, trust and supplemental packages. [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) supplies independently signed router packages through its own releases.
 
 ## Firmware engineering
 

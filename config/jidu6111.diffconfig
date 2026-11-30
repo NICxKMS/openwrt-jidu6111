@@ -102,6 +102,7 @@ CONFIG_KERNEL_MEMCG=y
 # CONFIG_KERNEL_MEM_ALLOC_PROFILING is not set
 # CONFIG_KERNEL_SLUB_DEBUG_ON is not set
 
-# Optional local telemetry and traffic accounting.
-CONFIG_PACKAGE_luci-app-nicx-telemetry=m
+# Optional dependencies for independently released Nicx Monitor APKs.
+CONFIG_PACKAGE_curl=m
+CONFIG_PACKAGE_coreutils-stat=m
 CONFIG_PACKAGE_vnstat2=m

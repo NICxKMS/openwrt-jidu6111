@@ -105,7 +105,7 @@ jobs:
           for package in luci luci-ssl dnsmasq dropbear firewall4 zram-swap; do
             grep -Fx "CONFIG_PACKAGE_${package}=y" openwrt/.config
           done
-          for package in luci-app-nlbwmon nlbwmon luci-app-nicx-telemetry nicx-telemetry vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full conntrack tc-tiny bash fping kmod-ifb kmod-sched-cake sqm-scripts; do
+          for package in luci-app-nlbwmon nlbwmon curl coreutils-stat vnstat2 luci-app-sqm luci-app-adblock-fast luci-app-https-dns-proxy luci-proto-wireguard htop iperf3 ip-full conntrack tc-tiny bash fping kmod-ifb kmod-sched-cake sqm-scripts; do
             grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
           done
           for package in adguardhome luci-app-adguardhome luci-app-statistics collectd collectd-mod-ping collectd-mod-thermal rrdtool1 blkid dosfstools fdisk tc-full tc-bpf; do
@@ -138,8 +138,11 @@ jobs:
             exit 1
           fi
           make configure CCACHE=0
-          grep -Fqx 'Package: nicx-telemetry' openwrt/feeds/nicx_monitor.index
-          grep -Fqx 'Package: luci-app-nicx-telemetry' openwrt/feeds/nicx_monitor.index
+          test ! -e openwrt/feeds/nicx_monitor
+          ! grep -Eq '^CONFIG_PACKAGE_(nicx-telemetry|luci-app-nicx-telemetry)=[ym]$' openwrt/.config
+          for package in ca-bundle jshn jsonfilter ubus uci rpcd; do
+            grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config
+          done
       - if: needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply
         name: Verify pinned official host tools and cross-toolchain without Docker
         run: |

@@ -9,11 +9,11 @@ The base image contains essential networking, web management, SSH, recovery and 
 | Traffic shaping | `luci-app-sqm` |
 | VPN | `luci-proto-wireguard`, `kmod-tun` |
 | DNS filtering and privacy | `luci-app-adblock-fast`, `luci-app-https-dns-proxy` |
-| Monitoring | `luci-app-nicx-telemetry`, `nicx-telemetry`, `luci-app-nlbwmon`, `vnstat2` |
+| Monitoring | `luci-app-nlbwmon`, `vnstat2`; Nicx Monitor from its separate signed releases |
 | Diagnostics | `iperf3`, `ip-full`, `htop` |
 | Extra hardware | `kmod-usb-net-rtl8152`, `kmod-usb-net-asix-ax88179`, `kmod-usb-storage-extras`, `kmod-fs-ntfs3` |
 
-AdGuard Home, collectd/RRD statistics and disk utilities such as blkid, dosfstools and fdisk are available through on-demand SDK compilation. AdGuard Home requires Go compilation. The supported feed set is packages, LuCI, routing and Nicx Monitor; trusted additional recipes can be supplied explicitly.
+AdGuard Home, collectd/RRD statistics and disk utilities such as blkid, dosfstools and fdisk are available through on-demand SDK compilation. AdGuard Home requires Go compilation. The supported feed set is packages, LuCI and routing; trusted additional recipes can be supplied explicitly.
 
 ## Install packages with the browser dashboard
 
@@ -147,7 +147,7 @@ For an experimental local build, select the package with `make menuconfig`, comp
 
 ## Monitoring
 
-[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. Its pinned feed supplies both router recipes. Install the compatible signed packages and configure the service using that project's documentation. Independent compatible package updates do not require a firmware rebuild. Treat package dependencies, API compatibility and signing trust as separate requirements.
+[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. The firmware no longer builds its own copy of these recipes. Use the official signed APK pair from the monitor release, verified against the trusted firmware key, with the exact canonical firmware dependency feed. Follow the monitor project's installation guide and review the native APK transaction before installing. Older firmware releases retain their original immutable feed; do not treat their embedded monitor recipes as current releases. For existing local source trees, preserve local edits and prepare a clean feed configuration without the retired monitor recipe links. Independent compatible package updates do not require a firmware rebuild. Treat package dependencies, API compatibility and signing trust as separate requirements.
 
 ## Signing and compatibility
 

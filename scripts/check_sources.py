@@ -18,8 +18,8 @@ def verify_inputs(report: bool) -> None:
     if (any(len(pin) != 3 or pin[0] != "src-git"
             or not re.fullmatch(r"https://[^\s^]+\^[0-9a-f]{40}", pin[2]) for pin in pins)
             or len({pin[1] for pin in pins}) != len(pins)
-            or not any(pin[1] == "nicx_monitor" and
-                       pin[2].startswith("https://github.com/NICxKMS/openwrt-router-monitor.git^") for pin in pins)):
+            or not {"packages", "luci", "routing"}.issubset({pin[1] for pin in pins})
+            or any(pin[1] == "nicx_monitor" for pin in pins)):
         raise ValueError("Expected unique feed names and exact HTTPS Git commit pins")
     header = (sources / "openwrt.commit").read_text().split("\n\n", 1)[0].splitlines()
     for key, count in (("tree", 1), ("parent", 2)):

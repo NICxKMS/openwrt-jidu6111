@@ -133,12 +133,6 @@ class LocalBuilderTests(unittest.TestCase):
             (tree / "Makefile").write_text(
                 ".PHONY: scripts/config/conf prepare-tmpinfo dirclean\n"
                 "scripts/config/conf prepare-tmpinfo dirclean:\n\t@true\n")
-            for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
-                recipe = tree / "feeds/nicx_monitor/openwrt" / name
-                recipe.mkdir(parents=True)
-                link = tree / "package/feeds/nicx_monitor" / name
-                link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(recipe, target_is_directory=True)
             (project / "config").mkdir()
             (project / "config/jidu6111.diffconfig").write_text(
                 "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n")
@@ -213,12 +207,6 @@ class LocalBuilderTests(unittest.TestCase):
                 "scripts/config/conf prepare-tmpinfo:\n\t@true\n"
                 "clean:\n\t@echo clean >> ../calls\n"
             )
-            for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
-                recipe = tree / "feeds/nicx_monitor/openwrt" / name
-                recipe.mkdir(parents=True)
-                link = tree / "package/feeds/nicx_monitor" / name
-                link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(recipe, target_is_directory=True)
             (tree / "tmp/.packageinfo").write_text("Package: demo\n")
             metadata = tree / "staging_dir/toolchain-fixture/info.mk"
             metadata.parent.mkdir(parents=True)

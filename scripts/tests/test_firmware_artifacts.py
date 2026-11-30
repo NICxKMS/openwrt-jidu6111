@@ -160,7 +160,7 @@ class FirmwareArtifactTests(unittest.TestCase):
                 'case ":$PATH:" in *:./relative-bin:*|*:"/path with spaces":*) exit 70;; esac\n'
                 'test "$(git -C "$2" rev-parse HEAD)" = "$CANDIDATE_COMMIT"\n'
                 'git -C "$2" diff --exit-code HEAD -- sources/feeds.conf\n'
-                'grep -Eq "^src-git nicx_monitor https://github[.]com/NICxKMS/openwrt-router-monitor[.]git\\^[0-9a-f]{40}$" "$2/sources/feeds.conf"\n'
+                'grep -Eq "^src-git packages https://github[.]com/openwrt/packages[.]git\\^[0-9a-f]{40}$" "$2/sources/feeds.conf"\n'
                 'printf "source preparation stopped\\n" >&2\nexit 73\n', encoding='utf-8',
             )
             make.chmod(0o700)

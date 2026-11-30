@@ -31,7 +31,7 @@ def verify_candidate(directory: Path, manifest: dict, key_fingerprint: str) -> N
                                   if line.strip() and not line.lstrip().startswith("#"))
         if method == "src-git"
     }
-    if "nicx_monitor" not in feeds or not all(HEX40.fullmatch(pin) for pin in feeds.values()):
+    if not {"packages", "luci", "routing"}.issubset(feeds) or not all(HEX40.fullmatch(pin) for pin in feeds.values()):
         raise ValueError("Firmware release requires immutable feed pins")
     openwrt = subprocess.check_output(
         ["git", "hash-object", "-t", "commit", "--stdin"],

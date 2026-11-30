@@ -110,12 +110,6 @@ for name in "${missing[@]}"; do
     fi
 done
 
-monitor_status=$(git -C feeds/nicx_monitor status --porcelain --untracked-files=all)
-if [[ -n $monitor_status ]]; then
-    echo 'Preserve local monitoring recipe edits and use a clean pinned feed.' >&2
-    exit 1
-fi
-
 for patch in "$project"/sources/feeds/*.patch; do
     feed=$(basename -- "$patch" .patch)
     checkout="$project/openwrt/feeds/$feed"
