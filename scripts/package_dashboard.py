@@ -125,10 +125,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self.json_response(*dashboard.install(payload))
             elif self.path == "/api/profile":
                 dashboard.sync()
-                if dashboard.profile is None:
+                if dashboard.requested is None:
                     self.json_response(409, {"message": "Package profile export is unavailable."})
                 else:
-                    self.json_response(200, {"names": dashboard.profile()})
+                    self.json_response(200, {"names": sorted(dashboard.requested)})
             elif self.path == "/api/refresh":
                 self.json_response(*dashboard.refresh_catalog())
             elif self.path == "/api/close":

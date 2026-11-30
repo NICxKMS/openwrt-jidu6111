@@ -21,8 +21,8 @@ const bytes = n => {
 const time = n => n ? new Date(n*1000).toLocaleString() : "Not checked";
 const pendingKey = "pending:" + token;
 const state = {page:"packages", filter:"all", index:0, data:null, selected:new Map(), preview:null,
-  job:null, viewed:null, reviewError:null, busy:false, closed:false, online:false, pending:read(pendingKey,null), timer:null, restored:false};
-const allowed = () => state.online && !state.busy && !state.closed && !state.pending && !["running","unverified"].includes(state.job?.state);
+  job:null, viewed:null, reviewError:null, busy:false, closed:false, online:false, pending:read(pendingKey,null), timer:null, restored:false, awaitingCatalog:false};
+const allowed = () => state.online && !state.busy && !state.closed && !state.pending && !state.awaitingCatalog && !["running","unverified"].includes(state.job?.state);
 const libraryPages = ["packages","all","installed","updates"];
 const currentPackages = () => state.data?.packages || [];
 const find = name => currentPackages().find(p=>p.name===name);
@@ -40,9 +40,9 @@ function controls() {
   $("connection").dataset.connected=String(state.online && !state.closed);
   $("connection").textContent=state.closed?"Session ended":state.online?"Router checked":"Connection needs refresh";
   $("refresh").disabled=state.busy||state.closed||state.job?.state==="running";
-  $("end").disabled=state.busy||state.closed||!!state.pending||state.job?.state==="running";
+  $("end").disabled=state.busy||state.closed||!!state.pending||state.awaitingCatalog||state.job?.state==="running";
   $("search").disabled=!state.data;
-  $("activity-indicator").hidden=!(state.job?.state==="running"||state.pending||state.job?.state==="unverified");
+  $("activity-indicator").hidden=!(state.job?.state==="running"||state.pending||state.awaitingCatalog||state.job?.state==="unverified");
   $("export").disabled=!allowed();
   $("profile-file").disabled=!allowed();
   $("review").disabled=!allowed()||!state.selected.size;
@@ -75,6 +75,7 @@ function route(page, focus=false) {
     $("library-description").textContent=labels[page][1];
   }
   $("filters").hidden=["installed","updates"].includes(page);
+  $("components").closest("label").hidden=page==="updates";
   $("search").placeholder=page==="installed"?"Search installed packages…":page==="updates"?"Search available updates…":"Search packages or features…";
   $("search").setAttribute("aria-label",$("search").placeholder.replace("…",""));
   state.index=0;
@@ -172,7 +173,7 @@ function renderLibrary() {
   const candidates=filterPackages(currentPackages(),{query,filter:state.page==="installed"?"installed":state.filter,group:$("category").value,sort:$("sort").value,updates:state.page==="updates"})
     .filter(p=>!discover||Object.hasOwn(featured,p.name));
   const hiddenCount=candidates.filter(p=>role(p.name).component).length;
-  const list=candidates.filter(p=>$("components").checked||!role(p.name).component);
+  const list=candidates.filter(p=>state.page==="updates"||$("components").checked||!role(p.name).component);
   if(discover&&$("sort").value==="recommended")list.sort((a,b)=>Number(!actionFor(a))-Number(!actionFor(b))||featureOrder.indexOf(a.name)-featureOrder.indexOf(b.name));
   const pageSize=discover?24:30, pages=Math.max(1,Math.ceil(list.length/pageSize));
   state.index=Math.min(state.index,pages-1);
@@ -202,7 +203,7 @@ function renderLibrary() {
   root.setAttribute("aria-busy","false");
   $("search-clear").hidden=!query;
   $("browse-more").hidden=!discover;
-  $("result-count").textContent=list.length+(list.length===1?" package":" packages")+(!$("components").checked&&hiddenCount?" · "+hiddenCount+" supporting hidden":"");
+  $("result-count").textContent=list.length+(list.length===1?" package":" packages")+(state.page!=="updates"&&!$("components").checked&&hiddenCount?" · "+hiddenCount+" supporting hidden":"");
   $("library-title").textContent=query&&state.page==="packages"?"Search results":({packages:"Discover",all:"All packages",installed:"Installed",updates:"Updates"})[state.page]||"Software";
   $("library-description").textContent=query&&state.page==="packages"?"Software matches. Include supporting packages if needed.":({packages:"Recommended packages for this router.",all:"Browse software and optional hardware support. Dependencies are automatic.",installed:"Packages currently installed on this router.",updates:"Newer versions confirmed by APK."})[state.page]||"";
   $("pagination").hidden=pages===1;
@@ -298,14 +299,15 @@ function applyCatalog(data) {
 function download(text,name){const url=URL.createObjectURL(new Blob([text],{type:"text/plain"}));const a=node("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function logView(parent, output) {
   if(!output)return;
-  const details=node("details"), pre=node("pre",output);pre.tabIndex=0;
+  const details=node("details",undefined,"apk-log"), pre=node("pre",output);pre.tabIndex=0;
   details.append(node("summary","APK output"),button("Save log ↓",()=>download(output,"jidu6111-transaction.log")),pre);parent.append(details);
 }
 function renderTransaction() {
   const content=$("transaction-content");
   if(state.page!=="transactions")return;
   const plan=state.preview, job=state.viewed||state.job;
-  const oldLog=content.querySelector("details")?.open;
+  const oldLog=content.querySelector(".apk-log")?.open;
+  const oldDependencies=content.querySelector(".dependency-plan")?.open;
   const focused = content.contains(document.activeElement) ? document.activeElement.textContent : null;
   const oldPre = content.querySelector("pre");
   const oldScroll = oldPre ? oldPre.scrollTop : 0;
@@ -361,6 +363,7 @@ function renderTransaction() {
       }
       content.append(progress,node("p","Keep the WSL terminal open. You can continue browsing.","muted"));
     }
+    if(!running&&state.awaitingCatalog)content.append(node("p","Refreshing the installed package inventory. Changes remain disabled until it is current.","muted"));
     content.append(node("p",job.names.join(", "),"muted"));
     logView(content,job.output);
     const actions=node("div",undefined,"action-row");
@@ -379,7 +382,8 @@ function renderTransaction() {
       content.append(next);
     }
   }else content.append(node("h2","No active transaction"),node("p","Select packages in the library to review a transaction.","muted"),button("Browse packages",()=>route("packages",true),"primary"));
-  if(oldLog&&content.querySelector("details"))content.querySelector("details").open=true;
+  if(oldLog&&content.querySelector(".apk-log"))content.querySelector(".apk-log").open=true;
+  if(oldDependencies&&content.querySelector(".dependency-plan"))content.querySelector(".dependency-plan").open=true;
   const pre=content.querySelector("pre");
   if(pre)pre.scrollTop=atEnd?pre.scrollHeight:oldScroll;
   if(focused)for(const b of content.querySelectorAll("button,summary"))if(b.textContent===focused&&!b.disabled){b.focus({preventScroll:true});break;}
@@ -404,7 +408,7 @@ async function review() {
 async function submit() {
   if(!allowed()||!state.preview||Date.now()/1000>=state.preview.expires_at)return;
   const id=state.preview.id;setPending(id);state.preview=null;busy(true);notice("Submitting reviewed plan…");
-  try{state.job=await api("install",{id});setPending(null);state.viewed=null;notice("");}
+  try{state.job=await api("install",{id});state.awaitingCatalog=true;setPending(null);state.viewed=null;notice("");}
   catch(e){if(e.status===400||e.status===422){setPending(null);}notice(e.message+" Refresh to verify whether the request started.",true);}
   finally{busy(false);schedule(300);}
 }
@@ -413,21 +417,22 @@ async function refresh() {
   busy(true);
   try {
     const data=await api("refresh",{});
-    applyCatalog(data);setPending(null);state.preview=null;state.viewed=null;state.reviewError=null;
+    state.awaitingCatalog=false;applyCatalog(data);setPending(null);state.preview=null;state.viewed=null;state.reviewError=null;
     notice(data.job?.state==="unverified"?data.job.message:"Router inventory refreshed.",data.job?.state==="unverified");
   } catch(e){state.online=false;notice(e.message,true);}
   finally{busy(false);}
 }
-function schedule(ms=1200){clearTimeout(state.timer);if(!state.closed&&(state.job?.state==="running"||state.pending))state.timer=setTimeout(poll,ms);}
+function schedule(ms=1200){clearTimeout(state.timer);if(!state.closed&&(state.job?.state==="running"||state.pending||state.awaitingCatalog))state.timer=setTimeout(poll,ms);}
 async function poll(){
+  if(state.busy){schedule(1000);return;}
   try{
     const job=await api("job");
-    if(job && (!state.pending || state.pending===job.preview_id)){if(job.state!=="running")state.online=false;state.job=job;if(state.pending===job.preview_id)setPending(null);
-      if(job.state!=="running"){applyCatalog(await api("catalog"));notice(job.message,!job.success);}
+    if(job && (!state.pending || state.pending===job.preview_id)){if(job.state!=="running"){state.online=false;state.awaitingCatalog=true;}state.job=job;if(state.pending===job.preview_id)setPending(null);
+      if(job.state!=="running"){const data=await api("catalog");state.awaitingCatalog=false;applyCatalog(data);notice(job.message,!job.success);}
       else{controls();renderTransaction();}
     }
   }catch(e){state.online=false;notice(e.message,true);controls();}
-  if(state.job?.state==="running"||state.pending)schedule(1500);
+  if(state.job?.state==="running"||state.pending||state.awaitingCatalog)schedule(1500);
 }
 $("home-link").addEventListener("click",e=>{e.preventDefault();route("packages",true);});
 $("router-details").addEventListener("click",()=>route("overview",true));

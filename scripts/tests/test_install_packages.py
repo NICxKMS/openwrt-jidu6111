@@ -127,7 +127,7 @@ class InstallerTests(unittest.TestCase):
                 with urlopen(Request(base + "/api/profile", data=b"{}", headers={
                     "Authorization": "Bearer test-token", "Content-Type": "application/json"
                 })) as response:
-                    self.assertEqual(json.load(response)["names"], ["luci", "htop"])
+                    self.assertEqual(json.load(response)["names"], ["htop", "luci"])
                 for action, payload in (("install", {"id": []}), ("refresh", {"extra": True}),
                                         ("preview", {"names": ["htop"], "updates": ["htop"]})):
                     with self.subTest(action=action), self.assertRaises(HTTPError) as error:

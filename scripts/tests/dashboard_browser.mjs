@@ -20,7 +20,20 @@ try {
   const page=await browser.newPage();
   const errors=[];
   page.on("pageerror", e=>errors.push(e.message));
-  page.on("console",m=>{if(m.type()==="error")errors.push(m.text());});
+  page.on("console",m=>{if(m.type()==="error" && !(process.env.FAST_TRANSACTION==="1" && m.text().includes("503")))errors.push(m.text());});
+  let submitted=false, failedCatalog=false;
+  if(process.env.FAST_TRANSACTION==="1"){
+    await page.setRequestInterception(true);
+    page.on("request",request=>{
+      const path=new URL(request.url()).pathname;
+      if(path==="/api/install")submitted=true;
+      if(submitted&&!failedCatalog&&path==="/api/catalog"){
+        failedCatalog=true;
+        return request.respond({status:503,contentType:"application/json",body:JSON.stringify({message:"Synthetic inventory refresh failure"})});
+      }
+      return request.continue();
+    });
+  }
   await page.setViewport({width:1440,height:900});
   await page.goto(url);
   await page.waitForSelector(".package-row");
@@ -80,6 +93,9 @@ try {
   await page.click("#confirm");
   await page.waitForFunction(()=>document.querySelector("#transaction-content").textContent.includes("Transaction verified"),{timeout:20000});
   await page.waitForFunction(()=>document.querySelector("#history").textContent.includes("Verified"));
+  await page.waitForFunction(()=>document.querySelector("#connection").dataset.connected==="true" && document.querySelector("#selection-count").textContent==="0 selected");
+  if(process.env.FAST_TRANSACTION==="1")assert.equal(failedCatalog,true);
+
   await page.click('[data-page="updates"]');
   await page.waitForSelector('[data-package="htop"]');
   assert.match(await page.$eval(".package-row",e=>e.textContent),/Update available/);

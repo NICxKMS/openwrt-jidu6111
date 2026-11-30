@@ -34,7 +34,7 @@ The browser workspace provides:
 | Discover | Recommended networking features, with search across the package catalog |
 | All packages | Software catalog with categories, search, availability and an explicit supporting-package filter |
 | Installed | Packages reported by the connected router |
-| Updates | Review one explicitly selected newer version confirmed by native APK |
+| Updates | Review one explicitly selected newer version confirmed by native APK, including supporting components |
 | Activity | Review exact versions and dependencies, confirm, follow results and inspect session history |
 | Backup | Export requested package names and preview restoration |
 | Router | Last checked device identity, repository, memory and writable storage |
@@ -43,7 +43,7 @@ Select user-facing software rather than its libraries or service components. Sup
 
 APK resolves direct, transitive and shared dependencies once for the complete selection. Review separates requested changes from automatic dependency changes, with counts and full installed-size estimates for each. Already satisfied dependencies do not appear as new operations. A supporting package may also be intentionally requested through the advanced view; the installer does not automatically remove or alter those requests.
 
-Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
+Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. The browser refreshes its installed inventory after every transaction, including immediately completed transactions, before admitting new changes. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
 
 The transaction page retains up to 20 recent jobs for the running session and allows saving a receipt or the bounded APK log to a file. The displayed storage estimate sums full installed sizes and is not a net change estimate. External router package managers may still change state between native simulation and execution; do not run them concurrently.
 
