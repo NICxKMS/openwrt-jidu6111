@@ -336,8 +336,21 @@ class PackageBuildTests(unittest.TestCase):
                 replace_recipe(source, recipes, name, replacement)
                 self.assertEqual((source / "package/jidu6111-local" / name / "Makefile").read_text(),
                                  f"PKG_NAME:={name}\n")
+            # The initial metadata snapshot is deliberately unchanged while
+            # external recipes are copied. Do not overwrite an unindexed path.
+            self.assertEqual((source / "tmp/.packageinfo").read_text(), "")
             with self.assertRaisesRegex(ValueError, "already exists"):
                 replace_recipe(source, recipes, "lua-vstruct", root / "lua-vstruct")
+            # Once native metadata is regenerated, this is an ordinary
+            # replacement of a discovered recipe, not a new-path collision.
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/jidu6111-local/lua-vstruct/Makefile\n"
+                "Package: lua-vstruct\n")
+            replacement = root / "lua-vstruct"
+            (replacement / "Makefile").write_text("PKG_NAME:=lua-vstruct\nPKG_RELEASE:=2\n")
+            replace_recipe(source, recipes, "lua-vstruct", replacement)
+            self.assertEqual((source / "package/jidu6111-local/lua-vstruct/Makefile").read_text(),
+                             (replacement / "Makefile").read_text())
 
     def test_recipe_symlink_is_refused_before_replacement(self):
         from package_build import replace_recipe
