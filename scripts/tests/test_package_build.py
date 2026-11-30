@@ -290,6 +290,35 @@ class PackageBuildTests(unittest.TestCase):
                     pass
                 self.assertFalse(staging.exists())
 
+    def test_external_dependency_recipe_arguments(self):
+        from package_build import recipe_overrides
+        self.assertEqual(recipe_overrides("sqm-autorate", "/tmp/controller",
+                         ["lua-vstruct=/tmp/vstruct"]),
+                         {"sqm-autorate": Path("/tmp/controller"), "lua-vstruct": Path("/tmp/vstruct")})
+        for entries in (["invalid"], ["../escape=/tmp/x"], ["sqm-autorate=/tmp/x"],
+                        ["dep=/tmp/x", "dep=/tmp/y"], ["dep="]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                recipe_overrides("sqm-autorate", "/tmp/controller", entries)
+
+    def test_multiple_new_recipes_have_distinct_sdk_paths(self):
+        from package_build import replace_recipe
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, recipes = root / "sdk", root / "recipes"
+            (source / "tmp").mkdir(parents=True)
+            (source / "tmp/.packageinfo").write_text("")
+            (source / "package").mkdir()
+            recipes.mkdir()
+            for name in ("sqm-autorate", "lua-vstruct"):
+                replacement = root / name
+                replacement.mkdir()
+                (replacement / "Makefile").write_text(f"PKG_NAME:={name}\n")
+                replace_recipe(source, recipes, name, replacement)
+                self.assertEqual((source / "package/jidu6111-local" / name / "Makefile").read_text(),
+                                 f"PKG_NAME:={name}\n")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                replace_recipe(source, recipes, "lua-vstruct", root / "lua-vstruct")
+
     def test_recipe_symlink_is_refused_before_replacement(self):
         from package_build import replace_recipe
         with tempfile.TemporaryDirectory() as directory:

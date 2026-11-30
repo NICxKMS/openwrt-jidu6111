@@ -378,6 +378,7 @@ def package_workspace(root):
 def compile_package(args):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
+    recipe_overrides(args.package, args.recipe, args.dependency_recipe)
     if not re.fullmatch(r"[1-9][0-9]{0,2}", args.jobs):
         raise ValueError("JOBS must be a positive integer below 1000")
     key = args.key.resolve(strict=True)
@@ -490,9 +491,11 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
         run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
 
     prepare_feeds()
-    if args.recipe:
+    external_recipes = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
+    if external_recipes:
         run("make", "prepare-tmpinfo")
-        replace_recipe(source, recipes, args.package, Path(args.recipe))
+        for name, path in external_recipes.items():
+            replace_recipe(source, recipes, name, path)
         prepare_feeds()
     symbol = f"CONFIG_PACKAGE_{args.package}"
     with (source / ".config").open("w") as config:
@@ -503,6 +506,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public):
     config = (source / ".config").read_text().splitlines()
     if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
         raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
+    for name in external_recipes:
+        package_recipe(source, name)
     recipe = package_recipe(source, args.package)
     run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
         "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", f"V={args.verbosity}", f"{recipe}/compile")
@@ -531,6 +536,19 @@ def package_recipe(source, name, *, allow_missing=False):
     return recipe.removesuffix("/Makefile")
 
 
+def recipe_overrides(package, recipe, dependencies):
+    """Allow a small set of explicit, trusted recipes in one disposable SDK."""
+    result = {package: Path(recipe)} if recipe else {}
+    for entry in dependencies:
+        name, separator, path = entry.partition("=")
+        if not separator or not path or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", name):
+            raise ValueError("Dependency recipe must be NAME=PATH")
+        if name == package or name in result:
+            raise ValueError(f"Duplicate external recipe for {name}")
+        result[name] = Path(path)
+    return result
+
+
 def replace_recipe(source, recipes, name, replacement):
     """Replace an existing pinned recipe, or add one genuinely new recipe.
 
@@ -541,7 +559,7 @@ def replace_recipe(source, recipes, name, replacement):
     if (replacement / "Makefile").is_symlink() or not (replacement / "Makefile").is_file():
         raise ValueError("RECIPE must be a directory containing a regular OpenWrt package Makefile")
     existing = package_recipe(source, name, allow_missing=True)
-    destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local"
+    destination = (source / existing).resolve(strict=True) if existing else source / "package/jidu6111-local" / name
     if not (destination.is_relative_to(recipes.resolve()) or destination.is_relative_to((source / "package").resolve())):
         raise ValueError("Recipe destination is outside the disposable SDK")
     if destination == replacement or replacement.is_relative_to(destination) or destination.is_relative_to(replacement):
@@ -552,6 +570,8 @@ def replace_recipe(source, recipes, name, replacement):
         raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
     if existing:
         shutil.rmtree(destination)
+    elif destination.exists() or destination.is_symlink():
+        raise ValueError(f"External recipe destination already exists for {name}")
     shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     if local_luci:
         set_luci_versions(destination / "Makefile")
@@ -780,6 +800,8 @@ def main():
     build.add_argument("--verbosity", choices=("w", "s"), default="w")
     build.add_argument("--key", type=Path, required=True)
     build.add_argument("--recipe")
+    build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
+                       help="Additional trusted recipe for a dependency; repeat as needed")
     build.add_argument("--output", type=lambda value: Path(value).absolute(), required=True)
     build.add_argument("package")
     args = parser.parse_args()

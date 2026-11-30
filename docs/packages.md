@@ -78,6 +78,17 @@ make package PACKAGE=luci-app-adguardhome CHANNEL=development \
 
 Use `CHANNEL=stable` for the production build, or `TAG` to select its exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed packages a new version or release; custom LuCI recipes need an explicit package version. Prepare required supplements before installing the target firmware.
 
+If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. For example, after reviewing and pinning an upstream controller and its companion recipe:
+
+```sh
+python3 -B scripts/package_build.py build --channel development --jobs 8 \
+  --key /private/firmware.pem --output /linux/path/autorate-apks \
+  --recipe /trusted/recipes/sqm-autorate \
+  --dependency-recipe lua-vstruct=/trusted/recipes/lua-vstruct sqm-autorate
+```
+
+This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
+
 The builder selects the exact firmware build ID and corresponding SDK, or reconstructs the SDK from the release's pinned source and configuration when necessary. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
 
 The output contains signed APKs, `packages.adb` and `firmware.json`, which identifies the target firmware and asset digests. Dependency verification is performed against the canonical signed index. Runtime compatibility requires separate testing. Packages requiring unavailable kernel options or incompatible firmware libraries need a new firmware build.
