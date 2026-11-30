@@ -65,7 +65,7 @@ make promote COMMIT=SOURCE_SHA TAG=v1.1.0 DEV=v1.1.0-dev.1 \
   NOTES=/path/stable-notes.md
 ```
 
-Download into a suitable directory or use the exact already verified Development assets. Promotion stages a separate asset set with evidence and manifest status. It does not recompile or replace firmware, recovery or APK bytes. The workflow compares them to the immutable Development release. Approve Stable only after confirming the recorded production installation. The alternate radio remains `not-tested` if it has no production evidence.
+Download into a suitable directory or use the exact already verified Development assets. Promotion stages a separate asset set with evidence and manifest status. It does not recompile or replace firmware, recovery or APK bytes. The workflow compares them to the immutable Development release. Artifact verification uses the selected source commit’s verifier, not the mutable current checkout, so later changes to kernel capability or feed contracts do not invalidate a previously verified immutable candidate. Current source ancestry, provenance, approval and exact-byte promotion checks still apply. Approve Stable only after confirming the recorded production installation. The alternate radio remains `not-tested` if it has no production evidence.
 
 ## Retention and recovery
 
