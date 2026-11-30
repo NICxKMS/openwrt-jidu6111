@@ -269,3 +269,11 @@ dialog p {margin:10px 0}
 .storage-status progress::-webkit-progress-value {background:var(--brand)}
 .storage-status progress::-moz-progress-bar {background:var(--brand)}
 @media (prefers-reduced-motion: reduce) {*,*::before,*::after {scroll-behavior:auto!important}}
+
+.components-toggle {display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:.82rem;min-height:36px}
+.components-toggle input {width:17px;height:17px;accent-color:var(--brand);margin:0}
+.component-label {display:block;color:var(--muted);font-size:.73rem;margin-top:3px}
+.dependency-plan {border:1px solid var(--line);border-radius:8px;padding:0 12px;margin:12px 0}
+.dependency-plan summary {padding:12px 0}
+.dependencies .button {min-height:32px;padding:3px 5px;font-size:.8rem;overflow-wrap:anywhere}
+@media(max-width:640px){.components-toggle{min-height:44px}.dependencies .button{min-height:44px}}

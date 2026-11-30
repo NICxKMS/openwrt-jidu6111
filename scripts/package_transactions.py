@@ -52,6 +52,7 @@ class PackageSession:
         self.identity = identity or {}
         self.verify_identity = verify_identity
         self.profile = profile
+        self.requested = self.read_requested()
         self.installed = deepcopy(installed)
         self.available = available
         self.featured = featured
@@ -75,6 +76,15 @@ class PackageSession:
         self.update_versions = None
         self.updates = set()
         self.refresh_updates()
+
+    def read_requested(self):
+        """APK world describes requested constraints, including firmware defaults."""
+        if self.profile is None:
+            return None
+        try:
+            return set(self.profile())
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return None
 
     def compare_updates(self, installed):
         pairs = {
@@ -126,6 +136,9 @@ class PackageSession:
                     "version": entry["version"],
                     "description": entry.get("description", ""),
                     "installed": self.installed.get(name, {}).get("version"),
+                    "requested": (name in self.requested if self.requested is not None
+                                  and name in self.installed else None),
+                    "installed_depends": self.installed.get(name, {}).get("depends", []),
                     "title": self.featured.get(name),
                     "available": name in self.available,
                     "update_available": name in self.updates,
@@ -149,12 +162,14 @@ class PackageSession:
                 raise RuntimeError("The router firmware changed. Restart with its matching feed.")
             metrics = self.resources()
             updates, compared = self.compare_updates(installed)
+            requested = self.read_requested()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             with self.state_lock:
                 self.connected = False
             raise
         with self.state_lock:
             self.installed = installed
+            self.requested = requested
             self.metrics = metrics
             self.updates, self.update_versions = updates, compared
             self.checked_at = time.time()

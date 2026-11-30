@@ -1,5 +1,5 @@
 import {api, read, write, token} from "./api.js";
-import {featured, filterPackages, actionFor, category} from "./catalog.js";
+import {featured, filterPackages, actionFor, category, packageRoles, dependencyName} from "./catalog.js";
 const $ = id => document.getElementById(id);
 const node = (tag, text, cls) => {
   const e = document.createElement(tag);
@@ -26,6 +26,8 @@ const allowed = () => state.online && !state.busy && !state.closed && !state.pen
 const libraryPages = ["packages","all","installed","updates"];
 const currentPackages = () => state.data?.packages || [];
 const find = name => currentPackages().find(p=>p.name===name);
+let roles = new Map();
+const role = name => roles.get(name)||{component:false,referencedBy:[]};
 function notice(message="", error=false) {
   $("notice").hidden=!message; $("notice").textContent=message; $("notice").dataset.error=String(error);
 }
@@ -54,7 +56,7 @@ function route(page, focus=false) {
   state.page=page;
   if(previous!==page && $("notice").dataset.error!=="true" && !state.busy)notice("");
   if(previous!==page && libraryPages.includes(page)) {
-    $("search").value=""; $("category").value="all"; state.filter="all";
+    $("search").value=""; $("category").value="all"; $("components").checked=false; state.filter="all";
     for(const b of $("filters").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.filter==="all"));
   }
   for(const id of ["overview","transactions","profiles"])$(id).hidden=id!==page;
@@ -64,7 +66,7 @@ function route(page, focus=false) {
   }
   const labels={
     packages:["Discover","Recommended packages for this router."],
-    all:["All packages","Browse packages, libraries and drivers from the selected repository."],
+    all:["All packages","Browse software and optional hardware support. Dependencies are automatic."],
     installed:["Installed","Packages currently installed on this router."],
     updates:["Updates","Newer versions confirmed by APK."]
   };
@@ -115,11 +117,12 @@ function packageName(p){return featureNames[p.name]||p.title||p.name;}
 function packageAction(p){
   const action=actionFor(p);
   const selected=state.selected.has(p.name);
-  const label=selected?"Selected":action==="update"?"Queue update":action?"Add":"Details";
-  const add=button(label,()=>action?selectPackage(p.name):showDetails(p.name),action&&!selected?"primary":"secondary");
+  const component=role(p.name).component;
+  const label=selected?"Selected":component?"Details":action==="update"?"Queue update":action?"Add":"Details";
+  const add=button(label,()=>action&&(!component||selected)?selectPackage(p.name):showDetails(p.name),action&&!selected&&!component?"primary":"secondary");
   add.dataset.package=p.name;
-  add.disabled=!!action&&!allowed();
-  if(action)add.setAttribute("aria-pressed",String(selected));
+  add.disabled=!!action&&!allowed()&&(!component||selected);
+  if(action&&(!component||selected))add.setAttribute("aria-pressed",String(selected));
   add.setAttribute("aria-label",label+" "+packageName(p));
   return add;
 }
@@ -135,7 +138,7 @@ function featureCard(p){
   const title=node("button",packageName(p),"package-title");title.addEventListener("click",()=>showDetails(p.name));
   top.append(title,statusFor(p));
   const bottom=node("div",undefined,"feature-bottom"),meta=node("div",undefined,"feature-meta");
-  meta.append(node("code",p.name,"feature-name"),node("small",bytes(p.size)+" · package only"));
+  meta.append(node("code",p.name,"feature-name"));
   bottom.append(meta,packageAction(p));
   card.append(node("span",groupNames[category(p.name)],"feature-category"),top,node("p",featured[p.name]?.description||p.description||"No description supplied.","feature-description"),bottom);
   return card;
@@ -150,6 +153,7 @@ function packageRow(p) {
   n.append(node("p",featured[p.name]?.description||p.description||"No description supplied.","description"));
   const version=node("div",p.installed||p.version,"version");
   if(p.installed && p.available && p.installed!==p.version)version.append(node("small","Feed: "+p.version));
+  if(role(p.name).component)n.append(node("span",p.installed&&p.requested===true?"Requested component":"Supporting package","component-label"));
   const status=statusFor(p),add=packageAction(p);
   const size=node("span",bytes(p.size),"size");
   size.title=p.available?"Feed package installed size, excluding dependencies":"Installed package size";
@@ -164,9 +168,11 @@ function renderSelection(){
 function renderLibrary() {
   if(!state.data)return;
   const query=$("search").value.trim();
-  const discover=state.page==="packages"&&!query;
-  const list=filterPackages(currentPackages(),{query,filter:state.page==="installed"?"installed":state.filter,group:$("category").value,sort:$("sort").value,updates:state.page==="updates"})
+  const discover=state.page==="packages"&&!query&&!$("components").checked;
+  const candidates=filterPackages(currentPackages(),{query,filter:state.page==="installed"?"installed":state.filter,group:$("category").value,sort:$("sort").value,updates:state.page==="updates"})
     .filter(p=>!discover||Object.hasOwn(featured,p.name));
+  const hiddenCount=candidates.filter(p=>role(p.name).component).length;
+  const list=candidates.filter(p=>$("components").checked||!role(p.name).component);
   if(discover&&$("sort").value==="recommended")list.sort((a,b)=>Number(!actionFor(a))-Number(!actionFor(b))||featureOrder.indexOf(a.name)-featureOrder.indexOf(b.name));
   const pageSize=discover?24:30, pages=Math.max(1,Math.ceil(list.length/pageSize));
   state.index=Math.min(state.index,pages-1);
@@ -181,10 +187,13 @@ function renderLibrary() {
     }
     root.append(...list.slice(state.index*pageSize,(state.index+1)*pageSize).map(discover?featureCard:packageRow));
   }else{
-    const message=state.page==="updates"&&!state.data.updates_checked?"Could not check for updates. Refresh to retry.":state.page==="updates"&&!query&&$("category").value==="all"?"No available updates in this repository.":"No matching packages.";
+    const message=hiddenCount&&!$("components").checked?"Matching packages are supporting components.":state.page==="updates"&&!state.data.updates_checked?"Could not check for updates. Refresh to retry.":state.page==="updates"&&!query&&$("category").value==="all"?"No available updates in this repository.":"No matching packages.";
     const empty=node("div",undefined,"empty");empty.append(node("strong",message));
-    if(state.page!=="updates"||query||$("category").value!=="all")empty.append(button("Reset filters",()=>{
-      $("search").value="";$("category").value="all";state.filter="all";state.index=0;
+    if(hiddenCount&&!$("components").checked)empty.append(button("Show "+hiddenCount+" supporting packages",()=>{
+      $("components").checked=true;state.index=0;renderLibrary();
+    }));
+    else if(state.page!=="updates"||query||$("category").value!=="all")empty.append(button("Reset filters",()=>{
+      $("search").value="";$("category").value="all";$("components").checked=false;state.filter="all";state.index=0;
       for(const b of $("filters").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.filter==="all"));
       renderLibrary();
     }));
@@ -193,9 +202,9 @@ function renderLibrary() {
   root.setAttribute("aria-busy","false");
   $("search-clear").hidden=!query;
   $("browse-more").hidden=!discover;
-  $("result-count").textContent=list.length+(list.length===1?" package":" packages");
+  $("result-count").textContent=list.length+(list.length===1?" package":" packages")+(!$("components").checked&&hiddenCount?" · "+hiddenCount+" supporting hidden":"");
   $("library-title").textContent=query&&state.page==="packages"?"Search results":({packages:"Discover",all:"All packages",installed:"Installed",updates:"Updates"})[state.page]||"Software";
-  $("library-description").textContent=query&&state.page==="packages"?"Results from the full package catalog.":({packages:"Recommended packages for this router.",all:"Browse packages, libraries and drivers from the selected repository.",installed:"Packages currently installed on this router.",updates:"Newer versions confirmed by APK."})[state.page]||"";
+  $("library-description").textContent=query&&state.page==="packages"?"Software matches. Include supporting packages if needed.":({packages:"Recommended packages for this router.",all:"Browse software and optional hardware support. Dependencies are automatic.",installed:"Packages currently installed on this router.",updates:"Newer versions confirmed by APK."})[state.page]||"";
   $("pagination").hidden=pages===1;
   $("page-count").textContent="Page "+(state.index+1)+" of "+pages;
   $("prev").disabled=state.index===0;$("next").disabled=state.index===pages-1;
@@ -219,7 +228,9 @@ function showDetails(name) {
   $("detail-title").textContent=packageName(p);
   const body=$("detail-content"), dl=node("dl",undefined,"identity");
   for(const [k,v] of [["Package",name],["Installed",p.installed||"Not installed"],["Feed version",p.available?p.version:"Not in feed"],["Package installed size",bytes(p.size)],["Package download",bytes(p.download)],["Architecture",p.arch||"Unknown"],["License",p.license||"Unknown"]])dl.append(node("dt",k),node("dd",v));
+  if(p.installed&&p.requested!==null&&p.requested!==undefined)dl.append(node("dt","APK world"),node("dd",p.requested?"Requested (may be a firmware default)":"Not explicitly requested"));
   body.replaceChildren(node("p",featured[name]?.description||p.description||"No description supplied."),dl,node("p","Sizes exclude dependencies. Review the resolved installation plan for the combined estimate.","muted"));
+  if(role(name).component)body.append(node("p","This is a supporting package. Normally, select the software that needs it instead. APK installs required components automatically.","notice"));
   if(featured[name]?.note)body.append(node("p",featured[name].note,"notice"));
   if(name==="luci-app-adblock-fast"&&!p.installed){
     const tools=["gawk","grep","sed","coreutils-sort"].filter(n=>actionFor(find(n))==="install"&&!state.selected.has(n));
@@ -233,14 +244,32 @@ function showDetails(name) {
       body.append(add);
     }
   }
-  if(p.depends?.length){const deps=node("ul",undefined,"dependencies");for(const dep of p.depends)deps.append(node("li",dep));body.append(node("h3","Direct dependencies"),deps);}
+  const declared=p.available?p.depends:p.installed_depends;
+  if(declared?.length){
+    const section=node("details"),deps=node("ul",undefined,"dependencies");
+    for(const dep of declared){
+      const target=dependencyName(dep), item=node("li");
+      if(target&&find(target)){
+        const link=button(dep,()=>showDetails(target),"quiet");item.append(link);
+        if(find(target).installed)item.append(node("small"," · installed"));
+      }else item.textContent=dep;
+      deps.append(item);
+    }
+    section.append(node("summary","Declared dependencies ("+declared.length+")"),deps,node("p","APK resolves version constraints, providers and indirect dependencies during review.","muted"));
+    body.append(section);
+  }
+  if(role(name).referencedBy.length){
+    const section=node("details"),list=node("ul",undefined,"dependencies");
+    for(const target of role(name).referencedBy){const item=node("li");item.append(button(packageName(find(target)),()=>showDetails(target),"quiet"));list.append(item);}
+    section.append(node("summary","Referenced by ("+role(name).referencedBy.length+")"),list,node("p","Direct named references in the catalog, not a complete solver result.","muted"));body.append(section);
+  }
   const actions=node("div",undefined,"action-row");
   try{const u=new URL(p.url);if(["https:","http:"].includes(u.protocol)){const a=node("a","Project website ↗","button secondary");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";actions.append(a);}}catch{}
-  if(actionFor(p)){const b=button(state.selected.has(name)?"Remove from queue":"Add to queue",()=>{$("details").close();selectPackage(name);},"primary");b.disabled=!allowed();actions.append(b);}
-  body.append(actions);if(!$("details").open)$("details").showModal();
+  if(actionFor(p)){const b=button(state.selected.has(name)?"Remove from queue":role(name).component?"Queue component explicitly":"Add to queue",()=>{$("details").close();selectPackage(name);},"primary");b.disabled=!allowed();actions.append(b);}
+  body.append(actions);if(!$("details").open)$("details").showModal();else $("close-details").focus();
 }
 function applyCatalog(data) {
-  state.data=data;state.online=data.connected;state.job=data.job||null;
+  state.data=data;roles=packageRoles(data.packages);state.online=data.connected;state.job=data.job||null;
   if(state.pending && state.job?.preview_id===state.pending)setPending(null);
   if(!state.restored){const saved=read("queue:"+token,[]);if(Array.isArray(saved))for(const item of saved)if(Array.isArray(item)&&item.length===2&&actionFor(find(item[0]))===item[1])state.selected.set(...item);state.restored=true;}
   for(const [name,action] of state.selected)if(actionFor(find(name))!==action)state.selected.delete(name);
@@ -288,13 +317,19 @@ function renderTransaction() {
     const summary=node("div",undefined,"plan-summary");
     for(const [k,v] of [["Operations",plan.changes.length],["Estimated installed size",bytes(plan.size)],["Free storage",bytes(plan.storage?.free)]]){const cell=node("div");cell.append(node("span",k),node("strong",v));summary.append(cell);}
     content.append(summary,node("p","Estimate includes full installed sizes, not the net storage difference. Plan expires at "+time(plan.expires_at)+".","muted"));
-    for(const [label,items] of [["Selected packages",plan.changes.filter(c=>c.requested)],["Required dependency changes",plan.changes.filter(c=>!c.requested)]]){
+    const selected=plan.changes.filter(c=>c.requested), dependencies=plan.changes.filter(c=>!c.requested);
+    content.append(node("p",selected.length+" selected · "+dependencies.length+" automatic dependency changes. Shared dependencies are counted once.","muted"));
+    for(const [label,items] of [["Selected packages",selected],["Required dependency changes",dependencies]]){
       if(!items.length)continue;
-      content.append(node("h3",label+" ("+items.length+")","change-heading"));
+      const automatic=label==="Required dependency changes";
+      const group=automatic?node("details",undefined,"dependency-plan"):node("section");
+      const subtotal=items.reduce((sum,item)=>sum+item.size,0);
+      group.append(node(automatic?"summary":"h3",label+" ("+items.length+") · "+bytes(subtotal),"change-heading"));
+      content.append(group);
       for(const change of items){
         const row=node("div",undefined,"change-row");const name=node("div");
         name.append(node("code",change.name),node("small",change.version));
-        row.append(node("strong",change.action==="Installing"?"Install":"Update"),name,node("span",bytes(change.size),"muted"));content.append(row);
+        row.append(node("strong",change.action==="Installing"?"Install":"Update"),name,node("span",bytes(change.size),"muted"));group.append(row);
       }
     }
     logView(content,plan.output);
@@ -401,7 +436,7 @@ $("return-library").addEventListener("click",()=>route("packages",true));
 $("search-clear").addEventListener("click",()=>{$("search").value="";state.index=0;renderLibrary();$("search").focus();});
 $("nav").addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(b)route(b.dataset.page,true);});
 $("filters").addEventListener("click",e=>{const b=e.target.closest("[data-filter]");if(!b)return;state.filter=b.dataset.filter;state.index=0;for(const f of $("filters").querySelectorAll("button"))f.setAttribute("aria-pressed",String(f===b));renderLibrary();});
-for(const id of ["search","category","sort"])$(id).addEventListener(id==="search"?"input":"change",()=>{state.index=0;renderLibrary();});
+for(const id of ["search","category","sort","components"])$(id).addEventListener(id==="search"?"input":"change",()=>{state.index=0;renderLibrary();});
 for(const [id,n] of [["prev",-1],["next",1]])$(id).addEventListener("click",()=>{state.index+=n;renderLibrary();$("library-title").scrollIntoView({block:"nearest"});});
 $("clear").addEventListener("click",()=>{if(allowed()){state.selected.clear();saveQueue();renderLibrary();}});
 $("review").addEventListener("click",review);

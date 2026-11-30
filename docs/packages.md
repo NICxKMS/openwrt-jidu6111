@@ -32,12 +32,16 @@ The browser workspace provides:
 | View | Purpose |
 | --- | --- |
 | Discover | Recommended networking features, with search across the package catalog |
-| All packages | Full package catalog with categories, search and availability filters |
+| All packages | Software catalog with categories, search, availability and an explicit supporting-package filter |
 | Installed | Packages reported by the connected router |
 | Updates | Review one explicitly selected newer version confirmed by native APK |
 | Activity | Review exact versions and dependencies, confirm, follow results and inspect session history |
 | Backup | Export requested package names and preview restoration |
 | Router | Last checked device identity, repository, memory and writable storage |
+
+Select user-facing software rather than its libraries or service components. Supporting packages (including named dependencies and common internal package families) are hidden by default. Enable **Show supporting packages** to inspect them or explicitly queue a component when necessary. Useful standalone hardware drivers and diagnostics remain visible. The classification is a browsing heuristic, not an APK solver. Direct named references do not resolve virtual providers or version constraints. Installed package details distinguish APK world entries (which include firmware defaults) from packages not explicitly requested, when the world list is readable.
+
+APK resolves direct, transitive and shared dependencies once for the complete selection. Review separates requested changes from automatic dependency changes, with counts and full installed-size estimates for each. Already satisfied dependencies do not appear as new operations. A supporting package may also be intentionally requested through the advanced view; the installer does not automatically remove or alter those requests.
 
 Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
 

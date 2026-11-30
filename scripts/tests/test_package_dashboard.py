@@ -62,6 +62,38 @@ class PackageDashboardTests(unittest.TestCase):
         htop = next(pkg for pkg in self.dashboard.catalog()["packages"] if pkg["name"] == "htop")
         self.assertFalse(htop["update_available"])
 
+    def test_world_metadata_distinguishes_requested_and_supporting_packages(self):
+        self.installed.update({
+            "htop": {"version": "1.0-r1", "depends": ["libc"]},
+            "libc": {"version": "1"},
+        })
+        self.dashboard.profile = lambda: ["htop"]
+        self.dashboard.sync()
+        packages = {p["name"]: p for p in self.dashboard.catalog()["packages"]}
+        self.assertTrue(packages["htop"]["requested"])
+        self.assertFalse(packages["libc"]["requested"])
+        self.assertEqual(packages["htop"]["installed_depends"], ["libc"])
+        self.dashboard.profile = lambda: (_ for _ in ()).throw(OSError("unavailable"))
+        self.dashboard.sync()
+        self.assertTrue(all(p["requested"] is None for p in self.dashboard.catalog()["packages"]))
+
+    def test_review_counts_shared_dependencies_once_and_rejects_duplicate_actions(self):
+        self.available.update({
+            "nano": {"version": "1", "installed-size": 20},
+            "libc": {"version": "1", "installed-size": 30},
+            "libhelper": {"version": "1", "installed-size": 10},
+        })
+        self.free = 160
+        self.plan = ("(1/4) Installing libc (1)\n(2/4) Installing libhelper (1)\n"
+                     "(3/4) Installing htop (1.0-r1)\n(4/4) Installing nano (1)\n")
+        status, body = self.dashboard.review({"names": ["htop", "nano"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["size"], 160)
+        self.assertEqual({c["name"] for c in body["changes"] if not c["requested"]},
+                         {"libc", "libhelper"})
+        self.plan += "(5/5) Installing libc (1)\n"
+        self.assertEqual(self.dashboard.review({"names": ["htop", "nano"]})[0], 422)
+
     def test_rejects_preview_when_package_will_not_fit(self):
         self.free = 99
         status, body = self.dashboard.review({"names": ["htop"]})

@@ -55,11 +55,12 @@
     </div>
     <div class="filter-row">
       <div id="filters" class="filters" aria-label="Package availability"><button data-filter="all" aria-pressed="true">All</button><button data-filter="available" aria-pressed="false">Not installed</button><button data-filter="installed" aria-pressed="false">Installed</button></div>
+      <label class="components-toggle"><input type="checkbox" id="components"> Show supporting packages</label>
       <span id="result-count" role="status"></span>
     </div>
     <div id="package-list" aria-busy="true"><p class="empty">Reading software catalog…</p></div>
     <div class="pagination" id="pagination" hidden><button id="prev" class="button secondary">Previous</button><span id="page-count"></span><button id="next" class="button secondary">Next</button></div>
-    <div id="browse-more" class="browse-more" hidden><div><strong>Full package catalog</strong><p>Includes libraries, drivers and command-line utilities.</p></div><button id="browse-all" class="button secondary">Browse all packages →</button></div>
+    <div id="browse-more" class="browse-more" hidden><div><strong>Full package catalog</strong><p>Browse optional tools and hardware support. Supporting packages can be shown separately.</p></div><button id="browse-all" class="button secondary">Browse all packages →</button></div>
   </section>
   <section id="overview" hidden>
     <div class="heading"><div><h1>Router details</h1><p>Last checked device information and repository compatibility.</p></div><a id="luci" class="button secondary" target="_blank" rel="noopener noreferrer" hidden>Open LuCI ↗</a></div>
@@ -86,6 +87,6 @@
 </main>
 <div class="selection-bar" id="selection" hidden><div class="selection-inner"><div><strong id="selection-count">0 selected</strong><span id="selection-hint"></span></div><button id="show-selection" class="button secondary">View queue</button><button id="clear" class="button quiet">Clear</button><button id="review" class="button primary">Review &amp; install →</button></div></div>
 <dialog id="details" aria-labelledby="detail-title"><div class="dialog-header"><p class="eyebrow">Software details</p><button id="close-details" class="button quiet" aria-label="Close details">Close ×</button></div><h2 id="detail-title"></h2><div id="detail-content"></div></dialog>
-<dialog id="queue-dialog" aria-labelledby="queue-heading"><div class="dialog-header"><p class="eyebrow">Your selection</p><button id="close-queue" class="button quiet" aria-label="Close queue">Close ×</button></div><h2 id="queue-heading">Selected packages</h2><p class="muted">Nothing will be installed until you confirm the resolved plan.</p><div id="queue-items"></div><div class="action-row"><button id="queue-review" class="button primary">Review &amp; install →</button></div></dialog>
+<dialog id="queue-dialog" aria-labelledby="queue-heading"><div class="dialog-header"><p class="eyebrow">Your selection</p><button id="close-queue" class="button quiet" aria-label="Close queue">Close ×</button></div><h2 id="queue-heading">Selected packages</h2><p class="muted">Select the software you want. Required packages are resolved automatically during review.</p><div id="queue-items"></div><div class="action-row"><button id="queue-review" class="button primary">Review &amp; install →</button></div></dialog>
 </body>
 </html>

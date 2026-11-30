@@ -78,3 +78,34 @@ export function actionFor(pkg) {
   if (!pkg.installed) return "install";
   return pkg.update_available ? "update" : null;
 }
+
+
+// Classification is a presentation policy, not an APK dependency solver.
+// Explicitly useful hardware drivers and CLI tools remain discoverable.
+const directTools = new Set([
+  "iperf3","ip-full","blkid","fdisk","dosfstools","nano","tcpdump-mini","ethtool","lsusb",
+  "kmod-tun","kmod-fs-ntfs3","kmod-usb-net-asix-ax88179","kmod-usb-net-rtl8152",
+  "kmod-usb-storage-extras","collectd-mod-ping","collectd-mod-thermal"
+]);
+export function dependencyName(expression) {
+  if (typeof expression !== "string" || expression.startsWith("!")) return null;
+  return expression.match(/^([A-Za-z0-9][A-Za-z0-9_.+-]*)(?=[<>=~@]|$)/)?.[1] || null;
+}
+export function packageRoles(packages) {
+  const names = new Set(packages.map(p=>p.name)), reverse = new Map();
+  for (const p of packages) {
+    // Use both known versions, but do not resolve virtual provides or constraints.
+    for (const expr of [...(p.depends||[]),...(p.installed_depends||[])]) {
+      const name=dependencyName(expr);
+      if(!name || name===p.name || !names.has(name))continue;
+      if(!reverse.has(name))reverse.set(name,new Set());
+      reverse.get(name).add(p.name);
+    }
+  }
+  return new Map(packages.map(p=>{
+    const referencedBy=[...(reverse.get(p.name)||[])].sort();
+    const direct=Object.hasOwn(featured,p.name)||/^luci-(app|proto)-/.test(p.name)||directTools.has(p.name);
+    const component=!direct&&(p.name==="kernel"||/^(lib|kmod-|luci-(lib|i18n|theme)-|rpcd-mod-|ucode-mod-|collectd-mod-)/.test(p.name)||referencedBy.length>0);
+    return [p.name,{component,referencedBy}];
+  }));
+}

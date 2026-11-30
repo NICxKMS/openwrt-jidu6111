@@ -13,19 +13,25 @@ from package_transactions import PackageSession
 installed = {"kernel": {"version": "6.18.65~fixture-r1"}, "htop": {"version": "1.0-r1"}}
 available = {
     "luci-app-sqm": {"version": "1.7-r1", "description": "Smart queue management", "installed-size": 100000, "depends": ["tc-full"]},
-    "tc-full": {"version": "1.0-r1", "installed-size": 20000},
+    "tc-full": {"version": "1.0-r1", "installed-size": 20000, "depends": ["fixture-034"]},
     "htop": {"version": "2.0-r1", "installed-size": 120000},
     "luci-app-nicx-telemetry": {"version": "1.0-r1", "installed-size": 50000},
     "luci-app-adblock-fast": {"version": "1.0-r1", "installed-size": 60000},
     "luci-proto-wireguard": {"version": "1.0-r1", "installed-size": 30000},
     **{f"fixture-{i:03}": {"version": "1.0-r1", "installed-size": 1024*i, "description": "Synthetic test package"} for i in range(35)},
 }
+available["fixture-001"]["depends"] = ["fixture-034"]
+requested = {"htop"}
+
 def remote(args, **kwargs):
     if args[0] == "sh":
         return subprocess.CompletedProcess(args, 0, "<\n")
     names = [arg.split("=",1)[0] for arg in args[args.index("--")+1:]]
-    if "luci-app-sqm" in names and "tc-full" not in installed:
-        names.append("tc-full")
+    roots = list(names)
+    for name in names:
+        for dep in available[name].get("depends", []):
+            if dep not in names and dep not in installed:
+                names.append(dep)
     lines = []
     for i, name in enumerate(names,1):
         version = available[name]["version"]
@@ -38,6 +44,7 @@ def remote(args, **kwargs):
             time.sleep(.15)
         for name in names:
             installed[name] = {"version": available[name]["version"]}
+        requested.update(roots)
         return 0
     return subprocess.CompletedProcess(args,0,output)
 
@@ -45,7 +52,7 @@ engine = PackageSession("192.0.2.1", installed["kernel"]["version"], installed, 
                    {"luci-app-sqm": "SQM with CAKE", "htop": "Process monitor", "luci-app-nicx-telemetry": "Nicx Router Monitor"},
                    remote, ["apk"], lambda: installed,
                    lambda: {"storage":{"total":128*1024**2,"free":80*1024**2},"memory":{"available":144*1024**2}},
-                   feed_label="Development v1.0.0-dev.1", profile=lambda: list(installed),
+                   feed_label="Development v1.0.0-dev.1", profile=lambda: sorted(requested),
                    identity={"board":"jiorouter,ax6000-jidu6111","target":"qualcommbe/ipq95xx","architecture":"aarch64_cortex-a53","build_id":"synthetic-test","radio":"dual-band"})
 with ThreadingHTTPServer(("127.0.0.1",0),partial(RequestHandler,dashboard=engine,token="a"*32)) as server:
     print(f"http://127.0.0.1:{server.server_port}/#{'a'*32}",flush=True)
