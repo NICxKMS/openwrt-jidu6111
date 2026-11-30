@@ -45,7 +45,7 @@ iw dev
 logread
 ```
 
-Compare interrupt and interface counters over a known interval rather than using cumulative counts as rates. Inspect RX queue steering settings and Wi-Fi station counters for the actual configured interfaces. Sanitize logs, network identifiers, addresses and configuration before publishing results. Follow the [kernel observability contract](observability.md) for interface semantics, advanced diagnostic activation and repeatable performance tests.
+Compare interrupt and interface counters over a known interval rather than using cumulative counts as rates. An all-CPU RPS or effective IRQ mask does not establish that interrupts or packet work are actually distributed. The pinned native steering implementation considers physical devices and their IRQ/NAPI topology; bridge and IFB masks can legitimately remain zero. Compare actual per-core IRQ/softirq deltas and CPU time during equal wired, wireless and CAKE workloads before changing affinity. Test one setting at a time and restore its prior value if throughput, latency, errors or thermal behavior regress. Do not enable an extra affinity daemon or blanket masks without a measured benefit. Compare zram physical allocator usage against logical swap occupancy, and keep the existing governor and swap defaults until representative pressure/load measurements justify a change. Inspect RX queue steering settings and Wi-Fi station counters for the actual configured interfaces. Sanitize logs, network identifiers, addresses and configuration before publishing results. Follow the [kernel observability contract](observability.md) for interface semantics, advanced diagnostic activation and repeatable performance tests.
 
 ## Stable evidence
 

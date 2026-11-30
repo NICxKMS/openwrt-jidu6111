@@ -72,6 +72,10 @@ The build-space guard checks free space and available inodes during compilation.
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
 
+Measured WSL validation on 2026-11-30 (eight jobs, shared download cache): the initial efficient observability build took 32m 17.77s, while a descendant containing only host-side tooling and documentation changes took 1m 45.86s using the same retained native workspace. The latter included new images, a signed feed, and an archived SDK; the resolved kernel configuration and base package inventories were identical and independently verified. This demonstrates compatible incremental reuse, not a cold-build speedup or a guarantee for kernel/recipe changes. The reported GNU time maximum RSS is per-process/child maximum, not total parallel-build RAM. Keep eight jobs unless equivalent cold/warm benchmarks on the same host justify a different setting.
+
+Host-only SDK-builder changes run repository/native tests in CI without re-preparing the canonical firmware sources or official compiler. Changes to firmware inputs still receive the full configuration and relevant native-tool/patch checks.
+
 The source refresh checks the sealed checkout, prepares the requested source pin independently, applies downstream patches and compares effective Git trees by content and mode. The cleanup level depends on the changed inputs:
 
 | Change | Cleanup policy |
