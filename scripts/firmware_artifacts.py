@@ -114,6 +114,22 @@ def validate_sqm_feed(packages, installed):
         raise ValueError("Optional SQM/autorate packages unexpectedly installed: " + ", ".join(sorted(bundled)))
 
 
+# Runtime dependencies declared by the independently released monitor pair.
+# Keep this contract aligned with its package recipes, without importing them.
+MONITOR_DEPENDENCIES = ("curl", "ca-bundle", "jshn", "jsonfilter", "ubus",
+                        "uci", "rpcd", "coreutils-stat", "luci-base")
+MONITOR_PACKAGES = frozenset(("nicx-telemetry", "luci-app-nicx-telemetry"))
+
+
+def validate_monitor_feed(packages, installed):
+    available = {package["name"] for package in packages}
+    if missing := set(MONITOR_DEPENDENCIES) - available:
+        raise ValueError("Missing signed monitor runtime dependencies: " + ", ".join(sorted(missing)))
+    if bundled := MONITOR_PACKAGES & (available | installed.keys()):
+        raise ValueError("Independent monitor APKs must not be built into firmware or feed: "
+                         + ", ".join(sorted(bundled)))
+
+
 def verify_simulated_inventory(output, required):
     """Check concrete installs from APK's empty-root simulation, not virtual provides."""
     selected = dict(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$',
@@ -125,14 +141,14 @@ def verify_simulated_inventory(output, required):
                          + ", ".join(missing))
 
 
-def verify_sqm_dependencies(apk, root, index, architecture, installed):
-    """Resolve the optional stack offline, preserving every base package version."""
+def verify_optional_dependencies(apk, root, index, architecture, installed):
+    """Resolve SQM and monitor prerequisites offline without replacing base packages."""
     options = (apk, '--root', root, '--keys-dir', 'etc/apk/keys',
                '--arch', architecture, '--repositories-file', '/dev/null',
                '--no-network', '--no-scripts', '--usermode', '--progress=no')
     command(*options, 'add', '--initdb')
     constraints = [f'{name}={version}' for name, (version, _) in sorted(installed.items())]
-    requested = ('luci-app-sqm', 'tc-tiny', 'bash', 'fping')
+    requested = ('luci-app-sqm', 'tc-tiny', 'bash', 'fping', *MONITOR_DEPENDENCIES)
     output = command(*options, '--repository', index.as_uri(), 'add', '--simulate',
                      *constraints, *requested, text=True)
     verify_simulated_inventory(output, dict.fromkeys(requested) |
@@ -363,6 +379,7 @@ def check_build(apk, folder, images, archive, commit):
         packages = json.loads(command(apk, 'adbdump', '--format', 'json', index))['packages']
         validate_index(packages, kernel, architecture)
         validate_sqm_feed(packages, installed["dual-band"])
+        validate_monitor_feed(packages, installed["dual-band"])
         regenerated = staging / 'regenerated.adb'
         command(*apk_verify, 'mkndx', '--output', regenerated, *apk_paths)
         regenerated_packages = json.loads(command(apk, 'adbdump', '--format', 'json', regenerated))['packages']
@@ -373,7 +390,7 @@ def check_build(apk, folder, images, archive, commit):
                          if (name, version, arch) not in available)
         if missing:
             raise ValueError(f'Installed packages missing from the signed feed: {", ".join(missing)}')
-        verify_sqm_dependencies(apk, staging, index, architecture, installed['dual-band'])
+        verify_optional_dependencies(apk, staging, index, architecture, installed['dual-band'])
     return identity, installed
 
 

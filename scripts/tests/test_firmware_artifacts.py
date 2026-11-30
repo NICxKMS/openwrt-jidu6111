@@ -10,7 +10,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed, verify_simulated_inventory, verify_sqm_dependencies
+from firmware_artifacts import embedded_kernel_capabilities, installed_packages, sysupgrade_metadata, validate_index, validate_sqm_feed, validate_monitor_feed, MONITOR_DEPENDENCIES, verify_simulated_inventory, verify_optional_dependencies
 from kernel_capabilities import REQUIRED
 
 
@@ -44,15 +44,27 @@ class FirmwareArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpectedly installed: bash"):
             validate_sqm_feed(packages, {"bash": ("1", "aarch64_cortex-a53")})
 
-    def test_sqm_solver_is_offline_and_preserves_base_versions(self):
+    def test_monitor_dependencies_present_without_duplicate_monitor_ownership(self):
+        packages = [{"name": name} for name in MONITOR_DEPENDENCIES]
+        validate_monitor_feed(packages, {})
+        with self.assertRaisesRegex(ValueError, "coreutils-stat"):
+            validate_monitor_feed([p for p in packages if p["name"] != "coreutils-stat"], {})
+        for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "Independent monitor APKs"):
+                    validate_monitor_feed(packages + [{"name": name}], {})
+                with self.assertRaisesRegex(ValueError, "Independent monitor APKs"):
+                    validate_monitor_feed(packages, {name: ("1", "noarch")})
+
+    def test_optional_dependency_solver_is_offline_and_preserves_base_versions(self):
         from unittest.mock import patch
-        output = "\n".join(
-            f"({i}/6) Installing {name} ({version})"
-            for i, (name, version) in enumerate(
-                [("kernel", "6.18.65~abcd-r1"), ("libc", "1.2.6-r5"),
-                 ("luci-app-sqm", "1"), ("tc-tiny", "1"), ("bash", "1"), ("fping", "1")], 1))
+        requested = ("luci-app-sqm", "tc-tiny", "bash", "fping", *MONITOR_DEPENDENCIES)
+        entries = [("kernel", "6.18.65~abcd-r1"), ("libc", "1.2.6-r5"),
+                   *((name, "1") for name in requested)]
+        output = "\n".join(f"({i}/{len(entries)}) Installing {name} ({version})"
+                           for i, (name, version) in enumerate(entries, 1))
         with patch("firmware_artifacts.command", return_value=output) as command:
-            verify_sqm_dependencies("apk", Path("/tmp/root"), Path("/tmp/feed/packages.adb"),
+            verify_optional_dependencies("apk", Path("/tmp/root"), Path("/tmp/feed/packages.adb"),
                                     "aarch64_cortex-a53", {"kernel": ("6.18.65~abcd-r1", "aarch64_cortex-a53"),
                                                            "libc": ("1.2.6-r5", "aarch64_cortex-a53")})
         initialize, solve = [call.args for call in command.call_args_list]
@@ -62,7 +74,7 @@ class FirmwareArtifactTests(unittest.TestCase):
         self.assertIn("--simulate", solve)
         self.assertIn("kernel=6.18.65~abcd-r1", solve)
         self.assertIn("libc=1.2.6-r5", solve)
-        self.assertEqual(solve[-4:], ("luci-app-sqm", "tc-tiny", "bash", "fping"))
+        self.assertEqual(solve[-len(requested):], requested)
 
     def test_simulation_rejects_virtual_replacements_and_wrong_versions(self):
         required = {"kernel": "6.18.65~abcd-r1", "dnsmasq": None, "controller": "1"}
