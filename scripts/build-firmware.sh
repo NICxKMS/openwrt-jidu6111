@@ -226,8 +226,9 @@ elif [[ $previous_commit != "$commit" ]]; then
     git -C "$source" switch --quiet --detach --no-overwrite-ignore "$commit"
 fi
 
-# Current tooling can also build the already published Development source.
-collector="$project/scripts/firmware_artifacts.py"
+# The artifact contract belongs to the selected source, not the mutable launcher checkout.
+collector="$source/scripts/firmware_artifacts.py"
+[[ -f $collector ]] || fail 'Selected source has no artifact collector.'
 openwrt="$source/openwrt"
 "${guard[@]}" make -C "$source" source
 if [[ ! -f $workspace/prepared ]]; then
