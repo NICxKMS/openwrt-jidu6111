@@ -2,7 +2,7 @@
 
 The firmware combines an immutable OpenWrt source pin with the repository overlay, pinned feeds and device-specific files. This guide describes the modifications selected by the Version 1 source configuration. A patch describes intended behavior; it does not establish that every hardware scenario has passed testing.
 
-The [machine-readable inventory](../sources/patches.json) is authoritative for patch paths, identifiers, provenance and explicit dependencies. Run `make patch-report` to check the inventory and print content digests. The [platform guide](../sources/jidu6111-driver-audit.md) records upstream references and integration boundaries.
+The [machine-readable inventory](../sources/patches.json) is authoritative for patch paths, identifiers, provenance and explicit dependencies. Run `make patch-report` to check the local inventory, dependency order, diff structure and recorded commit headers where present, and print content digests. This is not an upstream provenance or equivalence check; verify referenced upstream changes separately. The [platform guide](../sources/jidu6111-driver-audit.md) records upstream references and integration boundaries.
 
 ## Source composition
 

@@ -34,6 +34,6 @@ The ath11k configuration uses bounded RX ring sizing and private RXDMA page-frag
 
 ## Verification
 
-Run `make patch-report` to verify inventory and provenance. Review patches against the pinned kernel, backport interfaces, actual device-tree bindings and board-data licenses. Inspect partial initialization, DMA ownership, IRQ lifecycle, reset, teardown, memory accounting and error paths. Keep performance claims tied to representative router measurements.
+Run `make patch-report` to validate the local patch inventory, dependency order, diff structure, content digests and recorded commit headers where present. It does not establish upstream provenance, merge status or patch equivalence. Review the actual upstream changes and compare their effective content separately. Review patches against the pinned kernel, backport interfaces, actual device-tree bindings and board-data licenses. Inspect partial initialization, DMA ownership, IRQ lifecycle, reset, teardown, memory accounting and error paths. Keep performance claims tied to representative router measurements.
 
 Use [hardware testing](../docs/hardware-testing.md) for Ethernet, Wi-Fi, WAN/WAN6, packet steering, SQM, memory, reconnects and recovery. A successfully prepared patch or compiled image is not proof of runtime stability.
