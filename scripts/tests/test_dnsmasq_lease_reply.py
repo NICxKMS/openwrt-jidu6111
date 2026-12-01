@@ -24,6 +24,7 @@ class LeaseReplyTests(unittest.TestCase):
             self.skipTest("Prepared dnsmasq and libubox sources required")
         self.libubox = Path(libubox)
         self.code = (Path(dnsmasq) / "src/ubus.c").read_text()
+        self.util = (Path(dnsmasq) / "src/util.c").read_text()
 
     def test_failed_nest_and_recovery(self):
         code = self.code
@@ -111,12 +112,17 @@ int main(void) {
         policy_start = code.index("enum {\n  ADD_LEASE_IP,")
         policy_end = code.index("static int ubus_handle_add_lease(", policy_start)
         policies = code[policy_start:policy_end]
+        parse = self.util[self.util.index("int parse_hex("):self.util.index("\n/* return 0 for no match")]
+        identity_start = code.index("static int ubus_parse_lease_hex(")
+        identity_end = code.index("\n}\n", identity_start) + 3
+        policies += parse + code[identity_start:identity_end]
         helper_start = code.find("static int ubus_lease_request_complete(")
         if helper_start >= 0:
             helper_end = code.index("\n}\n", helper_start) + 3
             policies += code[helper_start:helper_end]
         # Compile the exact handler entry paths through their required-field
-        # checks, replacing only the subsequent mutation path with a sentinel.
+        # checks and add-lease identity validation, replacing only the
+        # subsequent mutation path with a sentinel.
         def prefix(operation, stop):
             start = code.index(f"static int ubus_handle_{operation}_lease(",
                                code.index("static int ubus_parse_lease_hex("))
@@ -127,8 +133,11 @@ int main(void) {
 #include <assert.h>
 #include <arpa/inet.h>
 #include <time.h>
+#include <ctype.h>
+#include <stdio.h>
 #include "blobmsg.h"
 #define DHCP_CHADDR_MAX 16
+#define ARPHRD_ETHER 1
 #define UBUS_STATUS_OK 0
 #define UBUS_STATUS_INVALID_ARGUMENT 2
 #define LOG_ERR 3
@@ -140,7 +149,7 @@ struct ubus_request_data { int unused; };
 struct dhcp_lease { int unused; };
 union all_addr { struct in_addr addr4; struct in6_addr addr6; };
 static time_t dnsmasq_time(void) { return 100; }
-""" + policies + prefix("add", "  ipaddr = blobmsg_get_string") + prefix(
+""" + policies + prefix("add", "  if (hostname && *hostname") + prefix(
             "delete", "  ipaddr = blobmsg_get_string") + r"""
 static void corrupt_last_string(struct blob_buf *b) {
   struct blob_attr *attr, *last = NULL;
@@ -181,6 +190,24 @@ int main(void) {
     assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
   }
   assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, NULL) == UBUS_STATUS_INVALID_ARGUMENT);
+
+  /* A 256-byte ID exceeds read_leases()'s 764-character token limit.
+     The 255-byte boundary must remain accepted, but the next byte
+     must be rejected before allocation or mutation. */
+  char id[3 * 256 + 1];
+  for (int n = 255; n <= 256; n++) {
+    for (int i = 0; i < n; i++)
+      sprintf(id + 3*i, "%02x:", i & 255);
+    id[3*n - 1] = 0;
+    assert(!blob_buf_init(&b, 0));
+    assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
+    assert(!blobmsg_add_string(&b, "mac", "02:00:00:00:00:01"));
+    assert(!blobmsg_add_u32(&b, "expires", 60));
+    assert(!blobmsg_add_string(&b, "client_id", id));
+    assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) ==
+           (n == 255 ? UBUS_STATUS_OK : UBUS_STATUS_INVALID_ARGUMENT));
+  }
+
 
   assert(!blob_buf_init(&b, 0));
   assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
