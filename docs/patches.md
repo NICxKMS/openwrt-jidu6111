@@ -69,7 +69,7 @@ Each row links to the exact repository patch. The catalog includes all **39 inve
 
 | Patch | Purpose |
 | --- | --- |
-| [301-ubus-validate-concrete-lease-identities.patch](../sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch) | Reject wildcard and truncated identities in the new dnsmasq DHCP lease RPC without modifying the request buffer; limit client IDs to the 255-byte lease-file reader boundary. |
+| [301-ubus-validate-concrete-lease-identities.patch](../sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch) | Reject wildcard and truncated identities in the new dnsmasq DHCP lease RPC without modifying the request buffer; limit client IDs to the 255-byte lease-file reader boundary and reject unsafe hostname tokens. |
 | [302-ubus-check-lease-reply-nests.patch](../sources/openwrt/package/network/services/dnsmasq/patches/302-ubus-check-lease-reply-nests.patch) | Return an RPC error when lease reply array or table allocation fails, avoiding an invalid blobmsg cookie. |
 | [303-ubus-reject-malformed-lease-requests.patch](../sources/openwrt/package/network/services/dnsmasq/patches/303-ubus-reject-malformed-lease-requests.patch) | Reject malformed add/delete requests before any lease mutation. |
 | [601-net-udp-keep-DHCP-out-of-GRO.patch](../sources/openwrt/target/linux/generic/hack-6.18/601-net-udp-keep-DHCP-out-of-GRO.patch) | Exclude DHCP traffic from UDP generic receive offload. |

@@ -116,6 +116,10 @@ int main(void) {
         identity_start = code.index("static int ubus_parse_lease_hex(")
         identity_end = code.index("\n}\n", identity_start) + 3
         policies += parse + code[identity_start:identity_end]
+        for signature in ("static int check_name(", "int legal_hostname("):
+            start = self.util.index(signature)
+            end = self.util.index("\n}", start) + 2
+            policies += "\n" + self.util[start:end]
         helper_start = code.find("static int ubus_lease_request_complete(")
         if helper_start >= 0:
             helper_end = code.index("\n}\n", helper_start) + 3
@@ -137,6 +141,8 @@ int main(void) {
 #include <stdio.h>
 #include "blobmsg.h"
 #define DHCP_CHADDR_MAX 16
+#define MAXDNAME 255
+#define MAXLABEL 63
 #define ARPHRD_ETHER 1
 #define UBUS_STATUS_OK 0
 #define UBUS_STATUS_INVALID_ARGUMENT 2
@@ -149,7 +155,7 @@ struct ubus_request_data { int unused; };
 struct dhcp_lease { int unused; };
 union all_addr { struct in_addr addr4; struct in6_addr addr6; };
 static time_t dnsmasq_time(void) { return 100; }
-""" + policies + prefix("add", "  if (hostname && *hostname") + prefix(
+""" + policies + prefix("add", "  for (i = 0; i < hw_len; i++)") + prefix(
             "delete", "  ipaddr = blobmsg_get_string") + r"""
 static void corrupt_last_string(struct blob_buf *b) {
   struct blob_attr *attr, *last = NULL;
@@ -208,6 +214,21 @@ int main(void) {
            (n == 255 ? UBUS_STATUS_OK : UBUS_STATUS_INVALID_ARGUMENT));
   }
 
+
+  /* The legacy validator checks only the first hostname label for
+     permitted characters. The RPC must not persist whitespace or
+     an empty normalized name in the whitespace-delimited lease file. */
+  const char *names[] = {"valid-host", "a.valid.domain", "valid.",
+                         "a.bad name", ".", "a.bad\tname", ""};
+  for (unsigned int i = 0; i < sizeof(names)/sizeof(names[0]); i++) {
+    assert(!blob_buf_init(&b, 0));
+    assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
+    assert(!blobmsg_add_string(&b, "mac", "02:00:00:00:00:01"));
+    assert(!blobmsg_add_u32(&b, "expires", 60));
+    assert(!blobmsg_add_string(&b, "hostname", names[i]));
+    assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) ==
+           (i < 3 || i == 6 ? UBUS_STATUS_OK : UBUS_STATUS_INVALID_ARGUMENT));
+  }
 
   assert(!blob_buf_init(&b, 0));
   assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
