@@ -46,7 +46,7 @@ private storage, and fail before changing a lease for invalid client IDs.
    if (hw_len <= 0)
      {
        my_syslog(LOG_ERR, _("UBus add_lease: invalid MAC address '%s'"), hwaddr);
-@@ -337,10 +360,10 @@
+@@ -337,12 +360,12 @@
  
    if (client_id && *client_id)
      {
@@ -60,3 +60,5 @@ private storage, and fail before changing a lease for invalid client IDs.
 +	  return UBUS_STATUS_INVALID_ARGUMENT;
  	}
      }
+ 
+   if (hostname && *hostname && !legal_hostname((char *)hostname))
