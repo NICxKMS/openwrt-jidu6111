@@ -1,0 +1,28 @@
+Subject: [PATCH] dnsmasq: reject malformed ubus lease requests
+
+blobmsg_parse can fill required fields before returning an error for
+a malformed later attribute. The newly added add_lease and delete_lease
+RPCs must not mutate lease state when parsing fails.
+
+--- a/src/ubus.c
++++ b/src/ubus.c
+@@ -321,7 +321,8 @@
+   (void)req;
+   (void)method;
+ 
+-  blobmsg_parse(add_lease_policy, __ADD_LEASE_MAX, tb, blob_data(msg), blob_len(msg));
++  if (blobmsg_parse(add_lease_policy, __ADD_LEASE_MAX, tb, blob_data(msg), blob_len(msg)))
++    return UBUS_STATUS_INVALID_ARGUMENT;
+ 
+   if (!tb[ADD_LEASE_IP] || !tb[ADD_LEASE_MAC] || !tb[ADD_LEASE_EXPIRES])
+     {
+@@ -484,7 +485,8 @@
+   (void)req;
+   (void)method;
+ 
+-  blobmsg_parse(delete_lease_policy, __DELETE_LEASE_MAX, tb, blob_data(msg), blob_len(msg));
++  if (blobmsg_parse(delete_lease_policy, __DELETE_LEASE_MAX, tb, blob_data(msg), blob_len(msg)))
++    return UBUS_STATUS_INVALID_ARGUMENT;
+ 
+   if (!tb[DELETE_LEASE_IP])
+     return UBUS_STATUS_INVALID_ARGUMENT;

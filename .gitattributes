@@ -2,3 +2,5 @@ sources/feeds/*.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch whitespace=-blank-at-eol,-space-before-tab
+sources/openwrt/package/network/services/dnsmasq/patches/302-ubus-check-lease-reply-nests.patch whitespace=-blank-at-eol,-space-before-tab
+sources/openwrt/package/network/services/dnsmasq/patches/303-ubus-reject-malformed-lease-requests.patch whitespace=-blank-at-eol,-space-before-tab

@@ -1,0 +1,185 @@
+"""Exercise new lease RPC failure paths with the actual pinned libubox."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@unittest.skipUnless(shutil.which("cc"), "Native C compiler required")
+class LeaseReplyTests(unittest.TestCase):
+    def setUp(self):
+        dnsmasq = os.environ.get("JIDU6111_DNSMASQ_SOURCE")
+        libubox = os.environ.get("JIDU6111_LIBUBOX_SOURCE")
+        if not dnsmasq:
+            paths = sorted((ROOT / "openwrt/build_dir").glob("target-*/**/dnsmasq-*/src/ubus.c"))
+            dnsmasq = paths[0].parents[1] if paths else None
+        if not libubox:
+            paths = sorted((ROOT / "openwrt/build_dir").glob("target-*/**/libubox-*/blobmsg.c"))
+            libubox = paths[0].parent if paths else None
+        if not dnsmasq or not libubox:
+            self.skipTest("Prepared dnsmasq and libubox sources required")
+        self.libubox = Path(libubox)
+        self.code = (Path(dnsmasq) / "src/ubus.c").read_text()
+
+    def test_failed_nest_and_recovery(self):
+        code = self.code
+        start = code.index("static int ubus_handle_get_leases(", code.index("static int ubus_parse_lease_hex("))
+        end = code.index("\n}\n", start) + 3
+        program = r"""
+#include <assert.h>
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <time.h>
+#include "blobmsg.h"
+#define DHCP_CHADDR_MAX 16
+#define UBUS_STATUS_OK 0
+#define UBUS_STATUS_UNKNOWN_ERROR 9
+#define CHECK(stmt) do { if (stmt) return UBUS_STATUS_UNKNOWN_ERROR; } while (0)
+struct ubus_context { int unused; };
+struct ubus_object { int unused; };
+struct ubus_request_data { int unused; };
+struct dhcp_lease {
+  struct dhcp_lease *next;
+  struct in_addr addr;
+  int hwaddr_len, clid_len;
+  unsigned char hwaddr[DHCP_CHADDR_MAX], *clid;
+  char *hostname;
+  time_t expires;
+};
+static struct blob_buf b;
+static struct dhcp_lease lease;
+static struct dhcp_lease *leases;
+static int replies;
+static time_t dnsmasq_time(void) { return 100; }
+static struct dhcp_lease *lease_get_all(void) { return leases; }
+static int ubus_send_reply(struct ubus_context *ctx, struct ubus_request_data *req,
+                           struct blob_attr *msg) {
+  (void)ctx; (void)req;
+  assert(msg == b.buf);
+  replies++;
+  return 0;
+}
+static bool refuse_growth(struct blob_buf *buf, int n) {
+  (void)buf; (void)n;
+  return false;
+}
+static void buffer(int capacity) {
+  blob_buf_free(&b);
+  b.buf = calloc(1, capacity);
+  assert(b.buf);
+  b.buflen = capacity;
+  b.grow = refuse_growth;
+}
+""" + code[start:end] + r"""
+int main(void) {
+  /* Init succeeds but there is no room for the reply array. */
+  buffer(sizeof(struct blob_attr));
+  leases = NULL;
+  assert(ubus_handle_get_leases(NULL, NULL, NULL, NULL, NULL) == UBUS_STATUS_UNKNOWN_ERROR);
+  assert(replies == 0);
+
+  /* Measure the exact used bytes after opening an array, then leave
+     no room for its first table. This is real libubox, not a mocked cookie. */
+  buffer(512);
+  assert(blob_buf_init(&b, 0) == 0);
+  assert(blobmsg_open_array(&b, "leases"));
+  int used = (char *)b.head - (char *)b.buf + blob_pad_len(b.head);
+  buffer(used);
+  leases = &lease;
+  lease.expires = 200;
+  assert(inet_pton(AF_INET, "192.0.2.1", &lease.addr) == 1);
+  assert(ubus_handle_get_leases(NULL, NULL, NULL, NULL, NULL) == UBUS_STATUS_UNKNOWN_ERROR);
+  assert(replies == 0);
+
+  /* A subsequent normal request must recover the same buffer even
+     after the table allocation failed and left an open array. */
+  b.grow = NULL;
+  assert(ubus_handle_get_leases(NULL, NULL, NULL, NULL, NULL) == UBUS_STATUS_OK);
+  assert(replies == 1);
+  blob_buf_free(&b);
+  return 0;
+}
+"""
+        self.run_fixture(program)
+
+    def test_malformed_requests_rejected_before_mutation(self):
+        code = self.code
+        policy_start = code.index("enum {\n  ADD_LEASE_IP,")
+        policy_end = code.index("static int ubus_handle_add_lease(", policy_start)
+        policies = code[policy_start:policy_end]
+        # Compile the exact handler entry paths through their required-field
+        # checks, replacing only the subsequent mutation path with a sentinel.
+        def prefix(operation, stop):
+            start = code.index(f"static int ubus_handle_{operation}_lease(",
+                               code.index("static int ubus_parse_lease_hex("))
+            end = code.index(stop, start)
+            return code[start:end] + "  return UBUS_STATUS_OK;\n}\n"
+
+        program = r"""
+#include <assert.h>
+#include <arpa/inet.h>
+#include <time.h>
+#include "blobmsg.h"
+#define DHCP_CHADDR_MAX 16
+#define UBUS_STATUS_OK 0
+#define UBUS_STATUS_INVALID_ARGUMENT 2
+#define LOG_ERR 3
+#define _(s) (s)
+#define my_syslog(...) ((void)0)
+struct ubus_context { int unused; };
+struct ubus_object { int unused; };
+struct ubus_request_data { int unused; };
+struct dhcp_lease { int unused; };
+union all_addr { struct in_addr addr4; struct in6_addr addr6; };
+static time_t dnsmasq_time(void) { return 100; }
+""" + policies + prefix("add", "  ipaddr = blobmsg_get_string") + prefix(
+            "delete", "  ipaddr = blobmsg_get_string") + r"""
+static void corrupt_last_string(struct blob_buf *b) {
+  struct blob_attr *attr, *last = NULL;
+  int rem;
+  blob_for_each_attr(attr, b->head, rem)
+    last = attr;
+  assert(last && blobmsg_data_len(last));
+  char *data = blobmsg_data(last);
+  data[blobmsg_data_len(last) - 1] = 'X';
+}
+int main(void) {
+  struct blob_buf b = {};
+  assert(!blob_buf_init(&b, 0));
+  assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
+  assert(!blobmsg_add_string(&b, "mac", "02:00:00:00:00:01"));
+  assert(!blobmsg_add_u32(&b, "expires", 60));
+  assert(!blobmsg_add_string(&b, "hostname", "fixture"));
+  assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_OK);
+  corrupt_last_string(&b);
+  assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+
+  assert(!blob_buf_init(&b, 0));
+  assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
+  assert(!blobmsg_add_string(&b, "extra", "fixture"));
+  assert(ubus_handle_delete_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_OK);
+  corrupt_last_string(&b);
+  assert(ubus_handle_delete_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+  blob_buf_free(&b);
+  return 0;
+}
+"""
+        self.run_fixture(program)
+
+    def run_fixture(self, program):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "test.c"
+            binary = Path(directory) / "test"
+            source.write_text(program)
+            subprocess.run(["cc", "-std=gnu11", "-O2", "-iquote", str(self.libubox),
+                            str(source), str(self.libubox / "blob.c"), str(self.libubox / "blobmsg.c"),
+                            "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], cwd=directory, check=True, capture_output=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
