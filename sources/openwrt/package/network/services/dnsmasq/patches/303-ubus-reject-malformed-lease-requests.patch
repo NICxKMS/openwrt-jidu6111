@@ -1,27 +1,53 @@
 Subject: [PATCH] dnsmasq: reject malformed ubus lease requests
 
 blobmsg_parse can fill required fields before returning an error for
-a malformed later attribute. The newly added add_lease and delete_lease
-RPCs must not mutate lease state when parsing fails.
+a malformed later attribute, or silently stop on a truncated attribute.
+The new add_lease and delete_lease RPCs must reject incomplete payloads
+and parse errors before mutating lease state.
 
 --- a/src/ubus.c
 +++ b/src/ubus.c
-@@ -321,7 +321,8 @@
+@@ -298,6 +298,22 @@
+   return len;
+ }
+ 
++/* blobmsg_parse() can stop at a truncated attribute and still return
++   success. Require the top-level attributes to consume the entire payload. */
++static int ubus_lease_request_complete(struct blob_attr *msg)
++{
++  struct blob_attr *attr;
++  size_t remaining;
++
++  if (!msg)
++    return 0;
++
++  blob_for_each_attr(attr, msg, remaining)
++    {}
++
++  return remaining == 0;
++}
++
+ static int ubus_handle_add_lease(struct ubus_context *ctx, struct ubus_object *obj,
+ 				  struct ubus_request_data *req, const char *method,
+ 				  struct blob_attr *msg)
+@@ -321,7 +337,9 @@
    (void)req;
    (void)method;
  
 -  blobmsg_parse(add_lease_policy, __ADD_LEASE_MAX, tb, blob_data(msg), blob_len(msg));
-+  if (blobmsg_parse(add_lease_policy, __ADD_LEASE_MAX, tb, blob_data(msg), blob_len(msg)))
++  if (!ubus_lease_request_complete(msg) ||
++      blobmsg_parse(add_lease_policy, __ADD_LEASE_MAX, tb, blob_data(msg), blob_len(msg)))
 +    return UBUS_STATUS_INVALID_ARGUMENT;
  
    if (!tb[ADD_LEASE_IP] || !tb[ADD_LEASE_MAC] || !tb[ADD_LEASE_EXPIRES])
      {
-@@ -484,7 +485,8 @@
+@@ -484,7 +502,9 @@
    (void)req;
    (void)method;
  
 -  blobmsg_parse(delete_lease_policy, __DELETE_LEASE_MAX, tb, blob_data(msg), blob_len(msg));
-+  if (blobmsg_parse(delete_lease_policy, __DELETE_LEASE_MAX, tb, blob_data(msg), blob_len(msg)))
++  if (!ubus_lease_request_complete(msg) ||
++      blobmsg_parse(delete_lease_policy, __DELETE_LEASE_MAX, tb, blob_data(msg), blob_len(msg)))
 +    return UBUS_STATUS_INVALID_ARGUMENT;
  
    if (!tb[DELETE_LEASE_IP])

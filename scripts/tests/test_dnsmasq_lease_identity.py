@@ -26,7 +26,7 @@ class LeaseIdentityTests(unittest.TestCase):
         parse = util[util.index("int parse_hex("):util.index("\n/* return 0 for no match")]
         ubus = (src / "ubus.c").read_text()
         start = ubus.index("static int ubus_parse_lease_hex(")
-        end = ubus.index("\nstatic int ubus_handle_add_lease(", start)
+        end = ubus.index("\n}\n", start) + 3
         wrapper = ubus[start:end]
         program = r"""
 #include <assert.h>

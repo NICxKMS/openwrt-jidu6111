@@ -111,6 +111,10 @@ int main(void) {
         policy_start = code.index("enum {\n  ADD_LEASE_IP,")
         policy_end = code.index("static int ubus_handle_add_lease(", policy_start)
         policies = code[policy_start:policy_end]
+        helper_start = code.find("static int ubus_lease_request_complete(")
+        if helper_start >= 0:
+            helper_end = code.index("\n}\n", helper_start) + 3
+            policies += code[helper_start:helper_end]
         # Compile the exact handler entry paths through their required-field
         # checks, replacing only the subsequent mutation path with a sentinel.
         def prefix(operation, stop):
@@ -147,6 +151,14 @@ static void corrupt_last_string(struct blob_buf *b) {
   char *data = blobmsg_data(last);
   data[blobmsg_data_len(last) - 1] = 'X';
 }
+static void truncate_last_attribute(struct blob_buf *b) {
+  struct blob_attr *attr, *last = NULL;
+  int rem;
+  blob_for_each_attr(attr, b->head, rem)
+    last = attr;
+  assert(last);
+  blob_set_raw_len(last, blob_raw_len(last) + 64);
+}
 int main(void) {
   struct blob_buf b = {};
   assert(!blob_buf_init(&b, 0));
@@ -157,6 +169,18 @@ int main(void) {
   assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_OK);
   corrupt_last_string(&b);
   assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+  truncate_last_attribute(&b);
+  assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+  assert(!blob_buf_init(&b, 0));
+  assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
+  assert(!blobmsg_add_string(&b, "mac", "02:00:00:00:00:01"));
+  assert(!blobmsg_add_u32(&b, "expires", 60));
+  unsigned int original = blob_raw_len(b.head);
+  for (unsigned int n = 1; n < sizeof(struct blob_attr); n++) {
+    blob_set_raw_len(b.head, original + n);
+    assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+  }
+  assert(ubus_handle_add_lease(NULL, NULL, NULL, NULL, NULL) == UBUS_STATUS_INVALID_ARGUMENT);
 
   assert(!blob_buf_init(&b, 0));
   assert(!blobmsg_add_string(&b, "ip", "192.0.2.1"));
@@ -164,6 +188,9 @@ int main(void) {
   assert(ubus_handle_delete_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_OK);
   corrupt_last_string(&b);
   assert(ubus_handle_delete_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+  truncate_last_attribute(&b);
+  assert(ubus_handle_delete_lease(NULL, NULL, NULL, NULL, b.head) == UBUS_STATUS_INVALID_ARGUMENT);
+  assert(ubus_handle_delete_lease(NULL, NULL, NULL, NULL, NULL) == UBUS_STATUS_INVALID_ARGUMENT);
   blob_buf_free(&b);
   return 0;
 }
