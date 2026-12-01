@@ -18,7 +18,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **36 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **37 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -69,6 +69,7 @@ Each row links to the exact repository patch. The catalog includes all **36 inve
 
 | Patch | Purpose |
 | --- | --- |
+| [301-ubus-validate-concrete-lease-identities.patch](../sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch) | Reject wildcard and truncated identities in the new dnsmasq DHCP lease RPC without modifying the request buffer. |
 | [601-net-udp-keep-DHCP-out-of-GRO.patch](../sources/openwrt/target/linux/generic/hack-6.18/601-net-udp-keep-DHCP-out-of-GRO.patch) | Exclude DHCP traffic from UDP generic receive offload. |
 
 ### Wireless userspace: hostapd

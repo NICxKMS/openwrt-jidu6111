@@ -159,7 +159,13 @@ jobs:
         run: >-
           make -C openwrt target/linux/prepare package/system/procd/prepare package/kernel/mac80211/prepare
           package/network/services/hostapd/prepare package/network/utils/iw/prepare
-          package/network/utils/iwinfo/prepare
+          package/network/utils/iwinfo/prepare package/network/services/dnsmasq/prepare
+      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+        name: Test prepared dnsmasq lease parser
+        run: |
+          source=$(find openwrt/build_dir -path '*/dnsmasq-*/src/ubus.c' -print -quit)
+          test -n "$source"
+          JIDU6111_DNSMASQ_SOURCE="$(dirname "$(dirname "$source")")" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_identity.py -v
 
   required:
     name: Required repository checks

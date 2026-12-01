@@ -1,3 +1,4 @@
 sources/feeds/*.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch whitespace=-blank-at-eol,-space-before-tab
+sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch whitespace=-blank-at-eol,-space-before-tab

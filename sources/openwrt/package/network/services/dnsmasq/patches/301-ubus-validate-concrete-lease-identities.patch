@@ -1,0 +1,62 @@
+Subject: [PATCH] dnsmasq: reject wildcard and truncated ubus lease identities
+
+The new lease RPC uses parse_hex(), a mutable configuration parser that
+accepts wildcard bytes without initializing the output and truncates
+long identifiers. Reject wildcard and oversized identities, parse into
+private storage, and fail before changing a lease for invalid client IDs.
+
+--- a/src/ubus.c
++++ b/src/ubus.c
+@@ -275,6 +275,29 @@
+ }
+ 
+ #ifdef HAVE_DHCP
++/* parse_hex() is a config parser: it accepts wildcards, mutates the
++   input and stops at maxlen. Lease identities must be concrete and
++   must not silently truncate or alter the ubus message. */
++static int ubus_parse_lease_hex(const char *input, unsigned char *out,
++                                int maxlen, int *hw_type)
++{
++  char text[3 * 256 + 16];
++  unsigned char bytes[257];
++  int len;
++
++  if (!input || maxlen <= 0 || maxlen > 256 ||
++      strlen(input) >= sizeof(text) || strchr(input, '*'))
++    return -1;
++
++  strcpy(text, input);
++  len = parse_hex(text, bytes, maxlen + 1, NULL, hw_type);
++  if (len <= 0 || len > maxlen)
++    return -1;
++
++  memcpy(out, bytes, len);
++  return len;
++}
++
+ static int ubus_handle_add_lease(struct ubus_context *ctx, struct ubus_object *obj,
+ 				  struct ubus_request_data *req, const char *method,
+ 				  struct blob_attr *msg)
+@@ -325,7 +348,7 @@
+       return UBUS_STATUS_INVALID_ARGUMENT;
+     }
+ 
+-  hw_len = parse_hex((char*)hwaddr, hwaddr_bin, DHCP_CHADDR_MAX, NULL, &hw_type);
++  hw_len = ubus_parse_lease_hex(hwaddr, hwaddr_bin, DHCP_CHADDR_MAX, &hw_type);
+   if (hw_len <= 0)
+     {
+       my_syslog(LOG_ERR, _("UBus add_lease: invalid MAC address '%s'"), hwaddr);
+@@ -337,10 +360,10 @@
+ 
+   if (client_id && *client_id)
+     {
+-      clid_len = parse_hex((char*)client_id, clid_bin, sizeof(clid_bin), NULL, NULL);
++      clid_len = ubus_parse_lease_hex(client_id, clid_bin, sizeof(clid_bin), NULL);
+       if (clid_len < 0)
+ 	{
+-	  my_syslog(LOG_WARNING, _("UBus add_lease: invalid client_id '%s', ignoring"), client_id);
+-	  clid_len = 0;
++	  my_syslog(LOG_ERR, _("UBus add_lease: invalid client_id"));
++	  return UBUS_STATUS_INVALID_ARGUMENT;
+ 	}
+     }
