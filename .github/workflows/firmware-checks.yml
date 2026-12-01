@@ -166,6 +166,12 @@ jobs:
           source=$(find openwrt/build_dir -path '*/dnsmasq-*/src/ubus.c' -print -quit)
           test -n "$source"
           JIDU6111_DNSMASQ_SOURCE="$(dirname "$(dirname "$source")")" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_identity.py -v
+      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+        name: Test prepared ath11k CE crash guard
+        run: |
+          source=$(find openwrt/build_dir -path '*/backports-*/drivers/net/wireless/ath/ath11k/ce.c' -print -quit)
+          test -n "$source"
+          JIDU6111_ATH11K_SOURCE="${source%/drivers/net/wireless/ath/ath11k/ce.c}" python3 -B -m unittest discover -s scripts/tests -p test_ath11k_ce_recovery.py -v
 
   required:
     name: Required repository checks

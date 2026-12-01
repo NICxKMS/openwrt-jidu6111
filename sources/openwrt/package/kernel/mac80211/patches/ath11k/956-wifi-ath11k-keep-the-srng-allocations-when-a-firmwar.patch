@@ -1,4 +1,4 @@
-From 6578c18959a193556fa08007defb5874a1acbc5f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 24 Aug 2026 13:21:10 +0200
 Subject: [PATCH] wifi: ath11k: keep the srng allocations when a firmware
@@ -35,14 +35,19 @@ pointer, and test ATH11K_FLAG_CRASH_FLUSH in ath11k_ce_send() before it
 reaps, so that only the cleanup, which runs in the restart worker or
 after it is cancelled, reaches a cleared ring.
 
-Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+Downstream adaptation: retain the original post-poll CRASH_FLUSH guard
+as well as the new pre-poll guard. A crash can start while polling.
+This closes the newly introduced unchecked interval, not all recovery
+concurrency races.
+
+Original patch tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 
 Fixes: 32be3ca4cf78 ("wifi: ath11k: HAL SRNG: don't deinitialize and re-initialize again")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- drivers/net/wireless/ath/ath11k/ce.c   | 14 +++++++++++---
+ drivers/net/wireless/ath/ath11k/ce.c   | 11 +++++++++++
  drivers/net/wireless/ath/ath11k/core.c |  6 +-----
- 2 files changed, 12 insertions(+), 8 deletions(-)
+ 2 files changed, 12 insertions(+), 5 deletions(-)
 
 --- a/drivers/net/wireless/ath/ath11k/ce.c
 +++ b/drivers/net/wireless/ath/ath11k/ce.c
@@ -71,16 +76,6 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Check if some entries could be regained by handling tx completion if
  	 * the CE has interrupts disabled and the used entries is more than the
  	 * defined usage threshold.
-@@ -740,9 +751,6 @@ int ath11k_ce_send(struct ath11k_base *a
- 			ath11k_ce_poll_send_completed(ab, pipe->pipe_num);
- 	}
- 
--	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
--		return -ESHUTDOWN;
--
- 	spin_lock_bh(&ab->ce.ce_lock);
- 
- 	write_index = pipe->src_ring->write_index;
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
 @@ -2505,15 +2505,11 @@ static int ath11k_core_reconfigure_on_cr
