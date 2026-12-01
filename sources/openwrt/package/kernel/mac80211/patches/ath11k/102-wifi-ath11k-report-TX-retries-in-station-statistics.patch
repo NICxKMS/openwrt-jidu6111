@@ -1,4 +1,4 @@
-From d80d960f54e7deb7811778e126678d21a946ec48 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 17 Oct 2026 04:04:06 +0200
 Subject: [PATCH ath-next] wifi: ath11k: report TX retries in station
@@ -6,8 +6,15 @@ Subject: [PATCH ath-next] wifi: ath11k: report TX retries in station
 
 ath11k does not fill NL80211_STA_INFO_TX_RETRIES, and mac80211's TX
 status accounting leaves it at zero because the driver reports no
-per-rate try counts. Sum the long and short retry counts from each user
-completion report. Leave TX failures to mac80211.
+per-rate try counts. Count unacknowledged MPDUs using the completion
+report attempts and successes, rather than the four-bit long/short
+retry fields. Leave TX failures to mac80211.
+
+Downstream refresh to the calculation in OpenWrt PR #26075, retaining
+the existing TLV validity guard. Upstream measured the MPDU-based
+calculation against firmware mpdu_requeued on IPQ8074; IPQ9574 and
+QCN9074 runtime validation remains pending.
+Link: https://github.com/openwrt/openwrt/pull/26075
 
 Original version tested on IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 
@@ -30,10 +37,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	sta = peer->sta;
  	arsta = ath11k_sta_to_arsta(sta);
  
-+	if (usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_COMMON))
-+		arsta->tx_retries +=
-+			HTT_USR_CMPLTN_LONG_RETRY(usr_stats->cmpltn_cmn.flags) +
-+			HTT_USR_CMPLTN_SHORT_RETRY(usr_stats->cmpltn_cmn.flags);
++	if ((usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_COMMON)) &&
++	    usr_stats->cmpltn_cmn.mpdu_tried > usr_stats->cmpltn_cmn.mpdu_success)
++		arsta->tx_retries += usr_stats->cmpltn_cmn.mpdu_tried -
++				     usr_stats->cmpltn_cmn.mpdu_success;
 +
  	memset(&arsta->txrate, 0, sizeof(arsta->txrate));
  

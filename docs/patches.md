@@ -32,7 +32,7 @@ Each row links to the exact repository patch. The catalog includes all **36 inve
 
 | Patch | Purpose |
 | --- | --- |
-| [102-wifi-ath11k-report-TX-retries-in-station-statistics.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/102-wifi-ath11k-report-TX-retries-in-station-statistics.patch) | Sum long/short retry counts in TX completion reports for station statistics; leave TX failure accounting to mac80211. |
+| [102-wifi-ath11k-report-TX-retries-in-station-statistics.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/102-wifi-ath11k-report-TX-retries-in-station-statistics.patch) | Count unacknowledged MPDUs in valid TX completion reports for station statistics; leave TX failure accounting to mac80211. |
 | [953-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/953-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch) | Compute 160 MHz NSS from radio chains and the firmware ratio; bound HE 160 and 80+80 MCS maps. |
 | [954-wifi-ath11k-initialise-the-CE-descriptor-waitqueue-o.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/954-wifi-ath11k-initialise-the-CE-descriptor-waitqueue-o.patch) | Initialize CE descriptor waitqueues once per device so recovery cannot reset a queue with sleeping senders. |
 | [955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch) | Keep registered mac80211 radio objects alive when firmware recovery fails. |
