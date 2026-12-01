@@ -87,6 +87,7 @@ jobs:
           sudo apt-get install -y build-essential flex bison bc gawk gettext libelf-dev libncurses-dev \
             libssl-dev python3-dev python3-setuptools rsync unzip zstd
           make feeds
+          python3 -B -m unittest discover -s scripts/tests -p test_dhcp_renew.py -v
           make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
           grep -Fx 'CONFIG_CCACHE=y' openwrt/.config
           grep -Fx "CONFIG_CCACHE_DIR=\"$RUNNER_TEMP/jidu-ccache\"" openwrt/.config

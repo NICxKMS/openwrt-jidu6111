@@ -105,7 +105,6 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | Linux 6.18.65 | Pin the kernel archive and checksum; maintain generic kernel patch compatibility and the mac80211 sysfs namespace guard. |
 | Kernel patch integration | Align generic networking, bridge/switchdev, PPPoE GRO/GSO, flowtable, IPv6, SMB, USB/PCI, crypto, MTD/block, LEDs and kernel tooling patch context with the pinned kernel. Not every context adjustment adds functionality. |
 | WCSS-off profile | Add a 5 GHz-only profile using the JIDU6111 board identifier and its dedicated DTS. |
-| netifd DHCP | Avoid sending lease-duration-only updates at renewal, reducing unnecessary firewall reloads. |
 | netifd handler utility | Stop line reading at end of output; avoid spinning on EOF. |
 | Wi-Fi regulatory handling | Only active radios contribute country configuration. |
 | Monitor interfaces | Register monitor-mode virtual interfaces with netifd. |
