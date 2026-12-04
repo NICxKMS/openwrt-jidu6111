@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -73,6 +74,59 @@ class PrebuiltTests(unittest.TestCase):
             recipe.write_text("version=15.3.0\nchanged=1\n")
             with self.assertRaisesRegex(ValueError, "recipes changed"):
                 prebuilt.check_toolchain(root, {"toolchain_tree": tree})
+
+    def test_fresh_layers_overlap_without_changing_order(self):
+        pin = {"toolchain": {"sha256": "1" * 64},
+               "tools": [{"sha256": "2" * 64}, {"sha256": "3" * 64}]}
+        barrier = threading.Barrier(3, timeout=5)
+        def fake_blob(cache, repository, record):
+            barrier.wait()  # Serial downloads would fail this fixture.
+            return repository + ":" + record["sha256"]
+        with patch("prebuilt.blob", side_effect=fake_blob):
+            self.assertEqual(prebuilt.acquire_fresh_layers(Path("unused"), pin),
+                             ["toolchain:" + "1" * 64, "tools:" + "2" * 64, "tools:" + "3" * 64])
+        pin["tools"][1] = pin["toolchain"]
+        with patch("prebuilt.blob") as download:
+            with self.assertRaisesRegex(ValueError, "Duplicate official layer"):
+                prebuilt.acquire_fresh_layers(Path("unused"), pin)
+            download.assert_not_called()
+
+    def test_prepare_only_prefetches_when_both_imports_are_fresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree, cache = root / "openwrt", root / "downloads"
+            tree.mkdir()
+            cache.mkdir(mode=0o700)
+            pin = {"gcc": "15.3.0", "toolchain": {"sha256": "1" * 64},
+                   "tools": [{"sha256": "2" * 64}, {"sha256": "3" * 64}]}
+            pin_file = root / "pin.json"
+            pin_file.write_text(json.dumps(pin))
+            (tree / ".config").write_text("\n".join([
+                "CONFIG_EXTERNAL_TOOLCHAIN=y", f'CONFIG_TOOLCHAIN_ROOT="{tree / prebuilt.TOOLCHAIN}"',
+                "CONFIG_AUTOREMOVE=y", 'CONFIG_EXTERNAL_GCC_VERSION="15.3.0"',
+                "CONFIG_TARGET_qualcommbe_ipq95xx=y", "CONFIG_EXTERNAL_TOOLCHAIN_LIBC_USE_MUSL=y",
+            ]) + "\n")
+            paths = [root / name for name in ("compiler", "tools1", "tools2")]
+            with (patch("prebuilt.platform.system", return_value="Linux"),
+                  patch("prebuilt.platform.machine", return_value="x86_64"),
+                  patch("prebuilt.check_toolchain") as check,
+                  patch("prebuilt.acquire_fresh_layers", return_value=paths) as acquire,
+                  patch("prebuilt.import_compiler") as compiler,
+                  patch("prebuilt.import_tools") as tools):
+                prebuilt.prepare(tree, cache, pin_file)
+                private = cache / ".jidu6111-prebuilt"
+                check.assert_called_once_with(tree, pin)
+                acquire.assert_called_once_with(private, pin)
+                compiler.assert_called_once_with(tree, private, pin, paths[0])
+                tools.assert_called_once_with(tree, private, pin, paths[1:])
+                acquire.reset_mock()
+                compiler.reset_mock()
+                tools.reset_mock()
+                (tree / prebuilt.TOOLCHAIN).mkdir(parents=True)
+                prebuilt.prepare(tree, cache, pin_file)
+                acquire.assert_not_called()
+                compiler.assert_called_once_with(tree, private, pin)
+                tools.assert_called_once_with(tree, private, pin)
 
     def test_native_configuration_does_not_download(self):
         with tempfile.TemporaryDirectory() as directory:

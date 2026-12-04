@@ -4,6 +4,7 @@ The caller holds the checkout and shared download locks. Native host-tool
 stamps remain authoritative; changed recipes are allowed to rebuild.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -87,7 +88,7 @@ def ensure_compiler(root, pin):
         raise ValueError("Unexpected official compiler target")
 
 
-def import_compiler(openwrt, cache, pin):
+def import_compiler(openwrt, cache, pin, archive=None):
     check_toolchain(openwrt, pin)
     root = openwrt / TOOLCHAIN
     marker = root / ".jidu6111-layer"
@@ -100,7 +101,7 @@ def import_compiler(openwrt, cache, pin):
     root.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".prebuilt-", dir=openwrt / "tmp") as work:
         work = Path(work)
-        unpack(blob(cache, "toolchain", pin["toolchain"]), work)
+        unpack(archive if archive is not None else blob(cache, "toolchain", pin["toolchain"]), work)
         roots = list(work.glob("external-toolchain/openwrt-toolchain-qualcommbe-ipq95xx_*/toolchain-aarch64_cortex-a53_*"))
         if len(roots) != 1 or roots[0].is_symlink():
             raise ValueError("Unexpected official toolchain layout")
@@ -137,7 +138,7 @@ def prereq_only(host):
                for p in bin_dir.iterdir()) if bin_dir.is_dir() else True
 
 
-def import_tools(openwrt, cache, pin):
+def import_tools(openwrt, cache, pin, archives=None):
     staging, builds = openwrt / "staging_dir/host", openwrt / "build_dir/host"
     # Do not replace compiled or locally modified tools. Native Make handles
     # any missing/outdated tools on an already initialized checkout.
@@ -147,8 +148,8 @@ def import_tools(openwrt, cache, pin):
     builds.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".prebuilt-", dir=openwrt / "tmp") as temp:
         work = Path(temp)
-        for record in pin["tools"]:
-            unpack(blob(cache, "tools", record), work)
+        for archive in archives if archives is not None else (blob(cache, "tools", record) for record in pin["tools"]):
+            unpack(archive, work)
         host = work / "prebuilt_tools/staging_dir/host"
         stamps = work / "prebuilt_tools/build_dir/host"
         if not (host / "stamp").is_dir() or not stamps.is_dir():
@@ -160,6 +161,16 @@ def import_tools(openwrt, cache, pin):
         (staging / ".prereq-build").unlink(missing_ok=True)
     subprocess.run(["bash", "scripts/ext-tools.sh", "--refresh"], cwd=openwrt, check=True)
     print("Imported official host tools; native Make validates preparation stamps.", flush=True)
+
+
+def acquire_fresh_layers(cache, pin):
+    """Overlap immutable downloads; extract sequentially in OCI layer order."""
+    requests = [("toolchain", pin["toolchain"]), *(("tools", record) for record in pin["tools"])]
+    # A shared destination must never have two partial-file writers.
+    if len({record["sha256"] for _, record in requests}) != len(requests):
+        raise ValueError("Duplicate official layer identities")
+    with ThreadPoolExecutor(max_workers=min(3, len(requests))) as pool:
+        return list(pool.map(lambda request: blob(cache, *request), requests))
 
 
 def prepare(openwrt, cache, pin_file):
@@ -182,8 +193,19 @@ def prepare(openwrt, cache, pin_file):
     if cache.is_symlink() or cache.stat().st_uid != os.getuid() or cache.stat().st_mode & 0o077:
         raise ValueError("Use a private owned prebuilt download directory")
     (openwrt / "tmp").mkdir(exist_ok=True)
-    import_compiler(openwrt, cache, pin)
-    import_tools(openwrt, cache, pin)
+    compiler = openwrt / TOOLCHAIN
+    staging, builds = openwrt / "staging_dir/host", openwrt / "build_dir/host"
+    if (not compiler.exists() and not compiler.is_symlink()
+            and prereq_only(staging) and not builds.exists() and not builds.is_symlink()
+            and any(not (cache / (record["sha256"] + ".tar.gz")).is_file()
+                    for record in [pin["toolchain"], *pin["tools"]])):
+        check_toolchain(openwrt, pin)
+        archives = acquire_fresh_layers(cache, pin)
+        import_compiler(openwrt, cache, pin, archives[0])
+        import_tools(openwrt, cache, pin, archives[1:])
+    else:
+        import_compiler(openwrt, cache, pin)
+        import_tools(openwrt, cache, pin)
 
 
 if __name__ == "__main__":
