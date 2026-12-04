@@ -80,8 +80,26 @@ class TransitionTests(unittest.TestCase):
                          (original / ".git/jidu6111-inputs").read_bytes())
         self.tree.rename(self.root / "warm-tree")
         bundle.write_bytes(b"corrupt bundle")
-        self.run_source(success=False)
-        self.assertFalse(self.tree.exists())
+        # The normal origin fallback is redirected to the local fixture; no
+        # network is required to exercise exact pinned parent reconstruction.
+        self.env.update(GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0=f"url.{self.upstream.as_uri()}.insteadOf",
+                        GIT_CONFIG_VALUE_0="https://github.com/openwrt/openwrt.git")
+        result = self.run_source()
+        self.assertIn("Ignoring invalid OpenWrt bundle", result.stderr)
+        self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), expected)
+        self.assertEqual((self.tree / self.overlay).read_text(), "downstream patch\n")
+        self.assertEqual(bundle.read_bytes(), b"corrupt bundle")
+        self.tree.rename(self.root / "fallback-tree")
+        self.git(self.upstream, "commit", "--allow-empty", "-m", "wrong bundle pin")
+        bundle.unlink()
+        self.git(self.upstream, "bundle", "create", str(bundle), "HEAD")
+        result = self.run_source()
+        self.assertIn("Ignoring invalid OpenWrt bundle", result.stderr)
+        self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), expected)
+        self.assertEqual((self.tree / ".git/jidu6111-inputs").read_bytes(),
+                         (original / ".git/jidu6111-inputs").read_bytes())
+        self.assertFalse(list(self.project.glob(".openwrt-source.*")))
 
     def git(self, repo, *args):
         return subprocess.check_output(["git", "-C", str(repo), *args],

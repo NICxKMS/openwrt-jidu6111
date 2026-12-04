@@ -87,29 +87,39 @@ if [[ -n $bundle ]]; then
         exit 1
     }
 fi
-if [[ -n "$reference" ]]; then
-    reference=$(realpath -e -- "$reference")
-    [[ $(git -C "$reference" rev-parse --is-shallow-repository) == false ]] || {
-        echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
-        exit 1
-    }
-    clone_options=(--no-checkout --no-tags --dissociate)
-    if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
-        clone_options+=(--no-hardlinks)
+initialize_checkout() {
+    if [[ -n "$reference" ]]; then
+        reference=$(realpath -e -- "$reference")
+        [[ $(git -C "$reference" rev-parse --is-shallow-repository) == false ]] || {
+            echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
+            exit 1
+        }
+        clone_options=(--no-checkout --no-tags --dissociate)
+        if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
+            clone_options+=(--no-hardlinks)
+        fi
+        git clone --quiet "${clone_options[@]}" "$reference" "$checkout"
+        git -C "$checkout" remote set-url origin https://github.com/openwrt/openwrt.git
+    else
+        git -C "$checkout" init --quiet
+        git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
     fi
-    git clone --quiet "${clone_options[@]}" "$reference" "$checkout"
-    git -C "$checkout" remote set-url origin https://github.com/openwrt/openwrt.git
-else
-    git -C "$checkout" init --quiet
-    git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
-fi
+}
+initialize_checkout
 
 if [[ -n $bundle && -f $bundle ]]; then
-    git -C "$checkout" fetch --no-tags "$bundle" HEAD
-    [[ $(git -C "$checkout" rev-parse FETCH_HEAD) == "$expected_commit" ]] || {
-        echo 'Cached OpenWrt bundle differs from the pinned merge.' >&2
-        exit 1
-    }
+    if git -C "$checkout" fetch --no-tags "$bundle" HEAD &&
+       [[ $(git -C "$checkout" rev-parse FETCH_HEAD) == "$expected_commit" ]]; then
+        echo 'Reused pinned OpenWrt Git bundle.'
+    else
+        # A cache is an optimization, not a prerequisite. Do not reuse any
+        # objects from a failed or wrong-pin fetch, nor overwrite the cache.
+        echo 'Ignoring invalid OpenWrt bundle; retrying exact pinned source acquisition.' >&2
+        rm -rf -- "$checkout"
+        checkout=$(mktemp -d "$project/.openwrt-source.XXXXXX")
+        initialize_checkout
+        bundle=
+    fi
 fi
 
 # Local clone hardlinks immutable objects when both trees share a filesystem.
