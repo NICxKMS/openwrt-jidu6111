@@ -174,6 +174,10 @@ jobs:
           du -h "$JIDU6111_OPENWRT_BUNDLE"
       - name: Prepare pinned feeds and index patched recipes
         run: /usr/bin/time -v make feeds
+      - name: Test prepared DHCP renewal hook
+        run: |
+          test -f openwrt/package/network/config/netifd/files/lib/netifd/dhcp.script
+          python3 -B -m unittest discover -s scripts/tests -p test_dhcp_renew.py -v
       - name: Verify canonical GCC and radio configurations
         run: |
           /usr/bin/time -v make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
@@ -247,7 +251,28 @@ jobs:
         run: >-
           /usr/bin/time -v make -C openwrt target/linux/prepare package/system/procd/prepare package/kernel/mac80211/prepare
           package/network/services/hostapd/prepare package/network/utils/iw/prepare
-          package/network/utils/iwinfo/prepare
+          package/network/utils/iwinfo/prepare package/network/services/dnsmasq/prepare package/libs/libubox/prepare
+      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+        name: Test prepared dnsmasq lease parser
+        run: |
+          source=$(find openwrt/build_dir -path '*/dnsmasq-*/src/ubus.c' -print)
+          test -f "$source" || { echo "Expected exactly one prepared dnsmasq source"; exit 1; }
+          JIDU6111_DNSMASQ_SOURCE="$(dirname "$(dirname "$source")")" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_identity.py -v
+          libubox=$(find openwrt/build_dir -path '*/libubox-*/blobmsg.c' -print)
+          test -f "$libubox" || { echo "Expected exactly one prepared libubox source"; exit 1; }
+          JIDU6111_DNSMASQ_SOURCE="${source%/src/ubus.c}" JIDU6111_LIBUBOX_SOURCE="${libubox%/blobmsg.c}" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_reply.py -v
+      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+        name: Test prepared ath11k CE crash guard
+        run: |
+          source=$(find openwrt/build_dir -path '*/backports-*/drivers/net/wireless/ath/ath11k/ce.c' -print -quit)
+          test -n "$source"
+          JIDU6111_ATH11K_SOURCE="${source%/drivers/net/wireless/ath/ath11k/ce.c}" python3 -B -m unittest discover -s scripts/tests -p test_ath11k_ce_recovery.py -v
+      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+        name: Test prepared hostapd channel-switch validation
+        run: |
+          source=$(find openwrt/build_dir -path '*/hostapd-*/src/ap/ubus.c' -print -quit)
+          test -n "$source"
+          JIDU6111_HOSTAPD_SOURCE="${source%/src/ap/ubus.c}" python3 -B -m unittest discover -s scripts/tests -p test_hostapd_csa.py -v
 
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual repository checks' || 'Required repository checks' }}

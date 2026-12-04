@@ -1,4 +1,4 @@
-From 6578c18959a193556fa08007defb5874a1acbc5f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 24 Aug 2026 13:21:10 +0200
 Subject: [PATCH] wifi: ath11k: keep the srng allocations when a firmware
@@ -35,21 +35,27 @@ pointer, and test ATH11K_FLAG_CRASH_FLUSH in ath11k_ce_send() before it
 reaps, so that only the cleanup, which runs in the restart worker or
 after it is cancelled, reaches a cleared ring.
 
-Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+Downstream adaptation: retain the original post-poll CRASH_FLUSH guard
+as well as the new pre-poll guard. A crash can start while polling.
+This closes the newly introduced unchecked interval, not all recovery
+concurrency races.
+
+Original patch tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 
 Fixes: 32be3ca4cf78 ("wifi: ath11k: HAL SRNG: don't deinitialize and re-initialize again")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
----
- drivers/net/wireless/ath/ath11k/ce.c   | 14 +++++++++++---
- drivers/net/wireless/ath/ath11k/core.c |  6 +-----
- 2 files changed, 12 insertions(+), 8 deletions(-)
 
+Downstream refresh of the adopted upstream revision in OpenWrt PR #26161.
+Track CE ring setup state and stop RX replenishment before cleanup, retaining both downstream send guards.
+Link: https://github.com/openwrt/openwrt/pull/26161
+---
 --- a/drivers/net/wireless/ath/ath11k/ce.c
 +++ b/drivers/net/wireless/ath/ath11k/ce.c
-@@ -470,6 +470,14 @@ static struct sk_buff *ath11k_ce_complet
+@@ -469,6 +469,14 @@
+ 	nentries_mask = pipe->src_ring->nentries_mask;
  
  	srng = &ab->hal.srng_list[pipe->src_ring->hal_ring_id];
- 
++
 +	/* A recovery that failed before ath11k_ce_init_pipes() leaves the
 +	 * ring, lock included, as ath11k_hal_srng_clear() zeroed it.
 +	 */
@@ -57,11 +63,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		spin_unlock_bh(&ab->ce.ce_lock);
 +		return ERR_PTR(-EIO);
 +	}
-+
+ 
  	spin_lock_bh(&srng->lock);
  
- 	ath11k_hal_srng_access_begin(ab, srng);
-@@ -718,6 +726,9 @@ int ath11k_ce_send(struct ath11k_base *a
+@@ -718,6 +726,9 @@
  	u8 byte_swap_data = 0;
  	int num_used;
  
@@ -71,19 +76,43 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Check if some entries could be regained by handling tx completion if
  	 * the CE has interrupts disabled and the used entries is more than the
  	 * defined usage threshold.
-@@ -740,9 +751,6 @@ int ath11k_ce_send(struct ath11k_base *a
- 			ath11k_ce_poll_send_completed(ab, pipe->pipe_num);
- 	}
+@@ -865,6 +876,9 @@
+ {
+ 	struct ath11k_ce_pipe *pipe;
+ 	int pipe_num;
++
++	if (!test_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags))
++		return;
  
--	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
--		return -ESHUTDOWN;
--
- 	spin_lock_bh(&ab->ce.ce_lock);
+ 	ath11k_ce_stop_shadow_timers(ab);
  
- 	write_index = pipe->src_ring->write_index;
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2505,15 +2505,11 @@ static int ath11k_core_reconfigure_on_cr
+@@ -2432,6 +2432,8 @@
+ 		goto err_firmware_stop;
+ 	}
+ 
++	set_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags);
++
+ 	ret = ath11k_dp_alloc(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to init DP: %d\n", ret);
+@@ -2482,12 +2484,14 @@
+ 	ath11k_dp_pdev_free(ab);
+ 	ath11k_cfr_deinit(ab);
+ 	ath11k_spectral_deinit(ab);
++	timer_delete_sync(&ab->rx_replenish_retry);
+ 	ath11k_ce_cleanup_pipes(ab);
+ 	ath11k_wmi_detach(ab);
+ 	ath11k_dp_pdev_reo_cleanup(ab);
+ 	mutex_unlock(&ab->core_lock);
+ 
+ 	ath11k_dp_free(ab);
++	clear_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags);
+ 	ath11k_hal_srng_clear(ab);
+ 
+ 	ab->free_vdev_map = (1LL << (ab->num_radios * TARGET_NUM_VDEVS(ab))) - 1;
+@@ -2496,15 +2500,11 @@
  
  	ret = ath11k_core_qmi_firmware_ready(ab);
  	if (ret)
@@ -100,3 +129,13 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_core_halt(struct ath11k *ar)
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -293,6 +293,7 @@
+ 	ATH11K_FLAG_DEVICE_INIT_DONE,
+ 	ATH11K_FLAG_MULTI_MSI_VECTORS,
+ 	ATH11K_FLAG_FTM_SEGMENTED,
++	ATH11K_FLAG_CE_RINGS_SETUP,
+ };
+ 
+ enum ath11k_monitor_flags {

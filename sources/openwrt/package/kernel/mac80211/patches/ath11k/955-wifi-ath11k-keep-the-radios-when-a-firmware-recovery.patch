@@ -1,4 +1,4 @@
-From e6c0725a726ebce2fce98e90f6f05575b6a78185 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 24 Aug 2026 12:45:31 +0200
 Subject: [PATCH 955/957] wifi: ath11k: keep the radios when a firmware
@@ -46,13 +46,30 @@ Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 
 Fixes: 0366f42640a4 ("ath11k: Move mac80211 hw allocation before wmi_init command")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
----
- drivers/net/wireless/ath/ath11k/core.c | 6 ++++--
- 1 file changed, 4 insertions(+), 2 deletions(-)
 
+Downstream refresh of the adopted upstream revision in OpenWrt PR #26161.
+Preserve registered radios and their existing debugfs state during recovery unwind.
+Link: https://github.com/openwrt/openwrt/pull/26161
+---
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2376,7 +2376,8 @@ static int ath11k_core_start(struct ath1
+@@ -2215,11 +2215,13 @@
+ err_thermal_unregister:
+ 	ath11k_thermal_unregister(ab);
+ err_mac_unregister:
+-	ath11k_mac_unregister(ab);
++	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
++		ath11k_mac_unregister(ab);
+ err_dp_pdev_free:
+ 	ath11k_dp_pdev_free(ab);
+ err_pdev_debug:
+-	ath11k_debugfs_pdev_destroy(ab);
++	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
++		ath11k_debugfs_pdev_destroy(ab);
+ 
+ 	return ret;
+ }
+@@ -2373,7 +2375,8 @@
  err_reo_cleanup:
  	ath11k_dp_pdev_reo_cleanup(ab);
  err_mac_destroy:
@@ -62,7 +79,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  err_hif_stop:
  	ath11k_hif_stop(ab);
  err_wmi_detach:
-@@ -2460,7 +2461,8 @@ int ath11k_core_qmi_firmware_ready(struc
+@@ -2457,7 +2460,8 @@
  
  err_core_stop:
  	ath11k_core_stop(ab);

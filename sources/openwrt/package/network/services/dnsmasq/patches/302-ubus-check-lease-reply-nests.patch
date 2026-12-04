@@ -1,0 +1,23 @@
+Subject: [PATCH] dnsmasq: handle allocation failures in ubus lease replies
+
+The new get_leases RPC closes array and table cookies unconditionally.
+libubox returns NULL when allocation fails; closing that cookie computes
+an invalid pointer. Return an error before using either failed nest.
+
+--- a/src/ubus.c
++++ b/src/ubus.c
+@@ -531,10 +531,14 @@
+ 
+   CHECK(blob_buf_init(&b, 0));
+   array = blobmsg_open_array(&b, "leases");
++  if (!array)
++    return UBUS_STATUS_UNKNOWN_ERROR;
+ 
+   for (lease = lease_get_all(); lease; lease = lease->next)
+     {
+       table = blobmsg_open_table(&b, NULL);
++      if (!table)
++        return UBUS_STATUS_UNKNOWN_ERROR;
+ 
+ #ifdef HAVE_DHCP6
+       if (lease->flags & (LEASE_TA | LEASE_NA))
