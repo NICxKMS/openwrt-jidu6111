@@ -82,6 +82,14 @@ jobs:
     needs: scope
     if: needs.scope.outputs.feed == 'true'
     runs-on: ubuntu-24.04
+    # A fresh Git fetch may start detached automatic maintenance that inherits
+    # the checkout flock. Disposable CI repositories need no automatic GC.
+    env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: maintenance.auto
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: gc.auto
+      GIT_CONFIG_VALUE_1: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -157,6 +165,12 @@ jobs:
             cat "${logs[$i]}"
           done
           (( failed == 0 ))
+          # Fail explicitly if any preparation child retained the checkout lock.
+          if ! flock -n . true; then
+            echo 'Source preparation did not release the checkout lock.' >&2
+            lslocks || true
+            exit 1
+          fi
           du -h "$JIDU6111_OPENWRT_BUNDLE"
       - name: Prepare pinned feeds and index patched recipes
         run: /usr/bin/time -v make feeds
