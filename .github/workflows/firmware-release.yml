@@ -33,12 +33,29 @@ concurrency:
   queue: max
 
 jobs:
-  verify:
+  publish:
     if: github.repository == 'NICxKMS/openwrt-jidu6111' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    outputs:
-      receipt: ${{ steps.verify.outputs.receipt }}
+    # GitHub only exposes draft releases to a token with push access.
+    # Keep that token behind the existing maintainer approval boundary.
+    environment: firmware-release
+    permissions:
+      contents: write
+      actions: read
     steps:
+      - name: Check maintainer approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAINTAINER: ${{ vars.JIDU6111_RELEASE_MAINTAINER }}
+        run: |
+          set -euo pipefail
+          test -n "$MAINTAINER"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg user "$MAINTAINER" '
+              any(.[]; .state == "approved" and
+                (.user.login | ascii_downcase) == ($user | ascii_downcase) and
+                any(.environments[]; .name == "firmware-release"))
+            ' >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -84,39 +101,13 @@ jobs:
             sh -ec 'apk add --no-cache python3=3.12.16-r0 squashfs-tools=4.7.4-r0 dtc=1.7.2-r0 u-boot-tools=2025.10-r5; python3 -B /scripts/firmware_artifacts.py verify --directory /assets --apk /sbin/apk'
           printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
 
-  publish:
-    needs: verify
-    if: github.repository == 'NICxKMS/openwrt-jidu6111' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    environment: firmware-release
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Check maintainer approval
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAINTAINER: ${{ vars.JIDU6111_RELEASE_MAINTAINER }}
-        run: |
-          set -euo pipefail
-          test -n "$MAINTAINER"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e --arg user "$MAINTAINER" '
-              any(.[]; .state == "approved" and
-                (.user.login | ascii_downcase) == ($user | ascii_downcase) and
-                any(.environments[]; .name == "firmware-release"))
-            ' >/dev/null
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Publish the approved draft
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
           SOURCE: ${{ inputs.source_commit }}
           TAG: ${{ inputs.tag }}
-          RECEIPT: ${{ needs.verify.outputs.receipt }}
+          RECEIPT: ${{ steps.verify.outputs.receipt }}
         run: |
           python3 -B scripts/release_workflow.py publish --channel "$CHANNEL" \
             --tag "$TAG" --commit "$SOURCE" --receipt "$RECEIPT"
