@@ -71,12 +71,13 @@ case ${JIDU6111_CCACHE:-0} in
 esac
 
 ./scripts/config/conf --defconfig="$seed" -w "$resolved" Config.in
-while IFS= read -r setting; do
-    if ! grep -Fqx "$setting" "$resolved"; then
-        printf 'Could not select %s. Check the source revision and feed dependencies.\n' "$setting" >&2
+# Compare whole lines in a single pass; preserve the exact seed contract and
+# the first missing-setting diagnostic without spawning grep for every option.
+awk 'FILENAME == ARGV[1] { selected[$0] = 1; next }
+    /^(CONFIG_.+=.+|# CONFIG_.+ is not set)$/ && !($0 in selected) {
+        printf "Could not select %s. Check the source revision and feed dependencies.\n", $0 > "/dev/stderr"
         exit 1
-    fi
-done < <(grep -E '^(CONFIG_.+=.+|# CONFIG_.+ is not set)$' "$seed")
+    }' "$resolved" "$seed"
 
 if [[ -n $resolve_output ]]; then
     mv -nT -- "$resolved" "$resolve_output"
