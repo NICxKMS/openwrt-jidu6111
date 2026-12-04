@@ -30,6 +30,8 @@ The kernel overlay incorporates the generic and mac80211 portions of [#26893](ht
 
 The WMI recovery integration follows [ath-next v3 05/13](https://lore.kernel.org/r/20261121230731.1206043-6-julius@bairaktaris.de). Patch 954 initializes CE descriptor queues before recovery can wake them. The QMI server-exit path and PCI reset worker establish recovery state before cleanup. WMI retry wait predicates return `-ESHUTDOWN` for ordinary senders during recovery; the restart worker may send setup commands. Successful firmware reconfiguration clears recovery before mac80211 resumes. QMI FW_READY clears it on initial registration.
 
+The wireless reconciliation retains the closed #25807 and #25982 contributions through their open successors #26161 and #26075. The adopted recovery refresh preserves registered radio/debugfs ownership and tracks CE ring setup while retaining both downstream send guards. The PCI affinity refresh includes its IRQ setup unwind prerequisite and enables affinity only for QCN9074. These are scoped adaptations of the existing patches, not the full upstream series.
+
 The ath11k configuration uses bounded RX ring sizing and private RXDMA page-fragment caches. JIDU6111 uses PSGMII; QSGMII-specific changes, IPQ5018/QCN6122, ath12k and unrelated switch-driver fixes are not assumptions about this platform. Alternative board definitions and fast-path redesigns are outside the supported profiles. The basic wpad variant determines available hostapd features.
 
 ## Verification

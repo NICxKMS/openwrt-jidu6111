@@ -44,17 +44,18 @@ Original patch tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILI
 
 Fixes: 32be3ca4cf78 ("wifi: ath11k: HAL SRNG: don't deinitialize and re-initialize again")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
----
- drivers/net/wireless/ath/ath11k/ce.c   | 11 +++++++++++
- drivers/net/wireless/ath/ath11k/core.c |  6 +-----
- 2 files changed, 12 insertions(+), 5 deletions(-)
 
+Downstream refresh of the adopted upstream revision in OpenWrt PR #26161.
+Track CE ring setup state and stop RX replenishment before cleanup, retaining both downstream send guards.
+Link: https://github.com/openwrt/openwrt/pull/26161
+---
 --- a/drivers/net/wireless/ath/ath11k/ce.c
 +++ b/drivers/net/wireless/ath/ath11k/ce.c
-@@ -470,6 +470,14 @@ static struct sk_buff *ath11k_ce_complet
+@@ -469,6 +469,14 @@
+ 	nentries_mask = pipe->src_ring->nentries_mask;
  
  	srng = &ab->hal.srng_list[pipe->src_ring->hal_ring_id];
- 
++
 +	/* A recovery that failed before ath11k_ce_init_pipes() leaves the
 +	 * ring, lock included, as ath11k_hal_srng_clear() zeroed it.
 +	 */
@@ -62,11 +63,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		spin_unlock_bh(&ab->ce.ce_lock);
 +		return ERR_PTR(-EIO);
 +	}
-+
+ 
  	spin_lock_bh(&srng->lock);
  
- 	ath11k_hal_srng_access_begin(ab, srng);
-@@ -718,6 +726,9 @@ int ath11k_ce_send(struct ath11k_base *a
+@@ -718,6 +726,9 @@
  	u8 byte_swap_data = 0;
  	int num_used;
  
@@ -76,9 +76,43 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Check if some entries could be regained by handling tx completion if
  	 * the CE has interrupts disabled and the used entries is more than the
  	 * defined usage threshold.
+@@ -865,6 +876,9 @@
+ {
+ 	struct ath11k_ce_pipe *pipe;
+ 	int pipe_num;
++
++	if (!test_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags))
++		return;
+ 
+ 	ath11k_ce_stop_shadow_timers(ab);
+ 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2505,15 +2505,11 @@ static int ath11k_core_reconfigure_on_cr
+@@ -2432,6 +2432,8 @@
+ 		goto err_firmware_stop;
+ 	}
+ 
++	set_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags);
++
+ 	ret = ath11k_dp_alloc(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to init DP: %d\n", ret);
+@@ -2482,12 +2484,14 @@
+ 	ath11k_dp_pdev_free(ab);
+ 	ath11k_cfr_deinit(ab);
+ 	ath11k_spectral_deinit(ab);
++	timer_delete_sync(&ab->rx_replenish_retry);
+ 	ath11k_ce_cleanup_pipes(ab);
+ 	ath11k_wmi_detach(ab);
+ 	ath11k_dp_pdev_reo_cleanup(ab);
+ 	mutex_unlock(&ab->core_lock);
+ 
+ 	ath11k_dp_free(ab);
++	clear_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags);
+ 	ath11k_hal_srng_clear(ab);
+ 
+ 	ab->free_vdev_map = (1LL << (ab->num_radios * TARGET_NUM_VDEVS(ab))) - 1;
+@@ -2496,15 +2500,11 @@
  
  	ret = ath11k_core_qmi_firmware_ready(ab);
  	if (ret)
@@ -95,3 +129,13 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_core_halt(struct ath11k *ar)
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -293,6 +293,7 @@
+ 	ATH11K_FLAG_DEVICE_INIT_DONE,
+ 	ATH11K_FLAG_MULTI_MSI_VECTORS,
+ 	ATH11K_FLAG_FTM_SEGMENTED,
++	ATH11K_FLAG_CE_RINGS_SETUP,
+ };
+ 
+ enum ath11k_monitor_flags {
