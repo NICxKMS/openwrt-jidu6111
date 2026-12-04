@@ -57,7 +57,7 @@ else
     fi
     cp ../sources/feeds.conf feeds.conf
 fi
-declare -A pins=()
+declare -A pins=() locations=()
 missing=()
 while read -r kind name location; do
     [[ -z $kind || $kind == \#* ]] && continue
@@ -67,6 +67,7 @@ while read -r kind name location; do
         echo "Invalid source pin for $name" >&2; exit 1
     }
     pins[$name]=$pin
+    locations[$name]=${location%^*}
     checkout="feeds/$name"
     if [[ ! -e $checkout && ! -L $checkout ]]; then
         if [[ $check_only ]]; then
@@ -100,8 +101,36 @@ while read -r kind name location; do
         exit 1
     fi
 done < feeds.conf
+# Acquire exact missing Git pins independently. OpenWrt's update command
+# clones the default branch and indexes the unpatched feed before we can
+# apply overlays. Only index once, after every checkout and patch is ready.
+fetch_feed() (
+    set -euo pipefail
+    local name=$1 temporary checkout
+    checkout="feeds/$name"
+    temporary=$(mktemp -d "feeds/.jidu-feed.XXXXXXXX")
+    trap 'rm -rf -- "$temporary"' EXIT
+    git -C "$temporary" init --quiet
+    git -C "$temporary" remote add origin "${locations[$name]}"
+    git -C "$temporary" -c core.autocrlf=false fetch --quiet --depth=1 --no-tags origin "${pins[$name]}"
+    git -C "$temporary" -c core.autocrlf=false switch --quiet --detach "${pins[$name]}"
+    git -C "$temporary" submodule update --init --recursive --depth 1
+    [[ $(git -C "$temporary" rev-parse HEAD) == "${pins[$name]}" ]]
+    mv -nT -- "$temporary" "$checkout"
+    [[ ! -d $temporary ]]
+)
 if (( ${#missing[@]} )); then
-    ./scripts/feeds update "${missing[@]}"
+    mkdir -p feeds
+    pids=()
+    for name in "${missing[@]}"; do
+        fetch_feed "$name" &
+        pids+=("$!")
+    done
+    failed=0
+    for pid in "${pids[@]}"; do
+        wait "$pid" || failed=1
+    done
+    (( failed == 0 )) || { echo 'Failed to acquire pinned feeds.' >&2; exit 1; }
 fi
 for name in "${missing[@]}"; do
     if [[ $(git -C "feeds/$name" rev-parse HEAD) != "${pins[$name]}" ]]; then
