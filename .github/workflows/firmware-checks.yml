@@ -85,7 +85,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0 # Temporary baseline replay for FW-00
           persist-credentials: false
       - name: Measure runner and create private cache directories
         run: |
@@ -220,8 +219,6 @@ jobs:
           for package in ca-bundle jshn jsonfilter ubus uci rpcd; do
             grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config
           done
-      - name: One-off FW-00 preparation parity (excluded from normal timing)
-        run: bash scripts/ci-preparation-parity.sh 7be6f417fa4916dc64c959de856b43102c7c3bcb
       - if: needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply
         name: Verify pinned official host tools and cross-toolchain without Docker
         run: |
