@@ -20,6 +20,8 @@ class LeaseIdentityTests(unittest.TestCase):
                 "target-*/**/dnsmasq-*/src/ubus.c"))
             if not sources:
                 self.skipTest("Prepared dnsmasq source required")
+            if len(sources) > 1:
+                self.fail("Multiple prepared dnsmasq sources; set JIDU6111_DNSMASQ_SOURCE explicitly")
             src = sources[0].parent
 
         util = (src / "util.c").read_text()
@@ -63,7 +65,7 @@ int main(void) {
             binary = Path(directory) / "test"
             source.write_text(program)
             subprocess.run(["cc", "-std=c11", "-O2", str(source), "-o", str(binary)], check=True)
-            subprocess.run([str(binary)], cwd=directory, check=True, capture_output=True)
+            subprocess.run([str(binary)], cwd=directory, check=True)
 
 
 if __name__ == "__main__":

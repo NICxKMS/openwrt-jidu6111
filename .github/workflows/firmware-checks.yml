@@ -255,11 +255,11 @@ jobs:
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
         name: Test prepared dnsmasq lease parser
         run: |
-          source=$(find openwrt/build_dir -path '*/dnsmasq-*/src/ubus.c' -print -quit)
-          test -n "$source"
+          source=$(find openwrt/build_dir -path '*/dnsmasq-*/src/ubus.c' -print)
+          test -f "$source" || { echo "Expected exactly one prepared dnsmasq source"; exit 1; }
           JIDU6111_DNSMASQ_SOURCE="$(dirname "$(dirname "$source")")" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_identity.py -v
-          libubox=$(find openwrt/build_dir -path '*/libubox-*/blobmsg.c' -print -quit)
-          test -n "$libubox"
+          libubox=$(find openwrt/build_dir -path '*/libubox-*/blobmsg.c' -print)
+          test -f "$libubox" || { echo "Expected exactly one prepared libubox source"; exit 1; }
           JIDU6111_DNSMASQ_SOURCE="${source%/src/ubus.c}" JIDU6111_LIBUBOX_SOURCE="${libubox%/blobmsg.c}" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_reply.py -v
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
         name: Test prepared ath11k CE crash guard

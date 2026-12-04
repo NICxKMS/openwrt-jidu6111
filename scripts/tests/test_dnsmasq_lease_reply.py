@@ -16,9 +16,13 @@ class LeaseReplyTests(unittest.TestCase):
         libubox = os.environ.get("JIDU6111_LIBUBOX_SOURCE")
         if not dnsmasq:
             paths = sorted((ROOT / "openwrt/build_dir").glob("target-*/**/dnsmasq-*/src/ubus.c"))
+            if len(paths) > 1:
+                self.fail("Multiple prepared dnsmasq sources; set JIDU6111_DNSMASQ_SOURCE explicitly")
             dnsmasq = paths[0].parents[1] if paths else None
         if not libubox:
             paths = sorted((ROOT / "openwrt/build_dir").glob("target-*/**/libubox-*/blobmsg.c"))
+            if len(paths) > 1:
+                self.fail("Multiple prepared libubox sources; set JIDU6111_LIBUBOX_SOURCE explicitly")
             libubox = paths[0].parent if paths else None
         if not dnsmasq or not libubox:
             self.skipTest("Prepared dnsmasq and libubox sources required")
@@ -34,6 +38,7 @@ class LeaseReplyTests(unittest.TestCase):
 #include <assert.h>
 #include <arpa/inet.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #include "blobmsg.h"
 #define DHCP_CHADDR_MAX 16
@@ -60,7 +65,33 @@ static struct dhcp_lease *lease_get_all(void) { return leases; }
 static int ubus_send_reply(struct ubus_context *ctx, struct ubus_request_data *req,
                            struct blob_attr *msg) {
   (void)ctx; (void)req;
-  assert(msg == b.buf);
+  assert(msg == b.buf && b.head == msg);
+  struct blob_attr *array, *entry, *field;
+  int outer_rem, array_rem, table_rem;
+  int arrays = 0, tables = 0, addresses = 0;
+  blob_for_each_attr(array, msg, outer_rem) {
+    assert(blobmsg_check_attr(array, true));
+    assert(blobmsg_type(array) == BLOBMSG_TYPE_ARRAY);
+    assert(strcmp(blobmsg_name(array), "leases") == 0);
+    arrays++;
+    blobmsg_for_each_attr(entry, array, array_rem) {
+      assert(blobmsg_check_attr(entry, false));
+      assert(blobmsg_type(entry) == BLOBMSG_TYPE_TABLE);
+      tables++;
+      blobmsg_for_each_attr(field, entry, table_rem) {
+        assert(blobmsg_check_attr(field, true));
+        if (strcmp(blobmsg_name(field), "ip") == 0) {
+          assert(blobmsg_type(field) == BLOBMSG_TYPE_STRING);
+          assert(strcmp(blobmsg_get_string(field), "192.0.2.1") == 0);
+          addresses++;
+        }
+      }
+      assert(table_rem == 0);
+    }
+    assert(array_rem == 0);
+  }
+  assert(outer_rem == 0);
+  assert(arrays == 1 && tables == 1 && addresses == 1);
   replies++;
   return 0;
 }
@@ -253,7 +284,7 @@ int main(void) {
             subprocess.run(["cc", "-std=gnu11", "-O2", "-iquote", str(self.libubox),
                             str(source), str(self.libubox / "blob.c"), str(self.libubox / "blobmsg.c"),
                             "-o", str(binary)], check=True)
-            subprocess.run([str(binary)], cwd=directory, check=True, capture_output=True)
+            subprocess.run([str(binary)], cwd=directory, check=True)
 
 
 if __name__ == "__main__":
