@@ -9,6 +9,19 @@ on:
         description: Prepare patched kernel and networking package sources
         type: boolean
         default: false
+      full_verify:
+        description: Run all native configuration and patch preparation checks
+        type: boolean
+        default: false
+      benchmark_scope:
+        description: Manual check class (never affects PR or push classification)
+        type: choice
+        options: [config, full, host, docs]
+        default: config
+      bypass_cache:
+        description: Benchmark fresh preparation without restoring or saving CI caches
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +36,7 @@ jobs:
       feed: ${{ steps.paths.outputs.feed }}
       patches: ${{ steps.paths.outputs.patches }}
       prebuilt: ${{ steps.paths.outputs.prebuilt }}
+      native: ${{ steps.paths.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -32,35 +46,26 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT: ${{ github.event_name }}
-        run: |
-          if [[ "$EVENT" == workflow_dispatch ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo 'feed=true' >> "$GITHUB_OUTPUT"
-            echo 'native=true' >> "$GITHUB_OUTPUT"
-            echo 'prebuilt=true' >> "$GITHUB_OUTPUT"
-          else
-            changed="$RUNNER_TEMP/changed-files"
-            git diff --name-only "$BASE" HEAD -- . ':(exclude)*.md' > "$changed"
-            # Host-only SDK builder changes still run the repository/native tests;
-            # they do not change the canonical firmware config or official tool pins.
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(prepare-feeds|bootstrap-source|source_transition|build-firmware|configure|firmware_artifacts|kernel_capabilities|local-space|build-space|release_storage|prebuilt)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
-              echo 'feed=true' >> "$GITHUB_OUTPUT"
-            fi
-            if grep -Eq '^(Makefile$|config/|sources/|scripts/(firmware_artifacts|kernel_capabilities|build-firmware|promotion|release_workflow|release_storage|release_feed|package_build)[.]|scripts/tests/test_(firmware_artifacts|kernel_capabilities|firmware_channels|hardware_evidence|release_workflow|package_build)[.]|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
-              echo 'native=true' >> "$GITHUB_OUTPUT"
-            fi
-            if grep -Eq '^(Makefile$|config/|sources/prebuilt[.]json$|scripts/(prebuilt[.]py|configure[.]sh|build-firmware[.]sh)$|[.]github/workflows/firmware-checks[.]yml$)' "$changed"; then
-              echo 'prebuilt=true' >> "$GITHUB_OUTPUT"
-            fi
-            if grep -Eq '^sources/(openwrt[.](commit|patch)|openwrt/.*[.](patch|dts|dtsi)|openwrt/package/firmware/ipq-wifi/.+)$' "$changed"; then
-              echo 'patches=true' >> "$GITHUB_OUTPUT"
-            fi
-          fi
-      - if: steps.paths.outputs.native == 'true'
-        name: Install native image tools
+          FULL: ${{ inputs.patch_apply || inputs.full_verify || false }}
+          MANUAL_SCOPE: ${{ inputs.benchmark_scope }}
+        run: python3 -B scripts/ci_scope.py classify
+
+  repository-tests:
+    needs: scope
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: needs.scope.outputs.native == 'true'
+        name: Install missing native image tools
         run: |
           if ! command -v dumpimage || ! command -v fdtget || ! command -v fdtput || ! command -v mkimage || ! command -v dtc; then
-            sudo apt-get -o Acquire::Retries=3 update
-            sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y device-tree-compiler u-boot-tools
+            if ! sudo apt-get -o Acquire::Retries=1 install --no-install-recommends -y device-tree-compiler u-boot-tools; then
+              sudo apt-get -o Acquire::Retries=3 update
+              sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y device-tree-compiler u-boot-tools
+            fi
           fi
           command -v dumpimage fdtget fdtput mkimage dtc
       - name: Run repository tests
@@ -77,21 +82,108 @@ jobs:
     needs: scope
     if: needs.scope.outputs.feed == 'true'
     runs-on: ubuntu-24.04
+    # A fresh Git fetch may start detached automatic maintenance that inherits
+    # the checkout flock. Disposable CI repositories need no automatic GC.
+    env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: maintenance.auto
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: gc.auto
+      GIT_CONFIG_VALUE_1: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Prepare immutable sources and verify the canonical GCC and radio configurations
+      - name: Measure runner and create private cache directories
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential flex bison bc gawk gettext libelf-dev libncurses-dev \
-            libssl-dev python3-dev python3-setuptools rsync unzip zstd
-          make feeds
+          nproc
+          free -h
+          df -h "$RUNNER_TEMP"
+          mkdir -m 700 "$RUNNER_TEMP/jidu-source" "$RUNNER_TEMP/jidu-downloads"
+          mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt"
+      - if: inputs.bypass_cache != true
+        name: Cache exact OpenWrt Git objects
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-source/openwrt.bundle
+          key: openwrt-bundle-v1-${{ hashFiles('sources/openwrt.commit') }}
+      - if: (needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply) && inputs.bypass_cache != true
+        name: Cache exact official compressed OCI layers
+        id: layers
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-downloads/.jidu6111-prebuilt/*.tar.gz
+          key: prebuilt-layers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt.json') }}
+      - name: Overlap source bootstrap, host dependencies and immutable layer downloads
+        env:
+          JIDU6111_OPENWRT_BUNDLE: ${{ runner.temp }}/jidu-source/openwrt.bundle
+          LAYERS_HIT: ${{ steps.layers.outputs.cache-hit }}
+          NEED_LAYERS: ${{ needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply }}
+        run: |
+          set -euo pipefail
+          # Git source preparation, apt installation and archive acquisition
+          # operate on independent state. Join before running native Make.
+          pids=()
+          logs=()
+          launch() {
+            local label=$1
+            shift
+            ( /usr/bin/time -v "$@" ) >"$RUNNER_TEMP/$label.log" 2>&1 &
+            pids+=("$!")
+            logs+=("$RUNNER_TEMP/$label.log")
+          }
+          dependencies() {
+            local package
+            local -a missing=()
+            for package in build-essential flex bison bc gawk gettext libelf-dev libncurses-dev libssl-dev python3-dev python3-setuptools rsync unzip zstd; do
+              if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -Fxq 'install ok installed'; then
+                missing+=("$package")
+              fi
+            done
+            if (( ${#missing[@]} )); then
+              if ! sudo apt-get -o Acquire::Retries=1 install -y "${missing[@]}"; then
+                sudo apt-get -o Acquire::Retries=3 update
+                sudo apt-get -o Acquire::Retries=3 install -y "${missing[@]}"
+              fi
+            fi
+          }
+          export -f dependencies
+          launch source make source
+          launch dependencies bash -e -o pipefail -c dependencies
+          if [[ "$NEED_LAYERS" == true && "$LAYERS_HIT" != true ]]; then
+            launch layers flock -n "$RUNNER_TEMP/jidu-downloads" python3 -B -c '
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from prebuilt import acquire_fresh_layers
+          acquire_fresh_layers(Path(sys.argv[1]), json.load(open("sources/prebuilt.json")))
+          ' "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt"
+          fi
+          failed=0
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[$i]}"; then failed=1; fi
+            cat "${logs[$i]}"
+          done
+          (( failed == 0 ))
+          # Fail explicitly if any preparation child retained the checkout lock.
+          if ! flock -n . true; then
+            echo 'Source preparation did not release the checkout lock.' >&2
+            lslocks || true
+            exit 1
+          fi
+          du -h "$JIDU6111_OPENWRT_BUNDLE"
+      - name: Prepare pinned feeds and index patched recipes
+        run: /usr/bin/time -v make feeds
+      - name: Test prepared DHCP renewal hook
+        run: |
+          test -f openwrt/package/network/config/netifd/files/lib/netifd/dhcp.script
           python3 -B -m unittest discover -s scripts/tests -p test_dhcp_renew.py -v
-          make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
+      - name: Verify canonical GCC and radio configurations
+        run: |
+          /usr/bin/time -v make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
           grep -Fx 'CONFIG_CCACHE=y' openwrt/.config
           grep -Fx "CONFIG_CCACHE_DIR=\"$RUNNER_TEMP/jidu-ccache\"" openwrt/.config
-          make configure CCACHE=0
+          /usr/bin/time -v make configure CCACHE=0
           grep -Fx '# CONFIG_CCACHE is not set' openwrt/.config
           board=CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
           grep -Fx "${board}=y" openwrt/.config
@@ -124,7 +216,7 @@ jobs:
           test ! -e openwrt/feeds/video
           test ! -e openwrt/feeds/telephony
           resolved="$RUNNER_TEMP/jidu-dual-band.config"
-          JIDU6111_RADIO=dual-band bash scripts/configure.sh --resolve "$PWD/config/jidu6111.diffconfig" "$resolved"
+          JIDU6111_RADIO=dual-band /usr/bin/time -v bash scripts/configure.sh --resolve "$PWD/config/jidu6111.diffconfig" "$resolved"
           grep -Fx "${board}=y" "$resolved"
           if grep -Fx "${board}-wcss-off=y" "$resolved"; then
             echo 'WCSS-off still enabled in the dual-band configuration' >&2
@@ -132,13 +224,13 @@ jobs:
           fi
           # A preview must not replace the active dual-variant config.
           grep -Fx "${board}-wcss-off=y" openwrt/.config
-          make configure CCACHE=0 BUILD_RADIO=wcss-off
+          /usr/bin/time -v make configure CCACHE=0 BUILD_RADIO=wcss-off
           grep -Fx "${board}-wcss-off=y" openwrt/.config
           if grep -Fx "${board}=y" openwrt/.config; then
             echo 'Dual-band still enabled in the WCSS-off build' >&2
             exit 1
           fi
-          make configure CCACHE=0
+          /usr/bin/time -v make configure CCACHE=0
           test ! -e openwrt/feeds/nicx_monitor
           if grep -Eq '^CONFIG_PACKAGE_(nicx-telemetry|luci-app-nicx-telemetry)=[ym]$' openwrt/.config; then
             echo 'Retired monitor package selected' >&2; exit 1
@@ -150,14 +242,14 @@ jobs:
         name: Verify pinned official host tools and cross-toolchain without Docker
         run: |
           cache="$RUNNER_TEMP/jidu-downloads"
-          mkdir -m 700 "$cache"
-          flock -n "$cache" python3 -B scripts/prebuilt.py openwrt "$cache" sources/prebuilt.json
-          flock -n "$cache" make -C openwrt -j2 DL_DIR="$cache" toolchain/install
+          /usr/bin/time -v flock -n "$cache" python3 -B scripts/prebuilt.py openwrt "$cache" sources/prebuilt.json
+          /usr/bin/time -v flock -n "$cache" make -C openwrt -j"$(nproc)" DL_DIR="$cache" toolchain/install
+          du -sh "$cache/.jidu6111-prebuilt"
           openwrt/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc --version
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
         name: Apply kernel, procd and networking package patches
         run: >-
-          make -C openwrt target/linux/prepare package/system/procd/prepare package/kernel/mac80211/prepare
+          /usr/bin/time -v make -C openwrt target/linux/prepare package/system/procd/prepare package/kernel/mac80211/prepare
           package/network/services/hostapd/prepare package/network/utils/iw/prepare
           package/network/utils/iwinfo/prepare package/network/services/dnsmasq/prepare package/libs/libubox/prepare
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
@@ -183,12 +275,19 @@ jobs:
           JIDU6111_HOSTAPD_SOURCE="${source%/src/ap/ubus.c}" python3 -B -m unittest discover -s scripts/tests -p test_hostapd_csa.py -v
 
   required:
-    name: Required repository checks
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual repository checks' || 'Required repository checks' }}
     if: always()
-    needs: [scope, verify-feed]
+    needs: [scope, repository-tests, verify-feed]
     runs-on: ubuntu-24.04
     env:
       SCOPE: ${{ needs.scope.result }}
+      TESTS: ${{ needs.repository-tests.result }}
       FEED: ${{ needs.verify-feed.result }}
+      EXPECT_FEED: ${{ needs.scope.outputs.feed }}
     steps:
-      - run: '[[ "$SCOPE" == success && ( "$FEED" == success || "$FEED" == skipped ) ]]'
+      - run: |
+          [[ "$SCOPE" == success && "$TESTS" == success ]] || exit 1
+          case "$EXPECT_FEED:$FEED" in
+            true:success|false:skipped) ;;
+            *) exit 1 ;;
+          esac

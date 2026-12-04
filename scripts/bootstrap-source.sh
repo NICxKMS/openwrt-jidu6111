@@ -77,21 +77,49 @@ fi
 checkout=$(mktemp -d "$project/.openwrt-source.XXXXXX")
 trap 'rm -rf -- "$checkout"' EXIT
 reference=${JIDU6111_OPENWRT_REFERENCE:-}
-if [[ -n "$reference" ]]; then
-    reference=$(realpath -e -- "$reference")
-    [[ $(git -C "$reference" rev-parse --is-shallow-repository) == false ]] || {
-        echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
+# Optional CI cache: a Git bundle of immutable objects, never a cached working
+# tree, hooks, configuration, index or native build state. Local references
+# and incremental workspaces retain their existing behavior.
+bundle=${JIDU6111_OPENWRT_BUNDLE:-}
+if [[ -n $bundle ]]; then
+    [[ $bundle == /* && ! -L $bundle && ( ! -e $bundle || -f $bundle ) ]] || {
+        echo 'Use an absolute regular-file path for the OpenWrt object bundle.' >&2
         exit 1
     }
-    clone_options=(--no-checkout --no-tags --dissociate)
-    if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
-        clone_options+=(--no-hardlinks)
+fi
+initialize_checkout() {
+    if [[ -n "$reference" ]]; then
+        reference=$(realpath -e -- "$reference")
+        [[ $(git -C "$reference" rev-parse --is-shallow-repository) == false ]] || {
+            echo 'Use a complete OpenWrt Git checkout as the source reference.' >&2
+            exit 1
+        }
+        clone_options=(--no-checkout --no-tags --dissociate)
+        if [[ $(stat -c %d -- "$reference/.git/objects") != "$(stat -c %d -- "$checkout")" ]]; then
+            clone_options+=(--no-hardlinks)
+        fi
+        git clone --quiet "${clone_options[@]}" "$reference" "$checkout"
+        git -C "$checkout" remote set-url origin https://github.com/openwrt/openwrt.git
+    else
+        git -C "$checkout" init --quiet
+        git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
     fi
-    git clone --quiet "${clone_options[@]}" "$reference" "$checkout"
-    git -C "$checkout" remote set-url origin https://github.com/openwrt/openwrt.git
-else
-    git -C "$checkout" init --quiet
-    git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
+}
+initialize_checkout
+
+if [[ -n $bundle && -f $bundle ]]; then
+    if git -C "$checkout" fetch --no-tags "$bundle" HEAD &&
+       [[ $(git -C "$checkout" rev-parse FETCH_HEAD) == "$expected_commit" ]]; then
+        echo 'Reused pinned OpenWrt Git bundle.'
+    else
+        # A cache is an optimization, not a prerequisite. Do not reuse any
+        # objects from a failed or wrong-pin fetch, nor overwrite the cache.
+        echo 'Ignoring invalid OpenWrt bundle; retrying exact pinned source acquisition.' >&2
+        rm -rf -- "$checkout"
+        checkout=$(mktemp -d "$project/.openwrt-source.XXXXXX")
+        initialize_checkout
+        bundle=
+    fi
 fi
 
 # Local clone hardlinks immutable objects when both trees share a filesystem.
@@ -122,6 +150,15 @@ fi
     echo 'The prepared OpenWrt commit differs from the pin.' >&2
     exit 1
 }
+if [[ -n $bundle && ! -e $bundle ]]; then
+    # Do not pack or cache overlays. Publish the bundle atomically, and never
+    # replace an existing cache entry. The workflow supplies the parent dir.
+    bundle_tmp=$(mktemp -- "$(dirname -- "$bundle")/.openwrt-bundle.XXXXXXXX")
+    trap 'rm -rf -- "$checkout"; rm -f -- "$bundle_tmp"' EXIT
+    git -C "$checkout" bundle create "$bundle_tmp" HEAD
+    mv -nT -- "$bundle_tmp" "$bundle"
+    [[ ! -e $bundle_tmp ]] || { echo 'OpenWrt bundle appeared during setup.' >&2; exit 1; }
+fi
 [[ ! -s $sources/openwrt.patch ]] || git -C "$checkout" apply "$sources/openwrt.patch"
 while IFS= read -r -d '' overlay; do
     relative=${overlay#"$sources/openwrt/"}
