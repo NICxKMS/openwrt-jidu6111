@@ -84,7 +84,13 @@ jobs:
           receipt=$(time python3 -B scripts/release_workflow.py fetch --channel "$CHANNEL" \
             --tag "$TAG" --commit "$SOURCE" --directory "$assets")
           printf '%s  %s\n' "$MANIFEST_SHA" "$assets/release-manifest.json" | sha256sum --check -
+          # Development verification is local; Stable additionally needs authenticated
+          # GitHub CLI reads to compare its manifest with immutable Development.
+          if [[ "$CHANNEL" == development ]]; then
+            unset GH_TOKEN
+          fi
           time python3 -B scripts/promotion.py verify --directory "$assets" --tag "$TAG" --commit "$SOURCE"
+          unset GH_TOKEN
           # Use the exact selected source's artifact contract. Current workflow
           # ancestry, provenance, immutable promotion and approval checks still apply.
           verifier=$(mktemp -d "$RUNNER_TEMP/jidu-verifier.XXXXXXXX")
