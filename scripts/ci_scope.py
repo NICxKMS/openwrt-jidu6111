@@ -8,9 +8,14 @@ from pathlib import Path
 HOST_FILES = {
     "scripts/install-packages.py", "scripts/package_dashboard.py",
     "scripts/package_transactions.py", "scripts/release-operator.sh",
+    "scripts/package_build.py", "scripts/release_feed.py",
+    "scripts/promotion.py", "scripts/release_workflow.py",
 }
 HOST_TESTS = {
     "test_install_packages.py", "test_package_dashboard.py",
+    "test_package_build.py", "test_release_feed.py",
+    "test_release_workflow.py", "test_firmware_channels.py",
+    "test_hardware_evidence.py",
 }
 
 def classify(changes):
@@ -34,11 +39,11 @@ def classify(changes):
             return "full"
     return scope
 
-def git_scope(base, event, full):
+def git_scope(base, event, full, manual_scope="config"):
     if full:
         return "full"
     if event == "workflow_dispatch":
-        return "config"
+        return manual_scope if manual_scope in {"docs", "host", "config", "full"} else "full"
     if not base or subprocess.run(["git", "cat-file", "-e", base + "^{commit}"],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         return "full"
@@ -55,7 +60,8 @@ def main():
     parser.add_argument("command", choices=["classify"])
     args = parser.parse_args()
     scope = git_scope(os.environ.get("BASE"), os.environ.get("EVENT"),
-                      os.environ.get("FULL") == "true")
+                      os.environ.get("FULL") == "true",
+                      os.environ.get("MANUAL_SCOPE") or "config")
     values = {"kind": scope, "feed": scope in {"config", "full"},
               "patches": scope == "full", "prebuilt": scope in {"config", "full"},
               "native": scope != "docs"}

@@ -13,6 +13,7 @@ class ScopeTests(unittest.TestCase):
     def test_known_classes(self):
         self.assertEqual(classify([("M", "docs/building.md")]), "docs")
         self.assertEqual(classify([("M", "scripts/install-packages.py")]), "host")
+        self.assertEqual(classify([("M", "scripts/package_build.py")]), "host")
         self.assertEqual(classify([("M", "config/jidu6111.diffconfig")]), "config")
         self.assertEqual(classify([("M", "sources/openwrt.patch")]), "full")
         self.assertEqual(classify([("M", "scripts/unknown.py")]), "full")
@@ -63,6 +64,11 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(git_scope(base, "push", True), "full")
                 self.assertEqual(git_scope("0"*40, "push", False), "full")
                 self.assertEqual(git_scope(None, "workflow_dispatch", False), "config")
+                for scope in ("docs", "host", "config", "full"):
+                    self.assertEqual(git_scope(None, "workflow_dispatch", False, scope), scope)
+                    self.assertEqual(git_scope(base, "push", False, scope), "docs")
+                    self.assertEqual(git_scope(None, "workflow_dispatch", True, scope), "full")
+                self.assertEqual(git_scope(None, "workflow_dispatch", False, "bad"), "full")
                 git("rm", "README.md")
                 git("commit", "-qm", "delete")
                 self.assertEqual(git_scope("HEAD^", "push", False), "full")
