@@ -62,6 +62,27 @@ class TransitionTests(unittest.TestCase):
         self.env = dict(os.environ, JIDU6111_OPENWRT_REFERENCE=str(self.upstream))
         self.run_source()
 
+    def test_immutable_bundle_reuses_exact_merge_and_reapplies_overlays(self):
+        bundle = self.root / "source.bundle"
+        original = self.root / "original-tree"
+        self.tree.rename(original)
+        self.env["JIDU6111_OPENWRT_BUNDLE"] = str(bundle)
+        self.run_source()
+        self.assertTrue(bundle.is_file())
+        expected = self.git(self.tree, "rev-parse", "HEAD")
+        self.assertEqual(expected, self.git(original, "rev-parse", "HEAD"))
+        self.tree.rename(self.root / "cold-tree")
+        del self.env["JIDU6111_OPENWRT_REFERENCE"]
+        self.run_source()
+        self.assertEqual(self.git(self.tree, "rev-parse", "HEAD"), expected)
+        self.assertEqual((self.tree / self.overlay).read_text(), "downstream patch\n")
+        self.assertEqual((self.tree / ".git/jidu6111-inputs").read_bytes(),
+                         (original / ".git/jidu6111-inputs").read_bytes())
+        self.tree.rename(self.root / "warm-tree")
+        bundle.write_bytes(b"corrupt bundle")
+        self.run_source(success=False)
+        self.assertFalse(self.tree.exists())
+
     def git(self, repo, *args):
         return subprocess.check_output(["git", "-C", str(repo), *args],
                                        stderr=subprocess.DEVNULL)

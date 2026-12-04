@@ -77,6 +77,16 @@ fi
 checkout=$(mktemp -d "$project/.openwrt-source.XXXXXX")
 trap 'rm -rf -- "$checkout"' EXIT
 reference=${JIDU6111_OPENWRT_REFERENCE:-}
+# Optional CI cache: a Git bundle of immutable objects, never a cached working
+# tree, hooks, configuration, index or native build state. Local references
+# and incremental workspaces retain their existing behavior.
+bundle=${JIDU6111_OPENWRT_BUNDLE:-}
+if [[ -n $bundle ]]; then
+    [[ $bundle == /* && ! -L $bundle && ( ! -e $bundle || -f $bundle ) ]] || {
+        echo 'Use an absolute regular-file path for the OpenWrt object bundle.' >&2
+        exit 1
+    }
+fi
 if [[ -n "$reference" ]]; then
     reference=$(realpath -e -- "$reference")
     [[ $(git -C "$reference" rev-parse --is-shallow-repository) == false ]] || {
@@ -92,6 +102,14 @@ if [[ -n "$reference" ]]; then
 else
     git -C "$checkout" init --quiet
     git -C "$checkout" remote add origin https://github.com/openwrt/openwrt.git
+fi
+
+if [[ -n $bundle && -f $bundle ]]; then
+    git -C "$checkout" fetch --no-tags "$bundle" HEAD
+    [[ $(git -C "$checkout" rev-parse FETCH_HEAD) == "$expected_commit" ]] || {
+        echo 'Cached OpenWrt bundle differs from the pinned merge.' >&2
+        exit 1
+    }
 fi
 
 # Local clone hardlinks immutable objects when both trees share a filesystem.
@@ -122,6 +140,15 @@ fi
     echo 'The prepared OpenWrt commit differs from the pin.' >&2
     exit 1
 }
+if [[ -n $bundle && ! -e $bundle ]]; then
+    # Do not pack or cache overlays. Publish the bundle atomically, and never
+    # replace an existing cache entry. The workflow supplies the parent dir.
+    bundle_tmp=$(mktemp -- "$(dirname -- "$bundle")/.openwrt-bundle.XXXXXXXX")
+    trap 'rm -rf -- "$checkout"; rm -f -- "$bundle_tmp"' EXIT
+    git -C "$checkout" bundle create "$bundle_tmp" HEAD
+    mv -nT -- "$bundle_tmp" "$bundle"
+    [[ ! -e $bundle_tmp ]] || { echo 'OpenWrt bundle appeared during setup.' >&2; exit 1; }
+fi
 [[ ! -s $sources/openwrt.patch ]] || git -C "$checkout" apply "$sources/openwrt.patch"
 while IFS= read -r -d '' overlay; do
     relative=${overlay#"$sources/openwrt/"}
