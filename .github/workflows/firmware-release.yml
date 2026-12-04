@@ -102,9 +102,20 @@ jobs:
           fi
           trap - EXIT
           cat "$RUNNER_TEMP/alpine-pull.log"
-          time docker run --pull=never --rm --security-opt=no-new-privileges -v "$verifier/scripts:/scripts:ro" -v "$assets:/assets:ro" \
-            "$ALPINE_IMAGE" \
-            sh -ec 'apk add --no-cache python3=3.12.16-r0 squashfs-tools=4.7.4-r0 dtc=1.7.2-r0 u-boot-tools=2025.10-r5; python3 -B /scripts/firmware_artifacts.py verify --directory /assets --apk /sbin/apk'
+          # Install pinned tools in the image; run the verifier with the runner's
+          # non-root identity so APK --usermode and private bind mounts both work.
+          docker build --pull=false --build-arg "ALPINE_IMAGE=$ALPINE_IMAGE" \
+            --tag jidu6111-verifier:local - <<'DOCKERFILE'
+          ARG ALPINE_IMAGE
+          FROM ${ALPINE_IMAGE}
+          RUN apk add --no-cache python3=3.12.16-r0 squashfs-tools=4.7.4-r0 dtc=1.7.2-r0 u-boot-tools=2025.10-r5
+          DOCKERFILE
+          test "$(id -u)" -ne 0
+          time docker run --pull=never --rm --network none --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            -v "$verifier/scripts:/scripts:ro" -v "$assets:/assets:ro" \
+            jidu6111-verifier:local \
+            sh -ec 'test "$(id -u)" -ne 0; python3 -B /scripts/firmware_artifacts.py verify --directory /assets --apk /sbin/apk'
           printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
 
       - name: Publish the approved draft
