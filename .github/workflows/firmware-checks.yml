@@ -93,8 +93,21 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 update
             sudo apt-get -o Acquire::Retries=3 install -y "${missing[@]}"
           fi
+      - name: Create private preparation cache directories
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/jidu-source" "$RUNNER_TEMP/jidu-downloads"
+          mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt"
+      - name: Cache exact OpenWrt Git objects
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-source/openwrt.bundle
+          key: openwrt-bundle-v1-${{ hashFiles('sources/openwrt.commit') }}
       - name: Prepare immutable sources and feeds
-        run: make feeds
+        env:
+          JIDU6111_OPENWRT_BUNDLE: ${{ runner.temp }}/jidu-source/openwrt.bundle
+        run: |
+          make feeds
+          du -h "$JIDU6111_OPENWRT_BUNDLE"
       - name: Verify canonical GCC and radio configurations
         run: |
           make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
@@ -155,13 +168,19 @@ jobs:
           for package in ca-bundle jshn jsonfilter ubus uci rpcd; do
             grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config
           done
+      - if: needs.scope.outputs.prebuilt == 'true'
+        name: Cache exact official compressed OCI layers
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-downloads/.jidu6111-prebuilt/*.tar.gz
+          key: prebuilt-layers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt.json') }}
       - if: needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply
         name: Verify pinned official host tools and cross-toolchain without Docker
         run: |
           cache="$RUNNER_TEMP/jidu-downloads"
-          mkdir -m 700 "$cache"
           flock -n "$cache" python3 -B scripts/prebuilt.py openwrt "$cache" sources/prebuilt.json
           flock -n "$cache" make -C openwrt -j2 DL_DIR="$cache" toolchain/install
+          du -sh "$cache/.jidu6111-prebuilt"
           openwrt/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc --version
       - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
         name: Apply kernel, procd and networking package patches
