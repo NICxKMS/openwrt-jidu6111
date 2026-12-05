@@ -82,6 +82,9 @@ timestamps. External persistent cache requires a mounted distinct filesystem.
 Neighbor snapshots are optional, service-group-readable statistics hints, not
 identity authentication. Preserve private configuration and filter contents, and
 follow the recipe guide for ownership, jail, migration and reboot behavior.
+For the supplemental package, an existing YAML configuration without a named
+web user and bcrypt password hash is refused before startup; repair it offline
+without discarding the saved configuration. The pinned base feed is unchanged.
 Do not copy live YAML, leases, logs, tokens, addresses or client identifiers
 into public Git. Rate limits and IPv4/IPv6 subnet grouping are operator
 settings; a per-address IPv4 limit and shared /64 IPv6 bucket are different.
