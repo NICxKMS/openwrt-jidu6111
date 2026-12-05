@@ -24,7 +24,7 @@ class AdGuardServiceTests(unittest.TestCase):
         self.init.write_text((RECIPE / 'files/adguardhome.init').read_text()
                              .replace('/etc/adguardhome', str(self.config)))
 
-    def run_init(self, workdir, memlimit=512):
+    def run_init(self, workdir, memlimit=512, cache=''):
         # Override the OpenWrt service API and the privileged path/ownership
         # probes in a private shell. No actual jail, chown, or procd calls.
         script = f'. {shlex.quote(str(self.init))}\n' + r'''
@@ -36,7 +36,7 @@ uci_validate_section() {
     group=adguardhome
     enabled=1
     neighbor_interface=''
-    filter_cache_dir=''
+    filter_cache_dir="$FIXTURE_CACHE"
     gc=0
     maxprocs=0
     verbose=0
@@ -59,7 +59,8 @@ start_service
         return subprocess.run(
             ['sh', '-c', script], capture_output=True, text=True,
             env={**os.environ, 'FIXTURE_CONFIG': str(self.config),
-                 'FIXTURE_WORK': str(workdir), 'FIXTURE_MEMLIMIT': str(memlimit)},
+                 'FIXTURE_WORK': str(workdir), 'FIXTURE_MEMLIMIT': str(memlimit),
+                 'FIXTURE_CACHE': str(cache)},
             timeout=10)
 
     def test_uses_canonical_ram_path_for_command_and_mount(self):
@@ -89,14 +90,44 @@ start_service
         link = self.root / 'snapshot'
         link.symlink_to(target, target_is_directory=True)
         script = self.root / 'neighbors'
-        script.write_text((RECIPE / 'files/adguardhome-neighbors').read_text()
-                          .replace('dir=/tmp/adguard-client-identity',
-                                   'dir=' + shlex.quote(str(link))))
-        result = subprocess.run(['bash', str(script), 'lan', '853'], capture_output=True,
-                                text=True, timeout=5)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(list(target.iterdir()), [])
+        wrapper = r'''
+stat() { printf '0:853:750\n'; }
+timeout() { printf 'collection reached\n' >&2; return 1; }
+sleep() { return 1; }
+. "$FIXTURE_SCRIPT" lan 853
+'''
+        for directory, reached in ((target, True), (link, False)):
+            with self.subTest(directory=directory):
+                script.write_text((RECIPE / 'files/adguardhome-neighbors').read_text()
+                                  .replace('dir=/tmp/adguard-client-identity',
+                                           'dir=' + shlex.quote(str(directory))))
+                result = subprocess.run(['bash', '-c', wrapper], capture_output=True,
+                                        text=True, env={**os.environ, 'FIXTURE_SCRIPT': str(script)}, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual('collection reached' in result.stderr, reached)
+                self.assertEqual(list(target.iterdir()), [])
 
+
+    def test_cache_link_requires_exact_canonical_text(self):
+        cache = self.config / 'filters'
+        cache.mkdir()
+        data = self.work / 'data'
+        data.mkdir()
+        link = data / 'filters'
+        for text, accepted in ((str(cache), True),
+                               (str(self.config) + '/./filters', False),
+                               (str(self.config / 'other'), False)):
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(text)
+            result = self.run_init(self.work, cache=cache)
+            self.assertEqual(result.returncode == 0, accepted,
+                             result.stdout + result.stderr)
+            if accepted:
+                self.assertIn(f'ADGUARDHOME_FILTER_CACHE={cache}', result.stdout)
+            else:
+                self.assertIn('must exactly match the canonical cache path', result.stderr)
+                self.assertNotIn('set command', result.stdout)
 
     def test_external_cache_requires_distinct_mounted_filesystem(self):
         mountinfo = self.root / 'mountinfo'

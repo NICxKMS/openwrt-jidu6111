@@ -149,7 +149,10 @@ start_service() {
 		# overwrite an existing directory or a link to an unexpected target.
 		if [ -e "$real_work/data/filters" ] || [ -L "$real_work/data/filters" ]; then
 			[ -L "$real_work/data/filters" ] &&
-				[ "$(readlink -f "$real_work/data/filters")" = "$cache" ] || return 1
+				[ "$(readlink "$real_work/data/filters")" = "$cache" ] || {
+				echo 'Persistent filter link must exactly match the canonical cache path.' >&2
+				return 1
+			}
 		fi
 	else
 		[ ! -L "$real_work/data/filters" ] || {

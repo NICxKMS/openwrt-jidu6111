@@ -20,7 +20,10 @@ conffiles and explicitly choose the enable, cache and neighbor opt-ins;
 legacy configuration and recovery artifacts are not automatically moved or removed. Before upgrading, disable
 LAN DNS enforcement and back up the service configuration and package
 recovery artifacts. Verify DNS after enabling 1.0.1 before re-enabling
-enforcement. The unconfigured web setup remains loopback-only.
+enforcement. The unconfigured web setup remains loopback-only. An existing configuration
+without a named web user and bcrypt password hash is refused before listeners
+start. Preserve the existing YAML and repair it offline; do not delete it
+to force setup or silently disable authentication.
 
 The init script accepts the dedicated /etc/adguardhome config directory and
 a dedicated mode-0700 service-owned absolute RAM work directory under /tmp (the normal
@@ -39,7 +42,7 @@ For external caches the parent must be an actual mounted, distinct persistent
 filesystem before service start. Missing or ambiguous mounts fail closed;
 verify the media and mount lifecycle separately. Do not unmount while running.
 The daemon creates a missing filter link as its unprivileged service user
-after reboot. It refuses an existing conflicting link or directory instead
+after reboot. It refuses an existing noncanonical or conflicting link or directory instead
 of moving or deleting data. Preserve any existing filter data before
 migration, and leave the option empty to keep the normal RAM-only layout.
 
@@ -52,8 +55,10 @@ runtime limit in MiB, not an RSS cap. An interrupted
 staging file blocks further updates until the service is stopped and the
 specific stale stage is removed, or RAM is reset on reboot. Cleanup failures
 are reported before replacing a persistent list. HTTP and local
-input errors leave the previous list intact. A successful empty rule list is
-not necessarily an error under upstream semantics. Changed normalized rules are
+input errors leave the previous list intact. An empty or comment-only first
+download is rejected; existing-list refreshes retain upstream semantics. Raw
+inputs of exactly 16 MiB are permitted (subject to the HTTP limit), while
+one extra byte is rejected. Changed normalized rules are
 copied to an atomic destination-side pending file; unchanged contents do
 not rewrite the list bytes, but successful unchanged checks update its
 mtime to preserve the refresh schedule across reboot. This is a small
