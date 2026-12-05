@@ -18,7 +18,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **39 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **43 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -98,6 +98,10 @@ Each row links to the exact repository patch. The catalog includes all **39 inve
 | Patch | Purpose |
 | --- | --- |
 | [packages.patch](../sources/feeds/packages.patch) | Serialize non-thread-safe RRD creation/update calls; bind the unconfigured AdGuard Home setup wizard to loopback. |
+| [900 client identity](../sources/supplements/adguardhome/patches/900-openwrt-lan-client-identity.patch) | Capture downstream client identity changes; final policy restricted by patch 920. |
+| [910 RAM staging](../sources/supplements/adguardhome/patches/910-ram-stage-filter-updates.patch) | Stage normalized filters in RAM; replace changed content atomically. |
+| [920 bound staging and snapshots](../sources/supplements/adguardhome/patches/920-bound-staging-and-neighbor-snapshots.patch) | Bound filter/snapshot input, opt-in persistent cache, statistics-only hints. |
+| [930 fail-closed stage cleanup](../sources/supplements/adguardhome/patches/930-fail-closed-filter-stage-cleanup.patch) | Report staging cleanup failure before persistent replacement. |
 
 ## Main OpenWrt overlay
 

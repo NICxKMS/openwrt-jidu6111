@@ -88,6 +88,7 @@ start_service() {
 		case "$(stat -c '%a' "$config_file")" in 600|640|644) ;; *) return 1;; esac
 	fi
 
+	case "$work_dir" in /*) ;; *) echo 'AdGuard work directory must be absolute.' >&2; return 1;; esac
 	# Base boot creates /var -> /tmp but not necessarily /tmp/lib.
 	if [ "$work_dir" = /var/lib/adguardhome ]; then
 		[ ! -L /tmp/lib ] || return 1
@@ -98,6 +99,7 @@ start_service() {
 	case "$real_work" in /tmp/*) ;; *) echo 'AdGuard work directory must be RAM-backed.' >&2; return 1;; esac
 	safe_owned_dir "$real_work" "$uid" "$gid" || return 1
 	[ "$(stat -f -c '%T' "$real_work")" = tmpfs ] || return 1
+	work_dir="$real_work"
 	# Reject an unexpected data symlink before starting the unprivileged daemon.
 	[ ! -L "$real_work/data" ] || return 1
 	cache=
@@ -124,14 +126,17 @@ start_service() {
 	if [ -n "$neighbor_interface" ]; then
 		case "$neighbor_interface" in -*|*[!A-Za-z0-9_.:-]*) return 1;; esac
 		identity_dir=/tmp/adguard-client-identity
-		if [ ! -L "$identity_dir" ] && mkdir -p -m 0755 "$identity_dir" &&
+		# The pinned BusyBox enables ip and FEATURE_IP_NEIGH. Check the
+		# actual provider and selected interface before enabling the hint.
+		if timeout 5 ip neigh show dev "$neighbor_interface" >/dev/null 2>&1 &&
+		   [ ! -L "$identity_dir" ] && mkdir -p -m 0755 "$identity_dir" &&
 		   [ "$(stat -c '%u:%g:%a' "$identity_dir")" = 0:0:755 ]; then
 			procd_open_instance client_identity
 			procd_set_param command /usr/libexec/adguardhome-neighbors "$neighbor_interface"
 			procd_set_param respawn
 			procd_close_instance
 		else
-			echo 'Unsafe neighbor snapshot directory; identity disabled.' >&2
+			echo 'Neighbor command/interface or snapshot directory unavailable; identity disabled.' >&2
 			identity_dir=
 		fi
 	fi
@@ -144,7 +149,7 @@ start_service() {
 	[ -z "$cache" ] || procd_append_param env ADGUARDHOME_FILTER_CACHE="$cache"
 	[ "$gc" -le 0 ] || procd_append_param env GOGC="$gc"
 	[ "$maxprocs" -le 0 ] || procd_append_param env GOMAXPROCS="$maxprocs"
-	[ "$memlimit" -le 0 ] || procd_append_param env GOMEMLIMIT="$memlimit"
+	[ "$memlimit" -le 0 ] || procd_append_param env GOMEMLIMIT="${memlimit}MiB"
 
 	# Restrict the unconfigured setup wizard to an authenticated SSH tunnel.
 	[ -e "$config_file" ] || procd_append_param command --web-addr 127.0.0.1:3000

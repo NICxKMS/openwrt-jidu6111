@@ -7,7 +7,7 @@ iface="${1:-}"
 case "$iface" in ''|-*|*[!A-Za-z0-9_.:-]*) exit 1;; esac
 dir=/tmp/adguard-client-identity
 [ ! -L "$dir" ] && [ -d "$dir" ] &&
-    [ "$(stat -c '%u:%g:%a' "$dir")" = 0:0:755 ]
+    [ "$(stat -c '%u:%g:%a' "$dir")" = 0:0:755 ] || exit 1
 tmp=
 cleanup() { [ -z "$tmp" ] || rm -f "$tmp"; }
 trap cleanup EXIT
