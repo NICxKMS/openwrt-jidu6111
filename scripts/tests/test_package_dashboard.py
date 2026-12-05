@@ -127,6 +127,25 @@ class PackageDashboardTests(unittest.TestCase):
                 self.assertEqual(self.remote_calls[-1][-1], "adguardhome=" + new)
                 self.assertIn("--simulate", self.remote_calls[-1])
 
+    def test_engine_switch_recomputed_after_external_inventory_change(self):
+        old, new = "1.0.1o-r2", "1.0.1x-r2"
+        self.available["adguardhome"] = {"version": new, "installed-size": 50}
+        self.installed["adguardhome"] = {"version": new}
+        self.dashboard.engine_switch_resolver = lambda inventory: (
+            (old, new, "Upgrading")
+            if inventory["adguardhome"]["version"] == old else None)
+        self.dashboard.sync()
+        self.assertFalse(self.dashboard.can_switch_engine())
+        self.installed["adguardhome"]["version"] = old
+        self.dashboard.sync()
+        self.assertTrue(self.dashboard.can_switch_engine())
+        self.assertEqual(self.dashboard.review({"names": ["adguardhome"], "upgrade": True})[0], 400)
+        self.plan = f"(1/1) Upgrading adguardhome ({old} -> {new})\n"
+        self.assertEqual(self.dashboard.review({"names": ["adguardhome"], "engine_switch": True})[0], 200)
+        self.installed["adguardhome"]["version"] = new
+        self.dashboard.sync()
+        self.assertFalse(self.dashboard.can_switch_engine())
+
     def test_engine_switch_refuses_unrelated_actions_and_wrong_versions(self):
         self.installed["adguardhome"] = {"version": "1.0.1-r4"}
         self.available["adguardhome"] = {"version": "1.0.1-r3", "installed-size": 50}

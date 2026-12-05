@@ -81,8 +81,8 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r1. The experimental profile is
-1.0.1x-r1 and selects the complete pinned urlfilter revision 909f167 instead
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r2. The experimental profile is
+1.0.1x-r2 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -128,9 +128,9 @@ switching or second daemon is required.
 Once separately authorized trusted signing has produced both installable feeds,
 store them under the matching firmware build ID:
 
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r1/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r2/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r1/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r2/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -148,7 +148,7 @@ the matching signed firmware receipt, asset hashes, architecture and native
 APK verification. Test-only qualification outputs are not installable.
 When the other known engine is installed, the matching signed feed exposes
 a separate Switch engine action. It previews and admits only the exact
-o-to-x or x-to-o transaction (or an explicit switch from historical r3 through r7), with no other APK changes. Ordinary updates
+o-to-x or x-to-o transaction, with no other APK changes. Ordinary updates
 cannot perform that transition. Keep a configuration backup, working DNS
 fallback and the previous signed feed before confirming; the installer
 verifies APK state but does not automatically validate DNS health or roll
@@ -164,9 +164,7 @@ pinned release. This is an accepted experimental trade-off, not a claim of
 full equivalence. The 116-case differential fixture has six known attribution
 differences versus optimized; matched-rule sets and match status agree in
 that fixture. Full real-filter and hardware qualification remains required.
-The optimized r5 retains its compatibility-oriented ordering. r3/r4/r6
-identify earlier source revisions; never reuse those versions for changed
-bytes.
+The optimized profile retains its compatibility-oriented ordering.
 
 ## Neighbor identity (optional)
 

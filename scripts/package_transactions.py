@@ -54,7 +54,7 @@ def reviewed_changes(output, names, available, *, upgrade=False, engine_switch=N
 
 class PackageSession:
     def __init__(self, router, kernel, installed, available, featured, remote, apk, refresh, resources,
-                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None, explicit_packages=(), engine_switch_pair=None):
+                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None, explicit_packages=(), engine_switch_pair=None, engine_switch_resolver=None):
         self.router = router
         self.kernel = kernel
         self.feed_label = feed_label
@@ -67,6 +67,7 @@ class PackageSession:
         self.featured = featured
         self.explicit_packages = frozenset(explicit_packages)
         self.engine_switch_pair = engine_switch_pair
+        self.engine_switch_resolver = engine_switch_resolver
         self.remote = remote
         self.apk = apk
         self.refresh = refresh
@@ -189,6 +190,8 @@ class PackageSession:
             raise
         with self.state_lock:
             self.installed = installed
+            if self.engine_switch_resolver is not None:
+                self.engine_switch_pair = self.engine_switch_resolver(installed)
             self.requested = requested
             self.metrics = metrics
             self.updates, self.update_versions = updates, compared

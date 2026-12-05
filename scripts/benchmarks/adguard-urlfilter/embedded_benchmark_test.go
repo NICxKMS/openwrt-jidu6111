@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +47,7 @@ func TestEmbeddedBenchmark(t *testing.T) {
 	runtime.GC()
 	retained := snap()
 	h := sha256.New()
+	attribution := sha256.New()
 	start = time.Now()
 	for i := 0; i < 20000; i++ {
 		k := (i * 17) % 356373
@@ -65,7 +68,24 @@ func TestEmbeddedBenchmark(t *testing.T) {
 			if r.NetworkRule == nil || r.NetworkRule.Whitelist {
 				t.Fatalf("unexpected result for %s", host)
 			}
-			fmt.Fprintf(h, "%s %d %s\n", host, r.NetworkRule.GetFilterListID(), r.NetworkRule.Text())
+			expectedText := fmt.Sprintf("||%x.example.net^", sum[:8])
+			id := r.NetworkRule.GetFilterListID()
+			if r.NetworkRule.Text() != expectedText || (id != rules.ListID(1796400000+k%6) && !(k < 80392 && id == rules.ListID(1796400000+(k+1)%6))) {
+				t.Fatalf("unexpected selected rule or attribution for %s", host)
+			}
+			unique := map[string]bool{}
+			for _, rule := range r.NetworkRules {
+				unique[fmt.Sprintf("%d:%s", rule.GetFilterListID(), rule.Text())] = true
+			}
+			all := make([]string, 0, len(unique))
+			for rule := range unique {
+				all = append(all, rule)
+			}
+			sort.Strings(all)
+			fmt.Fprintf(h, "%s %t %s %s\n", host, ok, expectedText, strings.Join(all, ";"))
+			fmt.Fprintf(attribution, "%s %d %s\n", host, id, expectedText)
+		} else {
+			fmt.Fprintf(h, "%s %t\n", host, ok)
 		}
 	}
 	queries := time.Since(start)
@@ -84,5 +104,5 @@ func TestEmbeddedBenchmark(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Printf("METRICS build_ms=%d retained_bytes=%d build_alloc_bytes=%d queries_ms=%d warm_bytes=%d rebuild_ms=%d double_bytes=%d decision_digest=%x\n", build.Milliseconds(), retained.HeapAlloc-before.HeapAlloc, after.TotalAlloc-before.TotalAlloc, queries.Milliseconds(), warm.HeapAlloc-before.HeapAlloc, rebuild.Milliseconds(), double.HeapAlloc-before.HeapAlloc, h.Sum(nil))
+	fmt.Printf("METRICS build_ms=%d retained_bytes=%d build_alloc_bytes=%d queries_ms=%d warm_bytes=%d rebuild_ms=%d double_bytes=%d decision_digest=%x attribution_digest=%x\n", build.Milliseconds(), retained.HeapAlloc-before.HeapAlloc, after.TotalAlloc-before.TotalAlloc, queries.Milliseconds(), warm.HeapAlloc-before.HeapAlloc, rebuild.Milliseconds(), double.HeapAlloc-before.HeapAlloc, h.Sum(nil), attribution.Sum(nil))
 }

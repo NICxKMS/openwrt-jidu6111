@@ -45,20 +45,21 @@ FEATURED = {
 
 
 ADGUARD_PROFILES = {
-    "optimized": ("AdGuard Home — Optimized", "1.0.1o-r1"),
-    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1x-r1"),
+    "optimized": ("AdGuard Home — Optimized", "1.0.1o-r2"),
+    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1x-r2"),
 }
 
 
-# Earlier signed releases were installed during hardware qualification. Keep
-# them identifiable for explicit transitions, but never select them as the
-# corrected profile feed or silently admit an experimental release.
+# Explicitly admitted engine identities for safe transitions; recognition is
+# not a claim of hardware qualification or eligibility as a current feed.
 ADGUARD_ENGINE_VERSIONS = {
     "1.0.1-r3": "optimized",
     "1.0.1-r4": "experimental",
     "1.0.1-r5": "optimized",
     "1.0.1-r6": "experimental",
     "1.0.1-r7": "experimental",
+    "1.0.1o-r1": "optimized",
+    "1.0.1x-r1": "experimental",
     **{version: name for name, (_, version) in ADGUARD_PROFILES.items()},
 }
 
@@ -471,6 +472,8 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                           "source": identity.source, "radio": identity.radio},
                 verify_identity=lambda: router_identity(connection) == identity,
                 explicit_packages=("adguardhome",), engine_switch_pair=switch_pair,
+                engine_switch_resolver=(lambda inventory: adguard_engine_switch_pair(
+                    inventory.get("adguardhome", {}).get("version"), adguard_profile)) if adguard_profile else None,
                 profile=lambda: world_profile(remote(connection, ["cat", "/etc/apk/world"], capture=True).stdout),
             ),
             launch_browser=launch_browser,

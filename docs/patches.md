@@ -120,7 +120,7 @@ Each row links to the exact repository patch. The catalog includes all **60 inve
 | [980-agh-pr8498-rebuild-lifecycle.patch](../sources/supplements/adguardhome/patches/980-agh-pr8498-rebuild-lifecycle.patch) | Serialize rebuild and close; release unpublished storage on failure. |
 | [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
 | [120 experimental local adaptations](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-local-adaptations.patch) | Consolidated local scanner, matching, attribution policy and regression corrections to the pinned experimental engine. |
-| [990 reject incomplete filter scans](../sources/supplements/adguardhome/patches/990-agh-reject-incomplete-filter-scans.patch) | Preserve the previous engine and close failed replacement storage. |
+| [990 reject incomplete filter scans](../sources/supplements/adguardhome/patches/990-agh-reject-incomplete-filter-scans.patch) | Preserve the previous engine and metadata; retry failed local rebuilds and prevent publication after shutdown. |
 
 ## Main OpenWrt overlay
 

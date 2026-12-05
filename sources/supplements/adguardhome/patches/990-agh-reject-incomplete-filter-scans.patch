@@ -1,8 +1,83 @@
+diff --git a/internal/filtering/filter.go b/internal/filtering/filter.go
+index 3fce722..a89fc38 100644
+--- a/internal/filtering/filter.go
++++ b/internal/filtering/filter.go
+@@ -504,16 +504,19 @@ func (d *DNSFilter) refreshFiltersIntl(block, allow, force bool) (int, bool) {
+ 		toUpd = append(toUpd, toUpdAl...)
+ 		isNetErr = isNetErr || isNetErrAl
+ 	}
++	// Downloaded changes and engine publication have separate lifetimes.
++	if updNum > 0 || d.rebuildPending.Load() {
++		if err := d.enableFilters(false); err != nil {
++			return 0, true
++		}
++	}
+ 	if isNetErr {
+ 		return 0, true
+ 	}
+-
+ 	if updNum == 0 {
+ 		return 0, false
+ 	}
+ 
+-	d.EnableFilters(false)
+-
+ 	for i := range lists {
+ 		if toUpd[i] {
+ 			removeOldFilterFile(ctx, d.logger, lists[i].Path(d.conf.DataDir))
+@@ -838,15 +841,17 @@ func (d *DNSFilter) load(ctx context.Context, flt *FilterYAML) (err error) {
+ }
+ 
+ // EnableFilters enables filters.
+-func (d *DNSFilter) EnableFilters(async bool) {
++func (d *DNSFilter) EnableFilters(async bool) { _ = d.enableFilters(async) }
++
++func (d *DNSFilter) enableFilters(async bool) error {
+ 	d.conf.filtersMu.RLock()
+ 	defer d.conf.filtersMu.RUnlock()
+ 
+-	d.enableFiltersLocked(context.TODO(), async)
++	return d.enableFiltersLocked(context.TODO(), async)
+ }
+ 
+ // enableFiltersLocked enables filters under the conf.filtersMu lock.
+-func (d *DNSFilter) enableFiltersLocked(ctx context.Context, async bool) {
++func (d *DNSFilter) enableFiltersLocked(ctx context.Context, async bool) error {
+ 	filters := make([]Filter, 1, len(d.conf.Filters)+len(d.conf.WhitelistFilters)+1)
+ 	filters[0] = Filter{
+ 		ID:   rulelist.IDCustom,
+@@ -882,6 +887,7 @@ func (d *DNSFilter) enableFiltersLocked(ctx context.Context, async bool) {
+ 	}
+ 
+ 	d.SetEnabled(d.conf.FilteringEnabled)
++	return err
+ }
+ 
+ // ApplyAdditionalFiltering enhances the provided filtering settings with
 diff --git a/internal/filtering/filtering.go b/internal/filtering/filtering.go
-index 62a21b8..ad625ab 100644
+index 62a21b8..9c196f3 100644
 --- a/internal/filtering/filtering.go
 +++ b/internal/filtering/filtering.go
-@@ -788,7 +788,13 @@ func (d *DNSFilter) initFiltering(ctx context.Context, allowFilters, blockFilter
+@@ -287,7 +287,9 @@ type DNSFilter struct {
+ 	// initMu serializes engine construction and shutdown.  Acquire it
+ 	// before engineLock; DNS readers only take engineLock.
+ 	initMu sync.Mutex
+-	closed bool
++	// rebuildPending is independent of downloaded-file checksums.
++	rebuildPending atomic.Bool
++	closed         bool
+ 
+ 	engineLock sync.RWMutex
+ 
+@@ -774,6 +776,7 @@ func (d *DNSFilter) initFiltering(ctx context.Context, allowFilters, blockFilter
+ 	if d.closed {
+ 		return errors.Error("filtering engine is closed")
+ 	}
++	d.rebuildPending.Store(true)
+ 
+ 	rulesStorage, err := newRuleStorage(blockFilters)
+ 	if err != nil {
+@@ -788,7 +791,13 @@ func (d *DNSFilter) initFiltering(ctx context.Context, allowFilters, blockFilter
  	}
  
  	filteringEngine := urlfilter.NewDNSEngine(rulesStorage)
@@ -16,6 +91,30 @@ index 62a21b8..ad625ab 100644
  
  	func() {
  		d.engineLock.Lock()
+@@ -804,6 +813,7 @@ func (d *DNSFilter) initFiltering(ctx context.Context, allowFilters, blockFilter
+ 	// Make sure that the OS reclaims memory as soon as possible.
+ 	debug.FreeOSMemory()
+ 
++	d.rebuildPending.Store(false)
+ 	d.logger.DebugContext(ctx, "initialized filtering engine")
+ 
+ 	return nil
+@@ -1148,12 +1158,13 @@ func (d *DNSFilter) updatesLoop(ctx context.Context) {
+ func (d *DNSFilter) periodicallyRefreshFilters(ivl time.Duration) (nextIvl time.Duration) {
+ 	const maxInterval = time.Hour
+ 
+-	if d.conf.FiltersUpdateIntervalHours == 0 {
++	if d.conf.FiltersUpdateIntervalHours == 0 && !d.rebuildPending.Load() {
+ 		return ivl
+ 	}
+ 
+ 	isNetErr, ok := false, false
+-	_, isNetErr, ok = d.tryRefreshFilters(true, true, false)
++	download := d.conf.FiltersUpdateIntervalHours != 0
++	_, isNetErr, ok = d.tryRefreshFilters(download, download, false)
+ 
+ 	if ok && !isNetErr {
+ 		ivl = maxInterval
 diff --git a/internal/filtering/rewrite/storage.go b/internal/filtering/rewrite/storage.go
 index badd46d..428e750 100644
 --- a/internal/filtering/rewrite/storage.go
@@ -43,19 +142,123 @@ index badd46d..428e750 100644
  	s.logger.InfoContext(
  		context.TODO(),
 diff --git a/internal/filtering/rulelist/engine.go b/internal/filtering/rulelist/engine.go
-index 91ac1db..f9cd2c8 100644
+index 91ac1db..c12425c 100644
 --- a/internal/filtering/rulelist/engine.go
 +++ b/internal/filtering/rulelist/engine.go
-@@ -148,28 +148,36 @@ func (e *Engine) Refresh(
- 		return errors.Join(errs...)
+@@ -27,6 +27,10 @@ type Engine struct {
+ 	// TODO(a.garipov): See if anything else should be protected.
+ 	mu *sync.RWMutex
+ 
++	// refreshMu serializes refresh ownership changes and shutdown.
++	refreshMu sync.Mutex
++	closed    bool
++
+ 	// engine is the filtering engine.
+ 	engine *urlfilter.DNSEngine
+ 
+@@ -68,14 +72,18 @@ func NewEngine(c *EngineConfig) (e *Engine) {
+ 
+ // Close closes the underlying rule-list engine as well as the rule lists.
+ func (e *Engine) Close() (err error) {
++	e.refreshMu.Lock()
++	defer e.refreshMu.Unlock()
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+ 
++	e.closed = true
+ 	if e.storage == nil {
+ 		return nil
  	}
  
--	e.resetStorage(ctx, storage)
-+	if err = e.resetStorage(ctx, storage); err != nil {
-+		errs = append(errs, err)
+ 	err = e.storage.Close()
++	e.storage, e.engine = nil, nil
+ 	if err != nil {
+ 		return fmt.Errorf("closing engine %q: %w", e.name, err)
+ 	}
+@@ -88,15 +96,12 @@ func (e *Engine) Close() (err error) {
+ func (e *Engine) FilterRequest(
+ 	req *urlfilter.DNSRequest,
+ ) (res *urlfilter.DNSResult, hasMatched bool) {
+-	return e.currentEngine().MatchRequest(req)
+-}
+-
+-// currentEngine returns the current filtering engine.
+-func (e *Engine) currentEngine() (engine *urlfilter.DNSEngine) {
+ 	e.mu.RLock()
+ 	defer e.mu.RUnlock()
+-
+-	return e.engine
++	if e.engine == nil {
++		return nil, false
++	}
++	return e.engine.MatchRequest(req)
+ }
+ 
+ // Refresh updates all rule lists in e.  ctx is used for cancellation.
+@@ -113,11 +118,22 @@ func (e *Engine) Refresh(
+ 	maxSize datasize.ByteSize,
+ ) (err error) {
+ 	defer func() { err = errors.Annotate(err, "updating engine %q: %w", e.name) }()
++	e.refreshMu.Lock()
++	defer e.refreshMu.Unlock()
++	e.mu.RLock()
++	closed := e.closed
++	e.mu.RUnlock()
++	if closed {
++		return errors.Error("engine is closed")
 +	}
  
- 	return errors.Join(errs...)
+ 	var filtersToRefresh []*Filter
+ 	for _, f := range e.filters {
+ 		if f.enabled {
+-			filtersToRefresh = append(filtersToRefresh, f)
++			// The candidate owns only newly opened lists, never the active storage.
++			copyFilter := *f
++			copyFilter.ruleList = nil
++			filtersToRefresh = append(filtersToRefresh, &copyFilter)
+ 		}
+ 	}
+ 
+@@ -136,52 +152,59 @@ func (e *Engine) Refresh(
+ 	}
+ 
+ 	ruleLists, errs := engRefr.process(ctx, filtersToRefresh)
+-	if isOneTimeoutError(errs) {
+-		// Don't wrap the error since it's informative enough as is.
+-		return err
++	if len(errs) != 0 {
++		for _, f := range filtersToRefresh {
++			errs = append(errs, f.Close())
++		}
++		return errors.Join(errs...)
+ 	}
+-
+ 	storage, err := filterlist.NewRuleStorage(ruleLists)
+ 	if err != nil {
+-		errs = append(errs, fmt.Errorf("creating rule storage: %w", err))
+-
+-		return errors.Join(errs...)
++		for _, f := range filtersToRefresh {
++			err = errors.WithDeferred(err, f.Close())
++		}
++		return fmt.Errorf("creating rule storage: %w", err)
+ 	}
+-
+-	e.resetStorage(ctx, storage)
+-
+-	return errors.Join(errs...)
++	if err = e.resetStorage(ctx, storage); err != nil {
++		return err
++	}
++	// Publish metadata only when the corresponding engine owns the lists.
++	i := 0
++	for _, f := range e.filters {
++		if f.enabled {
++			*f = *filtersToRefresh[i]
++			i++
++		}
++	}
++	return nil
  }
  
  // resetStorage sets e.storage and e.engine and closes the previous storage.
@@ -70,6 +273,9 @@ index 91ac1db..f9cd2c8 100644
  	e.mu.Lock()
  	defer e.mu.Unlock()
  
++	if e.closed {
++		return errors.WithDeferred(errors.Error("engine is closed"), storage.Close())
++	}
  	prevStorage := e.storage
 -	e.storage, e.engine = storage, urlfilter.NewDNSEngine(storage)
 +	e.storage, e.engine = storage, engine
@@ -84,22 +290,38 @@ index 91ac1db..f9cd2c8 100644
  	if err != nil {
  		e.logger.WarnContext(ctx, "closing old storage", slogutil.KeyError, err)
  	}
+-}
+-
+-// isOneTimeoutError returns true if the sole error in errs is either
+-// [context.Canceled] or [context.DeadlineExceeded].
+-func isOneTimeoutError(errs []error) (ok bool) {
+-	if len(errs) != 1 {
+-		return false
+-	}
+-
+-	err := errs[0]
+-
+-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 +	return nil
  }
  
- // isOneTimeoutError returns true if the sole error in errs is either
+ // engineRefresh represents a single ongoing engine refresh.
 diff --git a/internal/filtering/rulelist/scan_failure_internal_test.go b/internal/filtering/rulelist/scan_failure_internal_test.go
 new file mode 100644
-index 0000000..01970d1
+index 0000000..85567f0
 --- /dev/null
 +++ b/internal/filtering/rulelist/scan_failure_internal_test.go
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,93 @@
 +package rulelist
 +
 +import (
 +	"context"
 +	"errors"
++	"github.com/AdguardTeam/urlfilter"
 +	"log/slog"
++	"net/url"
++	"os"
++	"path/filepath"
 +	"testing"
 +
 +	"github.com/AdguardTeam/urlfilter/filterlist"
@@ -137,6 +359,51 @@ index 0000000..01970d1
 +	require.True(t, list.closed)
 +	_, ok := e.engine.Match("first.example")
 +	require.True(t, ok)
++}
++
++func TestResetStorageAfterClose(t *testing.T) {
++	e := NewEngine(&EngineConfig{Logger: slog.Default(), Name: "test"})
++	require.NoError(t, e.Close())
++	list := &scanFailureList{Interface: filterlist.NewString(&filterlist.StringConfig{ID: 1, RulesText: "||first.example^"})}
++	bad, err := filterlist.NewRuleStorage([]filterlist.Interface{list})
++	require.NoError(t, err)
++	require.Error(t, e.resetStorage(context.Background(), bad))
++	require.True(t, list.closed)
++	require.Nil(t, e.engine)
++	require.Nil(t, e.storage)
++}
++
++func TestRefreshPreservesActiveOwnershipAndRecovers(t *testing.T) {
++	ctx := context.Background()
++	root := t.TempDir()
++	source := filepath.Join(root, "source.txt")
++	require.NoError(t, os.WriteFile(source, []byte("||previous.example^\n"), 0600))
++	f, err := NewFilter(&FilterConfig{URL: &url.URL{Scheme: "file", Path: source}, Name: "test", UID: NewUID(), URLFilterID: 1, Enabled: true})
++	require.NoError(t, err)
++	e := NewEngine(&EngineConfig{Logger: slog.Default(), Name: "test", Filters: []*Filter{f}})
++	defer e.Close()
++	refresh := func() error {
++		return e.Refresh(ctx, make([]byte, DefaultRuleBufSize), nil, root, DefaultMaxRuleListSize)
++	}
++	require.NoError(t, refresh())
++	oldList, oldChecksum := f.ruleList, f.checksum
++	oldEngine := e.engine
++	require.NoError(t, os.Remove(source))
++	require.Error(t, refresh())
++	require.Same(t, oldEngine, e.engine)
++	require.Same(t, oldList, f.ruleList)
++	require.Equal(t, oldChecksum, f.checksum)
++	_, ok := e.FilterRequest(&urlfilter.DNSRequest{Hostname: "previous.example"})
++	require.True(t, ok)
++	require.NoError(t, os.WriteFile(source, []byte("||replacement.example^\n"), 0600))
++	require.NoError(t, refresh())
++	_, ok = e.FilterRequest(&urlfilter.DNSRequest{Hostname: "replacement.example"})
++	require.True(t, ok)
++	require.NotEqual(t, oldChecksum, f.checksum)
++	require.NoError(t, e.Close())
++	require.Error(t, refresh())
++	_, ok = e.FilterRequest(&urlfilter.DNSRequest{Hostname: "replacement.example"})
++	require.False(t, ok)
 +}
 diff --git a/internal/filtering/rulelist/textengine.go b/internal/filtering/rulelist/textengine.go
 index 0a98f82..4a68894 100644
@@ -185,3 +452,41 @@ index 3c3a219..3a9c9e6 100644
  
  	ss.logger.InfoContext(ctx, "reset rules", "count", ss.engine.RulesCount)
  
+diff --git a/internal/filtering/scan_retry_internal_test.go b/internal/filtering/scan_retry_internal_test.go
+new file mode 100644
+index 0000000..d93bbff
+--- /dev/null
++++ b/internal/filtering/scan_retry_internal_test.go
+@@ -0,0 +1,32 @@
++package filtering
++
++import (
++	"github.com/stretchr/testify/require"
++	"os"
++	"testing"
++)
++
++func TestRefreshRetriesFailedPublicationWithoutDownloads(t *testing.T) {
++	d := newDNSFilter(t)
++	defer d.Close()
++	d.conf.UserRules = []string{"||previous.example^"}
++	require.NoError(t, d.enableFilters(false))
++	previous := d.filteringEngine
++	d.conf.Filters = []FilterYAML{{Enabled: true, Filter: Filter{ID: 123}}}
++	path := d.conf.Filters[0].Path(d.conf.DataDir)
++	require.NoError(t, os.Mkdir(path, 0700))
++	require.Error(t, d.enableFilters(false))
++	require.True(t, d.rebuildPending.Load())
++	require.Same(t, previous, d.filteringEngine)
++	_, failed := d.refreshFiltersIntl(false, false, false)
++	require.True(t, failed)
++	require.Same(t, previous, d.filteringEngine)
++	require.NoError(t, os.Remove(path))
++	require.NoError(t, os.WriteFile(path, []byte("||replacement.example^\n"), 0600))
++	n, failed := d.refreshFiltersIntl(false, false, false)
++	require.False(t, failed)
++	require.Zero(t, n)
++	require.False(t, d.rebuildPending.Load())
++	_, ok := d.filteringEngine.Match("replacement.example")
++	require.True(t, ok)
++}
