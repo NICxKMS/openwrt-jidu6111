@@ -482,9 +482,10 @@ def native_environment():
 
 def normalize_sdk_origins(source):
     """SDK linked-feed recipes live outside TOPDIR; keep APK origins portable."""
-    path = source / "include/package-defaults.mk"
-    original = "SOURCE:=$(patsubst $(TOPDIR)/%,%,$(if $(__pkg_source_makefile),$(__pkg_source_makefile),$(CURDIR)))"
-    replacement = "SOURCE:=$(patsubst $(abspath $(TOPDIR)/../recipes)/%,recipes/%,$(patsubst $(TOPDIR)/%,%,$(if $(__pkg_source_makefile),$(__pkg_source_makefile),$(CURDIR))))"
+    # SOURCE is also used by native metadata/Kconfig and must stay untouched.
+    path = source / "include/package-pack.mk"
+    original = '--info "origin:$(SOURCE)"'
+    replacement = '--info "origin:$(patsubst $(abspath $(TOPDIR)/../recipes)/%,recipes/%,$(SOURCE))"'
     text = path.read_text()
     if text.count(original) != 1:
         raise ValueError("Unsupported SDK package origin definition")

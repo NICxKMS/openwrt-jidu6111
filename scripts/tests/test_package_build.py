@@ -50,9 +50,12 @@ class PackageBuildTests(unittest.TestCase):
             root = Path(directory)
             include = root / "include"
             include.mkdir()
-            path = include / "package-defaults.mk"
-            path.write_text("  SOURCE:=$(patsubst $(TOPDIR)/%,%,$(if $(__pkg_source_makefile),$(__pkg_source_makefile),$(CURDIR)))\n")
+            defaults = include / "package-defaults.mk"
+            defaults.write_text("  SOURCE:=/original/recipe\n")
+            path = include / "package-pack.mk"
+            path.write_text('  --info "origin:$(SOURCE)"\n')
             normalize_sdk_origins(root)
+            self.assertEqual(defaults.read_text(), "  SOURCE:=/original/recipe\n")
             self.assertIn("$(abspath $(TOPDIR)/../recipes)/%,recipes/%", path.read_text())
             with self.assertRaisesRegex(ValueError, "Unsupported SDK"):
                 normalize_sdk_origins(root)
