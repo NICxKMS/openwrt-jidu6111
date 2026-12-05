@@ -34,7 +34,7 @@ WCSS-off disables the integrated radio and its WCSS reserved-memory region. Actu
 | Nano, ethtool, tcpdump-mini, lsusb | Nicx telemetry, nlbwmon, vnStat |
 | Board calibration and recovery support | iperf3, ip-full, htop, additional USB adapters and NTFS3 |
 
-Build AdGuard Home, collectd/RRD statistics and extra disk utilities on demand against the matching firmware SDK. The [package guide](docs/packages.md) explains installation, trust and supplemental packages. [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) supplies independently signed router packages through its own releases.
+Build optional services on demand against the matching firmware SDK. See the [maintained supplements and recovery guide](docs/supplements.md) for AdGuard Home, CAKE autorate, Vantage and DNS enforcement. The [package guide](docs/packages.md) explains installation, trust and supplemental packages. [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) supplies independently signed router packages through its own releases.
 
 ## Firmware engineering
 
@@ -88,6 +88,7 @@ Use the actual router address. The dashboard selects the matching signed release
 | --- | --- |
 | [Local building](docs/building.md) | Prerequisites, configuration, caching, incremental builds, diagnostics and storage |
 | [Packages](docs/packages.md) | Browser installer, SDK compilation, supplemental feeds and signing |
+| [Maintained supplements](docs/supplements.md) | Optional recipes, operator controls, qualification and recovery |
 | [Release operations](docs/release-operations.md) | Versioning, GitHub setup, publication, promotion and retention |
 | [Hardware testing](docs/hardware-testing.md) | Acceptance checks, measurements and evidence |
 | [Patch catalog](docs/patches.md) | Complete patch inventory, board files, overlay changes and resource policies |
