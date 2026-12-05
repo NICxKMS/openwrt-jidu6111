@@ -2,9 +2,9 @@
 
 ## Source and versions
 
-The materializer verifies upstream tag `v1.3.0`'s pinned commit
-`b166c48591ca333d488d36a906d79ef69959ca8f`, tree and exported recipe
-archive. It retains the GPL-3.0-or-later source license, theme NOTICE and
+The pinned commit `b166c48591ca333d488d36a906d79ef69959ca8f` corresponds
+to upstream `v1.3.0`. The materializer verifies the commit, tree and exported
+recipe archive without resolving a live tag. It retains the GPL-3.0-or-later source license, theme NOTICE and
 OFL-1.1 font attribution. It does not run the upstream installer or import
 its repository key.
 

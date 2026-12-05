@@ -127,16 +127,16 @@ python3 scripts/release_feed.py download --router 192.168.50.1 \
 
 The tool writes a `feed/` subdirectory. It checks the read-only firmware marker, board, target, architecture, complete kernel package version, public-key fingerprint and asset digests. If no exact managed release matches, do not substitute a newer feed.
 
-### Archived releases and local feeds
+### Legacy releases and local feeds
 
-The archived Stable v1.0.0 predates the managed build marker. Download its original APK feed archive and `SHA256SUMS` from the [release page](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Verify the archive against its published checksum, extract it, and locate the directory containing `packages.adb` and the APKs. Use that exact known matching feed:
+Stable v1.0.0 uses the legacy release format and predates the managed build marker. Download its original APK feed archive and `SHA256SUMS` from the [release page](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Verify the archive against its published checksum, extract it, and locate the directory containing `packages.adb` and the APKs. Use that exact known matching feed:
 
 ```sh
 python3 scripts/install-packages.py --router 192.168.50.1 \
   --feed /linux/path/to/extracted/packages
 ```
 
-For local feeds, the operator establishes the artifact's provenance and exact firmware match before selection; the installer cannot infer a managed release identity from the directory. Native APK signature and dependency checks still apply. A supplemental feed requires a managed build marker; do not mix supplements with the archived Stable feed.
+For local feeds, the operator establishes the artifact's provenance and exact firmware match before selection; the installer cannot infer a managed release identity from the directory. Native APK signature and dependency checks still apply. A supplemental feed requires a managed build marker; do not mix supplements with the legacy-format Stable feed.
 
 Serve the extracted feed only from a trusted computer on the local network:
 

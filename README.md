@@ -23,7 +23,7 @@ Independent OpenWrt firmware for the JioRouter AX6000 JIDU6111, with a small bas
 
 WCSS-off disables the integrated radio and its WCSS reserved-memory region. Available RAM depends on the running system. Managed releases of this configuration provide both variants, matching initramfs FITs and a shared signed APK feed.
 
-**Stable** (GitHub Latest) records the confirmed production build; **Development** (prerelease) is the current test candidate. Check the exact release's assets and hardware verification status, not the current source version. Older archived releases may have only one radio variant and use their original checksum and feed format.
+**Stable** (GitHub Latest) records the confirmed production build; **Development** (prerelease) is the current test candidate. Check the exact release's assets and hardware verification status, not the current source version. Legacy-format releases may have only one radio variant and use their original checksum and feed format.
 
 ## Features
 
@@ -39,7 +39,7 @@ The [patch catalog](docs/patches.md) describes the Qualcomm PPE/EDMA, ath11k, ne
 
 1. Confirm the case label and run `ubus call system board` on an OpenWrt router. Stop if the board ID does not match; never force an incompatible sysupgrade.
 2. Connect by Ethernet. Back up configuration, package selections, service data, calibration/recovery files and the known-good image with its signed feed.
-3. Verify the selected image SHA-256 against the release manifest, or the archived release's `SHA256SUMS` if it predates managed manifests. Copy the verified sysupgrade image to the router and run `sysupgrade -T /tmp/IMAGE.bin` with the actual filename.
+3. Verify the selected image SHA-256 against the release manifest, or the legacy-format release's `SHA256SUMS` if it predates managed manifests. Copy the verified sysupgrade image to the router and run `sysupgrade -T /tmp/IMAGE.bin` with the actual filename.
 4. Flash through LuCI or `sysupgrade /tmp/IMAGE.bin` only after validation. Retain settings only when compatible. After boot, verify wired access, WAN, DNS, radios, memory, package trust and enabled services against the [hardware checklist](docs/hardware-testing.md).
 
 For first installation from stock or a non-booting system, follow the [board maintainer's UART/TFTP procedure](https://github.com/openwrt/openwrt/pull/26498). Use 3.3 V UART at 115200 8N1. Preserve `0:ART`, `MFG`, `0:BDF` and the U-Boot environment before writing NAND. Verify the matching dual-band RAM-boot image first.
@@ -73,7 +73,7 @@ After verifying the router's SSH host key and configuring authorized root key au
 make install-packages ROUTER=192.168.50.1
 ```
 
-Substitute the actual router address. The dashboard selects the matching managed signed feed and supports supplemental feeds and package-list backup/restore. For an archived or unmatched build, see [local feeds](docs/packages.md#archived-releases-and-local-feeds).
+Substitute the actual router address. The dashboard selects the matching managed signed feed and supports supplemental feeds and package-list backup/restore. For a legacy-format or unmatched build, see [local feeds](docs/packages.md#legacy-releases-and-local-feeds).
 
 ## Documentation
 
