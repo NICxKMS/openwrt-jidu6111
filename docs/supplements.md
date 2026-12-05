@@ -39,7 +39,11 @@ Routine isolated qualification (use a distinct private test key and the
 canonical release public PEM, both already prepared under private state):
 
 ```sh
-python3 -B scripts/package_build.py build   --channel development --tag MANAGED_RELEASE_TAG --exact-base   --qualification-public-key /private/canonical-public.pem   --key /private/test-key.pem --recipe sources/supplements/cake-autorate   --output /private/new-qualification-directory cake-autorate
+python3 -B scripts/package_build.py build \
+  --channel development --tag MANAGED_RELEASE_TAG --exact-base \
+  --qualification-public-key /private/canonical-public.pem \
+  --key /private/test-key.pem --recipe sources/supplements/cake-autorate \
+  --output /private/new-qualification-directory cake-autorate
 ```
 
 Use the actual managed channel/tag and a new output directory with an existing
@@ -97,12 +101,46 @@ enforcement if the resolver might be absent. Reinstall and validate the
 matching signed resolver before enabling it again. Follow the helper guide
 for scoped transactions and concurrent-writer limitations.
 
+For an explicitly authorized installation or recovery, copy the reviewed
+helper to `/usr/sbin/dns-enforcement` with executable permissions and keep
+its operator guide on the router. Preserve both files and the native firewall
+configuration in the upgrade backup. The existing helper recognizes these
+named UCI sections (not anonymous rules with similar display names):
+
+| Section ID | UCI type | Name | Required settings |
+| --- | --- | --- | --- |
+| dns_enforce_v4 | redirect | DNS enforcement IPv4 | src=lan, family=ipv4, proto=tcp udp, src_dport=53, dest_ip=actual local IPv4 resolver, dest_port=53, target=DNAT, reflection=0 |
+| dns_enforce_v6 | redirect | DNS enforcement IPv6 | src=lan, family=ipv6, proto=tcp udp, src_dport=53, dest_ip=actual local IPv6 resolver, dest_port=53, target=DNAT, reflection=0 |
+| dns_enforce_853 | rule | DNS enforcement encrypted | src=lan, dest=wan, family=any, proto=tcp udp, dest_port=853, target=REJECT |
+
+Provision all three disabled initially; the helper deliberately does not
+create rules or accept additional match options. Use the actual local
+resolver addresses (not example addresses or a loopback destination).
+Check that the LAN and WAN zone names match this contract before using the
+helper. Never overwrite unrelated UCI sections. Save/apply and verify with
+the normal firewall tools, then use the helper's on command only after
+both resolver addresses are healthy. The Port Forwards and Traffic Rules
+pages in LuCI expose the underlying rules for manual recovery. For existing
+installations, compare and preserve the current configuration rather than
+recreating it blindly. Keep a wired recovery path; no router action is
+implied by this source documentation.
+
 CAKE autorate: first verify ordinary fixed-rate SQM, actual WAN/IFB mapping
 and offload interaction. Use one controller, opt in explicitly, and preserve
 the primary config and UCI activation flag. Stop the controller before manual
 SQM restarts; verify fixed-rate shaping after stopping. Restore the known-good
 package/config if migration fails. Reflector loss, reboot, WAN reconnect,
 variable-rate adaptation and shaping performance need actual hardware tests.
+
+For a connection switching between nominal 30 and 100 Mbit/s plans, a
+starting example is 10/25/95 Mbit/s down and 10/25/90 Mbit/s up
+(minimum/base/maximum). A mixed-family reflector pool with four active
+reflectors at 400 ms per reflector keeps aggregate probing near ten
+probes/s; verify reachability and rotation on the actual link. These
+are optional example values, not automatic defaults, and they do not
+guarantee plan-change tracking. Select overhead, MPU, latency thresholds
+and rates from measured link behavior. Do not change WAN or LAN prefixes
+to configure autorate.
 
 Vantage: preserve existing theme/dashboard settings, confirm intended
 dependencies, test the dashboard and traffic view. Do not add unrelated
