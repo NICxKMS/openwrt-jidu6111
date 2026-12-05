@@ -8,7 +8,7 @@ Use authorized read-only SSH access to the router. Verify the host key before co
 make verify-router ROUTER=192.168.50.1
 ```
 
-Use the actual router address. Build-host verification confirms artifact integrity, not boot, functionality or stability. Only report observations from the exact image and configuration tested.
+Use the actual router address. This command reads the installed identity and trusted key fingerprints; it does not identify the release tag or recover the original sysupgrade file's digest. Record those separately from the verified installation artifact and release metadata. An older image may lack the build marker. Build-host verification confirms artifact integrity, not boot, functionality or stability. Only report observations from the exact image and configuration tested.
 
 Before installing a candidate, preserve a known-good image, matching signed feed, configuration, requested package list, service databases and board recovery data. Use Ethernet and require `sysupgrade -T` to pass. Follow the [installation guide](../README.md#install-safely).
 
