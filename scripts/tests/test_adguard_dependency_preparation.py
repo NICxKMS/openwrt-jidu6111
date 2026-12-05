@@ -112,6 +112,14 @@ class DependencyPreparationTests(unittest.TestCase):
             self.prepare()
         self.assert_clean()
 
+    def test_nested_unlisted_patch_is_refused(self):
+        nested = self.patchdir / 'nested'
+        nested.mkdir()
+        (nested / 'unlisted.patch').write_text(self.diff.read_text())
+        with self.assertRaisesRegex(ValueError, 'inventory is incomplete'):
+            self.prepare()
+        self.assert_clean()
+
     def test_vcs_fallback_is_refused(self):
         with self.assertRaises(ValueError):
             HELPER.prepare(self.app, self.recipe, self.proxy + ',direct')

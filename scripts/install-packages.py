@@ -67,7 +67,7 @@ def adguard_profile_feed(identity, choice="auto", explicit=None, *, state_root=N
             raise ValueError("AdGuard Home profiles require an exact firmware build marker")
         return None
     root = state_root if state_root is not None else Path(
-        os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))
+        os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
     ) / "jidu6111/supplements"
     paths = {name: root / identity.build_id / "adguardhome" / version
              for name, (_, version) in ADGUARD_PROFILES.items()}

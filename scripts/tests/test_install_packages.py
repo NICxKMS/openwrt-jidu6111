@@ -167,6 +167,15 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "explicit"):
                 INSTALLER.adguard_profile_feed(self.identity, explicit=exp, state_root=root)
 
+    def test_adguard_empty_state_home_uses_home_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            opt = home / ".local/state/jidu6111/supplements" / self.identity.build_id / "adguardhome" / "1.0.1-r3"
+            opt.mkdir(parents=True)
+            (opt / "firmware.json").write_text("{}")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": ""}), patch.object(Path, "home", return_value=home):
+                self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, "optimized"), ("optimized", opt))
+
     def test_adguard_profile_catalog_matches_only_one_exact_daemon(self):
         opt = {"adguardhome": {"version": "1.0.1-r3"}}
         exp = {"adguardhome": {"version": "1.0.1-r4"}}

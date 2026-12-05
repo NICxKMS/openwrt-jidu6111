@@ -4,7 +4,7 @@ Run outside the firmware tree in separate disposable source directories. Use
 Go 1.27.4 and the same pinned module graph, filter corpus and CPU allocation
 for the upstream baseline and patched candidate. Do not use private query logs.
 
-1. Generate a fresh corpus with `python3 generate.py /private/corpus`.
+1. Generate a fresh corpus with `python3 /path/to/firmware/scripts/benchmarks/adguard-urlfilter/generate.py /private/corpus`.
 2. Copy both Go test files to each disposable urlfilter module root.
 3. Run `GOMAXPROCS=4 go test -p 4 -c -o /private/variant.test .`.
 4. Run the test executable three times with `EMBEDDED_CORPUS=/private/corpus

@@ -92,7 +92,7 @@ def _prepare(app, recipe, proxy):
         if not selected:
             raise ValueError(f'No patches selected for {name} ({profile})')
         m['patches'] = selected
-    if seen_paths != {p.relative_to(patch_root) for p in patch_root.glob('*.patch')}:
+    if seen_paths != {p.relative_to(patch_root) for p in patch_root.rglob('*.patch')}:
         raise ValueError('Dependency patch inventory is incomplete')
     with tempfile.TemporaryDirectory(prefix='agh-deps-') as tmp:
         temp = Path(tmp)

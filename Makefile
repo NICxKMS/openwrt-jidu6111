@@ -48,7 +48,7 @@ help:
 	  'make release-dev     Stage a Development candidate and request publication' \
 	  'make promote         Stage the tested candidate and request Stable approval' \
 	  'make verify-router   Read the installed firmware identity over SSH' \
-	  'make install-packages Open package manager (ADGUARD_PROFILE=auto|optimized|experimental|none)' \
+	  'make install-packages ROUTER=<root@address>  Open package manager (ADGUARD_PROFILE=auto|optimized|experimental|none)' \
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
 	  'make clean-local     Explicitly clean local target outputs; FULL=1 also removes tools/toolchain.' \

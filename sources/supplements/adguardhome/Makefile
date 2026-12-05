@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
+AGH_RECIPE_DIR:=$(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adguardhome
 PKG_VERSION:=1.0.1
-AGH_ENGINE_PROFILE:=$(strip $(shell cat "$(CURDIR)/engine-profile"))
+AGH_ENGINE_PROFILE:=$(strip $(shell cat "$(AGH_RECIPE_DIR)/engine-profile"))
 ifeq ($(AGH_ENGINE_PROFILE),optimized)
   PKG_RELEASE:=3
 else ifeq ($(AGH_ENGINE_PROFILE),experimental)
@@ -86,7 +88,7 @@ define Build/Configure
 	$(call GoPackage/Build/Configure)
 	test -d "$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)/build/static"
 	test -f "$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)/internal/filtering/safesearch/rules/google.txt"
-	$(GO_BIN_PATH) python3 "$(CURDIR)/prepare-dependencies.py" \
+	$(GO_BIN_PATH) python3 "$(AGH_RECIPE_DIR)/prepare-dependencies.py" \
 		"$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)" \
 		--proxy "file://$(GO_MOD_CACHE_DIR)/cache/download,https://proxy.golang.org"
 	cd "$(GO_PKG_BUILD_DIR)" && $(GO_BIN_PATH) GOENV=off GOTOOLCHAIN=local GOWORK=off \

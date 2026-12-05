@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,22 @@ SPEC.loader.exec_module(BUILD)
 
 
 class ProfileBuildTests(unittest.TestCase):
+    def test_recipe_profile_path_is_independent_of_make_cwd(self):
+        recipe = SCRIPT.parents[1] / "sources/supplements/adguardhome/Makefile"
+        prefix = recipe.read_text().split("PKG_SOURCE:=", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rules.mk").touch()
+            folder = root / "nested/recipe"
+            folder.mkdir(parents=True)
+            (folder / "Makefile").write_text(prefix + "\n.PHONY: show\nshow:\n\t@echo $(PKG_RELEASE)\n")
+            for profile, release in (("optimized", "3"), ("experimental", "4")):
+                (folder / "engine-profile").write_text(profile + "\n")
+                output = subprocess.check_output(
+                    ["make", "-s", "-f", str(folder / "Makefile"), "TOPDIR=" + str(root), "show"],
+                    cwd=root, text=True)
+                self.assertEqual(output.strip(), release)
+
     def test_eight_first_four_only_after_failure(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -25,7 +42,9 @@ class ProfileBuildTests(unittest.TestCase):
                 if "--jobs" not in command:
                     return SimpleNamespace(returncode=0)
                 attempts.append(command[command.index("--jobs") + 1])
-                self.assertIn("--qualification-public-key", command)
+                self.assertEqual(command[command.index("--qualification-public-key") + 1],
+                                 str(args.qualification_public_key.absolute()))
+                self.assertEqual(command[command.index("--key") + 1], str(args.key.absolute()))
                 self.assertIn("--exact-base", command)
                 return SimpleNamespace(returncode=next(codes))
 
@@ -33,4 +52,5 @@ class ProfileBuildTests(unittest.TestCase):
                 self.assertEqual(BUILD.build_profiles(args), 0)
             self.assertEqual(attempts, ["8", "4", "8"])
             self.assertEqual((args.output / "optimized-exit-status").read_text(), "0\n")
+            self.assertEqual((args.output / "experimental-exit-status").read_text(), "0\n")
             self.assertFalse((args.output / "experimental-4jobs.log").exists())

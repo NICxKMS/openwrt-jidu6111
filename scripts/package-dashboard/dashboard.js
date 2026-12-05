@@ -466,7 +466,7 @@ $("profile-file").addEventListener("change",async e=>{
     const installed=names.filter(n=>find(n)?.installed), available=names.filter(n=>actionFor(find(n))==="install"), missing=names.filter(n=>!installed.includes(n)&&!available.includes(n));
     const panel=$("restore-result");panel.hidden=false;panel.replaceChildren(node("h2","Restore preview"));
     for(const [label,items] of [["Already installed",installed],["Available to install",available],["Unavailable or protected",missing]]){const d=node("details");d.append(node("summary",label+" ("+items.length+")"),node("p",items.join(", ")||"None","muted"));panel.append(d);}
-    const add=button("Queue "+available.length+" available packages",()=>{if(!allowed())return;if([...state.selected.values()].some(a=>a!=="install")){notice("Review or clear the queued update first.",true);return;}for(const n of available)if(actionFor(find(n))==="install")state.selected.set(n,"install");saveQueue();route("packages",true);},"primary");add.disabled=!available.length;panel.append(add);
+    const add=button("Queue "+available.length+" available packages",()=>{if(!allowed())return;if([...state.selected.values()].some(a=>a!=="install")){notice("Review or clear the queued package change (including an engine switch) first.",true);return;}for(const n of available)if(actionFor(find(n))==="install")state.selected.set(n,"install");saveQueue();route("packages",true);},"primary");add.disabled=!available.length;panel.append(add);
   }catch(error){notice(error.message,true);}
 });
 const theme=read("theme",matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light",true);
