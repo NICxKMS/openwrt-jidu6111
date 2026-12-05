@@ -1,0 +1,261 @@
+--- a/internal/filtering/filter.go
++++ b/internal/filtering/filter.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"fmt"
+ 	"io"
+ 	"log/slog"
+@@ -295,10 +296,11 @@
+ 		}
+ 
+ 		toUpd = append(toUpd, FilterYAML{
+-			ID:       flt.ID,
+-			URL:      flt.URL,
+-			Name:     flt.Name,
+-			checksum: flt.checksum,
++			ID:          flt.ID,
++			URL:         flt.URL,
++			Name:        flt.Name,
++			checksum:    flt.checksum,
++			LastUpdated: flt.LastUpdated,
+ 		})
+ 	}
+ 
+@@ -399,8 +401,7 @@
+ // Algorithm:
+ //
+ //  1. Get the list of filters to be updated.  For each filter, run the download
+-//     and checksum check operation.  Store downloaded data in a temporary file
+-//     inside data/filters directory
++//     and checksum check operation.  Stage downloaded data in the data directory, outside the persistent filters directory
+ //
+ //  2. For each filter, if filter data hasn't changed, just set new update time
+ //     on file.  Otherwise, rename the temporary file (<temp> -> 1.txt).  Note
+@@ -479,6 +480,9 @@
+ 	ctx := context.TODO()
+ 
+ 	b, err = d.updateIntl(ctx, filter)
++	if err != nil {
++		return false, err
++	}
+ 	filter.LastUpdated = time.Now()
+ 	if !b {
+ 		chErr := os.Chtimes(
+@@ -499,36 +503,105 @@
+ func (d *DNSFilter) updateIntl(ctx context.Context, flt *FilterYAML) (ok bool, err error) {
+ 	d.logger.DebugContext(ctx, "downloading update for filter", "id", flt.ID, "url", flt.URL)
+ 
++	// DataDir is RAM-backed on this OpenWrt installation.  Keep the download
++	// outside the filters directory so an unchanged list never writes its
++	// contents to persistent storage.
++	stage, err := os.CreateTemp(d.conf.DataDir, ".filter-download-*")
++	if err != nil {
++		return false, err
++	}
++	defer func() {
++		if closeErr := stage.Close(); closeErr != nil {
++			d.logger.WarnContext(ctx, "closing filter staging file", slogutil.KeyError, closeErr)
++		}
++		if removeErr := os.Remove(stage.Name()); removeErr != nil {
++			d.logger.WarnContext(ctx, "removing filter staging file", slogutil.KeyError, removeErr)
++		}
++	}()
++
+ 	var res *rulelist.ParseResult
+-
+-	tmpFile, err := aghrenameio.NewPendingFile(flt.Path(d.conf.DataDir), aghos.DefaultPermFile)
+-	if err != nil {
+-		// Don't wrap the error because it's informative enough as is.
+-		return false, err
+-	}
+-	defer func() { err = d.finalizeUpdate(ctx, tmpFile, flt, res, err, ok) }()
+-
+ 	if filepath.IsAbs(flt.URL) {
+-		// Initialise this variable to avoid any confusion.
+-		path := flt.URL
+-
+-		res, err = d.readFromFile(tmpFile, path)
++		res, err = d.readFromFile(stage, flt.URL)
+ 	} else {
+-		res, err = d.readFromHTTP(tmpFile, flt.URL)
+-	}
+-
+-	if err != nil {
+-		// Don't wrap the error because it's informative enough as is.
+-		return false, err
+-	}
+-
+-	return res.Checksum != flt.checksum, nil
++		res, err = d.readFromHTTP(stage, flt.URL)
++	}
++	if err != nil {
++		return false, err
++	}
++
++	dest := flt.Path(d.conf.DataDir)
++	if res.Checksum == flt.checksum {
++		same, compareErr := sameFilterContents(stage, dest)
++		if compareErr != nil {
++			return false, compareErr
++		}
++		if same {
++			d.logger.DebugContext(ctx, "skipping filter with no changes", "id", flt.ID)
++			return false, nil
++		}
++	}
++
++	// Create the destination temporary file only after detecting a change.
++	// Copy across filesystems rather than renaming the RAM file to NAND.
++	if _, err = stage.Seek(0, io.SeekStart); err != nil {
++		return false, err
++	}
++	pending, err := aghrenameio.NewPendingFile(dest, aghos.DefaultPermFile)
++	if err != nil {
++		return false, err
++	}
++	defer func() {
++		if err != nil {
++			err = errors.WithDeferred(err, pending.Cleanup())
++		}
++	}()
++	if _, err = io.Copy(pending, stage); err != nil {
++		return false, err
++	}
++	if err = d.finalizeUpdate(ctx, pending, flt, res, nil, true); err != nil {
++		return false, err
++	}
++	return true, nil
++}
++
++// sameFilterContents compares normalized rule bytes without writing the destination.
++func sameFilterContents(stage *os.File, dest string) (same bool, err error) {
++	existing, err := os.Open(dest)
++	if errors.Is(err, os.ErrNotExist) {
++		return false, nil
++	}
++	if err != nil {
++		return false, err
++	}
++	defer func() { err = errors.WithDeferred(err, existing.Close()) }()
++	a, err := stage.Stat()
++	if err != nil {
++		return false, err
++	}
++	b, err := existing.Stat()
++	if err != nil {
++		return false, err
++	}
++	if a.Size() != b.Size() {
++		return false, nil
++	}
++	if _, err = stage.Seek(0, io.SeekStart); err != nil {
++		return false, err
++	}
++	ah, bh := sha256.New(), sha256.New()
++	if _, err = io.Copy(ah, stage); err != nil {
++		return false, err
++	}
++	if _, err = io.Copy(bh, existing); err != nil {
++		return false, err
++	}
++	return string(ah.Sum(nil)) == string(bh.Sum(nil)), nil
+ }
+ 
+ // readFromHTTP reads filter data from urlStr via HTTP and parses it into the
+ // tmpFile file.  tmpFile must not be nil.  urlStr must be a valid URL.
+ func (d *DNSFilter) readFromHTTP(
+-	tmpFile aghrenameio.PendingFile,
++	tmpFile io.Writer,
+ 	urlStr string,
+ ) (res *rulelist.ParseResult, err error) {
+ 	resp, err := d.conf.HTTPClient.Get(urlStr)
+@@ -554,7 +627,7 @@
+ // readFromFile reads filter data from a file located at path and parses it into
+ // the tmpFile file.  tmpFile must not be nil.  path must be a valid filepath.
+ func (d *DNSFilter) readFromFile(
+-	tmpFile aghrenameio.PendingFile,
++	tmpFile io.Writer,
+ 	path string,
+ ) (res *rulelist.ParseResult, err error) {
+ 	path = filepath.Clean(path)
+--- /dev/null
++++ b/internal/filtering/filter_staging_internal_test.go
+@@ -0,0 +1,75 @@
++package filtering
++
++import (
++	"github.com/stretchr/testify/require"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestDNSFilter_RAMStaging(t *testing.T) {
++	d := newDNSFilter(t)
++	persistent := t.TempDir()
++	dir := filepath.Join(d.conf.DataDir, filterDir)
++	require.NoError(t, os.Remove(dir))
++	require.NoError(t, os.Symlink(persistent, dir))
++	content := "||example.org^\n"
++	status := http.StatusOK
++	checking := false
++	var flt *FilterYAML
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if checking {
++			entries, err := os.ReadDir(persistent)
++			if err != nil || len(entries) != 1 {
++				t.Errorf("download touched persistent directory: %v %v", entries, err)
++			}
++			files, err := filepath.Glob(filepath.Join(d.conf.DataDir, ".filter-download-*"))
++			if err != nil || len(files) != 1 {
++				t.Errorf("expected RAM staging file: %v %v", files, err)
++			}
++		}
++		w.WriteHeader(status)
++		_, _ = w.Write([]byte(content))
++	}))
++	defer srv.Close()
++	flt = &FilterYAML{URL: srv.URL, Name: "test"}
++	changed, err := d.update(flt)
++	require.NoError(t, err)
++	require.True(t, changed)
++	dest := flt.Path(d.conf.DataDir)
++	initial, err := os.Stat(dest)
++	require.NoError(t, err)
++	checking = true
++	content = "! different comment\n||example.org^\n"
++	changed, err = d.update(flt)
++	require.NoError(t, err)
++	require.False(t, changed)
++	unchanged, err := os.Stat(dest)
++	require.NoError(t, err)
++	require.True(t, os.SameFile(initial, unchanged))
++	oldTime := flt.LastUpdated
++	status = http.StatusServiceUnavailable
++	changed, err = d.update(flt)
++	require.Error(t, err)
++	require.False(t, changed)
++	require.Equal(t, oldTime, flt.LastUpdated)
++	original, err := os.ReadFile(dest)
++	require.NoError(t, err)
++	require.Equal(t, "||example.org^\n", string(original))
++	status = http.StatusOK
++	content = "||example.com^\n"
++	changed, err = d.update(flt)
++	require.NoError(t, err)
++	require.True(t, changed)
++	updated, err := os.ReadFile(dest)
++	require.NoError(t, err)
++	require.Equal(t, content, string(updated))
++	files, err := filepath.Glob(filepath.Join(d.conf.DataDir, ".filter-download-*"))
++	require.NoError(t, err)
++	require.Empty(t, files)
++	entries, err := os.ReadDir(persistent)
++	require.NoError(t, err)
++	require.Len(t, entries, 1)
++}

@@ -1,0 +1,88 @@
+# AdGuard Home 1.0.1-r1 (opt-in supplement)
+
+This maintained native recipe updates the OpenWrt AdGuard Home packaging to
+upstream v1.0.1 (commit `7a5e3850720d4479be09824b5663c08bcb0e897d`). Source and
+frontend archives are checked against the SHA-256 pins in Makefile. The GPL-3.0
+license and Go 1.27.4 requirement are unchanged. All previous 1.0.0 recovery
+artifacts and qualification records remain separate; they do not qualify 1.0.1.
+No part of this recipe is selected by the firmware image.
+
+Use the matching firmware release SDK and the native explicit RECIPE
+workflow. Do not reuse packages from another build or change signing trust.
+The independently packaged LuCI application is optional.
+
+## Lifecycle and migration
+
+Fresh installations do not start the service until the operator explicitly
+sets the UCI enabled option and starts it. Legacy configurations without an
+enabled option remain stopped until deliberate migration. Preserve both
+conffiles and explicitly choose the enable, cache and neighbor opt-ins;
+legacy configuration and recovery artifacts are not automatically moved or removed. Before upgrading, disable
+LAN DNS enforcement and back up the service configuration and package
+recovery artifacts. Verify DNS after enabling 1.0.1 before re-enabling
+enforcement. The unconfigured web setup remains loopback-only. An existing configuration
+without a named web user and bcrypt password hash is refused before listeners
+start. Preserve the existing YAML and repair it offline; do not delete it
+to force setup or silently disable authentication.
+
+The init script accepts the dedicated /etc/adguardhome config directory and
+a dedicated mode-0700 service-owned absolute RAM work directory under /tmp (the normal
+/var/lib path resolves into RAM). An existing directory is never recursively
+chowned. Correct ownership and paths offline before enabling the service;
+do not use broad jail mounts. An unsupported custom config path must be
+migrated explicitly, not automatically.
+
+## Persistent filter cache (optional)
+
+By default all filter data stays in the RAM work directory. To opt in,
+prepare a dedicated mode-0700 service-owned persistent directory at
+/etc/adguardhome/filters or a dedicated mount's adguardhome-filters directory
+and set the filter_cache_dir option to its absolute canonical path.
+For external caches the parent must be an actual mounted, distinct persistent
+filesystem before service start. Missing or ambiguous mounts fail closed;
+verify the media and mount lifecycle separately. Do not unmount while running.
+The daemon creates a missing filter link as its unprivileged service user
+after reboot. It refuses an existing noncanonical or conflicting link or directory instead
+of moving or deleting data. Preserve any existing filter data before
+migration, and leave the option empty to keep the normal RAM-only layout.
+
+Downloads are staged outside the persistent filter directory. A single
+exclusive RAM staging file and serialized writer enforce a 16 MiB upper
+bound on each raw/normalized stream across concurrent updates. This is not a
+whole-process memory limit: a changed list may require a second destination
+copy (also in RAM when persistence is disabled). GOMEMLIMIT is a soft Go
+runtime limit in MiB, not an RSS cap. An interrupted
+staging file blocks further updates until the service is stopped and the
+specific stale stage is removed, or RAM is reset on reboot. Cleanup failures
+are reported before replacing a persistent list. HTTP and local
+input errors leave the previous list intact. An empty or comment-only first
+download is rejected; existing-list refreshes retain upstream semantics. Raw
+inputs of exactly 16 MiB are permitted (subject to the HTTP limit), while
+one extra byte is rejected. Changed normalized rules are
+copied to an atomic destination-side pending file; unchanged contents do
+not rewrite the list bytes, but successful unchanged checks update its
+mtime to preserve the refresh schedule across reboot. This is a small
+metadata write, not zero NAND writes. The configured update interval is
+unchanged.
+
+## Neighbor identity (optional)
+
+Set neighbor_interface explicitly to an appropriate LAN interface to enable
+a root-owned, service-group-readable snapshot mounted into the jailed service.
+The directory and file are mode 0750 and 0640 respectively. An older
+incompatible snapshot directory is refused; reconcile ownership offline or
+reboot before opting in. The
+producer is bounded to 256 entries and 32 KiB, and publishes atomically. The
+pinned firmware BusyBox provides ip neigh (IP and FEATURE_IP_NEIGH); the
+init script checks the actual provider/interface before enabling the feature.
+Invalid, missing, stale, conflicting or truncated data falls back to native
+client handling. The hint is not an authentication mechanism and must not
+be used to enforce access control. The hint affects statistics only; native DHCP, explicit client IDs,
+anonymization and querylog behavior are preserved. Empty interface disables
+the snapshot producer and consumer. An orderly producer stop removes its snapshot; abnormal termination
+can retain a hint until the 35-second freshness limit (and the short in-process
+cache). Native policy and query logging remain unaffected.
+
+Qualification is distinct from deployment: use test keys for isolated
+build qualification, existing signatures for read-only recovery checks,
+and a separately authorized trusted signing and live migration step.

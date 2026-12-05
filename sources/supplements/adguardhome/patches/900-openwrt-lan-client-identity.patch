@@ -1,0 +1,365 @@
+--- a/internal/client/storage.go
++++ b/internal/client/storage.go
+@@ -571,7 +571,7 @@
+ 		return p, true
+ 	}
+ 
+-	foundMAC := s.dhcp.MACByIP(addr)
++	foundMAC := s.macByIP(addr)
+ 	if foundMAC != nil {
+ 		return s.index.findByMAC(foundMAC)
+ 	}
+@@ -597,7 +597,7 @@
+ 		return p.ShallowClone(), ok
+ 	}
+ 
+-	foundMAC := s.dhcp.MACByIP(ip)
++	foundMAC := s.macByIP(ip)
+ 	if foundMAC != nil {
+ 		return s.index.findByMAC(foundMAC)
+ 	}
+@@ -778,7 +778,7 @@
+ 	}
+ 
+ 	if !ok {
+-		foundMAC := s.dhcp.MACByIP(addr)
++		foundMAC := s.macByIP(addr)
+ 		if foundMAC != nil {
+ 			c, ok = s.index.findByMAC(foundMAC)
+ 		}
+--- a/internal/dnsforward/stats.go
++++ b/internal/dnsforward/stats.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"log/slog"
+ 	"net"
++	"net/netip"
+ 	"time"
+ 
+ 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
+@@ -30,7 +31,8 @@
+ 	processingTime := time.Since(dctx.startTime)
+ 
+ 	ip := pctx.Addr.Addr().AsSlice()
+-	s.anonymizer.Load()(ip)
++	anon, identity := s.anonymizer.LoadWithIdentity()
++	anon(ip)
+ 	ipStr := net.IP(ip).String()
+ 
+ 	l.DebugContext(ctx, "client ip for stats and querylog", "ip", ipStr)
+@@ -62,7 +64,15 @@
+ 	}
+ 
+ 	if s.shouldCountStat(host, qt, cl, ids) {
+-		s.updateStats(dctx, ipStr, processingTime)
++		statKey := ipStr
++		if identity && dctx.clientID == "" {
++			if source, ok := s.conf.ClientsContainer.(interface{ StatsClientKey(netip.Addr) string }); ok {
++				if key := source.StatsClientKey(pctx.Addr.Addr()); key != "" {
++					statKey = key
++				}
++			}
++		}
++		s.updateStats(dctx, statKey, processingTime)
+ 	} else {
+ 		l.DebugContext(
+ 			ctx,
+--- a/internal/dnsforward/stats_internal_test.go
++++ b/internal/dnsforward/stats_internal_test.go
+@@ -1,6 +1,7 @@
+ package dnsforward
+ 
+ import (
++	"net"
+ 	"net/netip"
+ 	"testing"
+ 	"time"
+@@ -240,3 +241,44 @@
+ 		})
+ 	}
+ }
++
++type testLANIdentityContainer struct{ EmptyClientsContainer }
++
++func (testLANIdentityContainer) StatsClientKey(netip.Addr) string { return "192.0.2.2" }
++
++func TestServer_LANIdentityStats(t *testing.T) {
++	for _, tc := range []struct {
++		name string
++		addr string
++		id   string
++		anon bool
++		want string
++	}{
++		{"IPv4", "192.0.2.2:1234", "", false, "192.0.2.2"},
++		{"IPv6", "[2001:db8::123]:1234", "", false, "192.0.2.2"},
++		{"IPv6_rotated", "[2001:db8::456]:1234", "", false, "192.0.2.2"},
++		{"explicit_client", "[2001:db8::456]:1234", "cli42", false, "cli42"},
++		{"privacy", "192.0.2.2:1234", "", true, "192.0.0.0"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ql := &testQueryLog{}
++			st := &testStats{}
++			srv := &Server{baseLogger: testLogger, logger: testLogger, queryLog: ql, stats: st, anonymizer: aghnet.NewIPMut(nil)}
++			if tc.anon {
++				srv.anonymizer.Store(querylog.AnonymizeIP)
++			}
++			srv.conf.ClientsContainer = testLANIdentityContainer{}
++			addr := netip.MustParseAddrPort(tc.addr)
++			req := &dns.Msg{Question: []dns.Question{{Name: "example.org."}}}
++			dctx := &dnsContext{proxyCtx: &proxy.DNSContext{Proto: proxy.ProtoUDP, Req: req, Res: &dns.Msg{}, Addr: addr}, startTime: time.Now(), result: &filtering.Result{Reason: filtering.NotFilteredNotFound}, clientID: tc.id}
++			ctx := testutil.ContextWithTimeout(t, testTimeout)
++			assert.Equal(t, resultCodeSuccess, srv.processQueryLogsAndStats(ctx, testLogger, dctx))
++			require.NotNil(t, st.lastEntry)
++			require.NotNil(t, ql.lastParams)
++			assert.Equal(t, tc.want, st.lastEntry.Client)
++			if !tc.anon {
++				assert.True(t, net.IP(addr.Addr().AsSlice()).Equal(ql.lastParams.ClientIP))
++			}
++		})
++	}
++}
+--- a/internal/aghnet/ipmut.go
++++ b/internal/aghnet/ipmut.go
+@@ -17,6 +17,11 @@
+ 	f atomic.Value
+ }
+ 
++type ipMutState struct {
++	f        IPMutFunc
++	identity bool
++}
++
+ // NewIPMut returns the new properly initialized *IPMut.  The m is guaranteed to
+ // always store non-nil IPMutFunc which is safe to call.
+ func NewIPMut(f IPMutFunc) (m *IPMut) {
+@@ -31,13 +36,20 @@
+ // Store sets the IPMutFunc to return from Func.  It's safe for concurrent use.
+ // If f is nil, the stored function is the no-op one.
+ func (m *IPMut) Store(f IPMutFunc) {
+-	if f == nil {
++	identity := f == nil
++	if identity {
+ 		f = nopIPMutFunc
+ 	}
+-	m.f.Store(f)
++	m.f.Store(ipMutState{f: f, identity: identity})
+ }
+ 
+ // Load returns the previously stored IPMutFunc.
+ func (m *IPMut) Load() (f IPMutFunc) {
+-	return m.f.Load().(IPMutFunc)
++	return m.f.Load().(ipMutState).f
+ }
++
++// LoadWithIdentity retrieves a consistent function and no-anonymization flag.
++func (m *IPMut) LoadWithIdentity() (f IPMutFunc, identity bool) {
++	state := m.f.Load().(ipMutState)
++	return state.f, state.identity
++}
+--- a/internal/aghnet/ipmut_test.go
++++ b/internal/aghnet/ipmut_test.go
+@@ -43,3 +43,18 @@
+ 		}
+ 	})
+ }
++
++func TestIPMutIdentityState(t *testing.T) {
++	m := aghnet.NewIPMut(nil)
++	_, identity := m.LoadWithIdentity()
++	assert.True(t, identity)
++	m.Store(func(ip net.IP) { ip[3] = 0 })
++	f, identity := m.LoadWithIdentity()
++	assert.False(t, identity)
++	ip := net.IP{192, 0, 2, 123}
++	f(ip)
++	assert.Equal(t, byte(0), ip[3])
++	m.Store(nil)
++	_, identity = m.LoadWithIdentity()
++	assert.True(t, identity)
++}
+--- /dev/null
++++ b/internal/client/openwrt_neighbors.go
+@@ -0,0 +1,121 @@
++package client
++
++import (
++	"bufio"
++	"io"
++	"net"
++	"net/netip"
++	"os"
++	"strings"
++	"sync"
++	"time"
++)
++
++const neighborSnapshot = "/tmp/adguard-client-identity/neighbors"
++
++var lanNeighbors struct {
++	sync.Mutex
++	checked time.Time
++	entries map[netip.Addr]net.HardwareAddr
++}
++
++// parseLANNeighbors accepts only unicast IPs and six-byte unicast MACs.
++// Duplicate addresses with conflicting MACs are discarded.
++func parseLANNeighbors(r io.Reader) map[netip.Addr]net.HardwareAddr {
++	entries := make(map[netip.Addr]net.HardwareAddr)
++	conflicts := make(map[netip.Addr]bool)
++	sc := bufio.NewScanner(io.LimitReader(r, 32768))
++	for n := 0; sc.Scan() && n < 256; n++ {
++		fields := strings.Fields(sc.Text())
++		if len(fields) != 2 {
++			continue
++		}
++		ip, err := netip.ParseAddr(fields[0])
++		if err != nil || !ip.IsGlobalUnicast() || ip.Zone() != "" {
++			continue
++		}
++		ip = ip.Unmap()
++		mac, err := net.ParseMAC(fields[1])
++		if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" {
++			continue
++		}
++		if prev, ok := entries[ip]; ok && prev.String() != mac.String() {
++			conflicts[ip] = true
++		}
++		entries[ip] = mac
++	}
++	if sc.Err() != nil {
++		return nil
++	}
++	for ip := range conflicts {
++		delete(entries, ip)
++	}
++	return entries
++}
++
++// lookupLANMAC is a best-effort local identity hint, not authentication.
++// A missing/stale snapshot must never prevent ordinary DNS resolution.
++func lookupLANMAC(ip netip.Addr) net.HardwareAddr {
++	if !ip.IsGlobalUnicast() || ip.Zone() != "" {
++		return nil
++	}
++	lanNeighbors.Lock()
++	defer lanNeighbors.Unlock()
++	now := time.Now()
++	if now.Sub(lanNeighbors.checked) >= 2*time.Second {
++		lanNeighbors.checked = now
++		lanNeighbors.entries = nil
++		f, err := os.Open(neighborSnapshot)
++		if err == nil {
++			defer f.Close()
++			if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() <= 32768 {
++				age := now.Sub(info.ModTime())
++				if age >= 0 && age < 35*time.Second {
++					lanNeighbors.entries = parseLANNeighbors(f)
++				}
++			}
++		}
++	}
++	return lanNeighbors.entries[ip.Unmap()]
++}
++
++// macByIP preserves the native DHCP source, with the external LAN snapshot as a fallback.
++func (s *Storage) macByIP(ip netip.Addr) net.HardwareAddr {
++	if mac := s.dhcp.MACByIP(ip); mac != nil {
++		return mac
++	}
++	return lookupLANMAC(ip)
++}
++
++// StatsClientKey groups the addresses of a configured MAC-associated client
++// under its single reserved IPv4 address.  Querylog retains the real source IP.
++// Ambiguous clients and missing neighbor records retain the native stats key.
++func (s *Storage) StatsClientKey(ip netip.Addr) string {
++	mac := lookupLANMAC(ip)
++	if mac == nil {
++		return ""
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	c, ok := s.index.findByMAC(mac)
++	if !ok {
++		return ""
++	}
++	var key netip.Addr
++	for _, addr := range c.IPs {
++		if addr.Is4() {
++			if key.IsValid() {
++				return ""
++			}
++			key = addr
++		}
++	}
++	if !key.IsValid() {
++		return ""
++	}
++	// A currently conflicting IPv4 owner must not receive another device's stats.
++	if current := lookupLANMAC(key); current != nil && current.String() != mac.String() {
++		return ""
++	}
++	return key.String()
++}
+--- /dev/null
++++ b/internal/client/openwrt_neighbors_test.go
+@@ -0,0 +1,58 @@
++package client
++
++import (
++	"net"
++	"net/netip"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestParseLANNeighbors(t *testing.T) {
++	m := parseLANNeighbors(strings.NewReader("192.0.2.2 02:00:00:00:00:03\n2001:db8::123 02:00:00:00:00:03\n2001:db8::456 02:00:00:00:00:03\n192.0.2.3 00:00:00:00:00:00\n192.0.2.4 02:00:00:00:00:03\n192.0.2.4 02:00:00:00:00:02\nfe80::1 02:00:00:00:00:03\n"))
++	if len(m) != 3 {
++		t.Fatalf("unexpected count: %d", len(m))
++	}
++	for _, addr := range []string{"192.0.2.2", "2001:db8::123", "2001:db8::456"} {
++		if got := m[netip.MustParseAddr(addr)].String(); got != "02:00:00:00:00:03" {
++			t.Fatalf("%s: %s", addr, got)
++		}
++	}
++}
++
++// A reconnect changes the IPv6 address, not the persistent client or stats key.
++func TestLANIdentityReconnect(t *testing.T) {
++	mac, _ := net.ParseMAC("02:00:00:00:00:03")
++	other, _ := net.ParseMAC("02:00:00:00:00:02")
++	v4 := netip.MustParseAddr("192.0.2.2")
++	old6 := netip.MustParseAddr("2001:db8::123")
++	new6 := netip.MustParseAddr("2001:db8::456")
++	s := &Storage{mu: &sync.Mutex{}, index: newIndex(), dhcp: EmptyDHCP{}}
++	s.index.add(&Persistent{Name: "Laptop", UID: NewUID(), IPs: []netip.Addr{v4}, MACs: []net.HardwareAddr{mac}})
++	set := func(entries map[netip.Addr]net.HardwareAddr) {
++		lanNeighbors.Lock()
++		defer lanNeighbors.Unlock()
++		lanNeighbors.entries = entries
++		lanNeighbors.checked = time.Now()
++	}
++	defer set(nil)
++	set(map[netip.Addr]net.HardwareAddr{v4: mac, old6: mac})
++	if got := s.StatsClientKey(old6); got != v4.String() {
++		t.Fatalf("old IPv6 key: %q", got)
++	}
++	set(map[netip.Addr]net.HardwareAddr{v4: mac, new6: mac})
++	if got := s.StatsClientKey(new6); got != v4.String() {
++		t.Fatalf("new IPv6 key: %q", got)
++	}
++	if got := s.StatsClientKey(old6); got != "" {
++		t.Fatalf("stale key: %q", got)
++	}
++	if got, ok := s.findByIP(new6); !ok || got.Name != "Laptop" {
++		t.Fatal("persistent client not resolved")
++	}
++	set(map[netip.Addr]net.HardwareAddr{v4: other, new6: mac})
++	if got := s.StatsClientKey(new6); got != "" {
++		t.Fatalf("conflicting key: %q", got)
++	}
++}

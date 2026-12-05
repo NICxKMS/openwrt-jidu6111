@@ -7,3 +7,6 @@ sources/openwrt/package/network/services/dnsmasq/patches/303-ubus-reject-malform
 sources/openwrt/package/kernel/mac80211/patches/ath11k/955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/kernel/mac80211/patches/ath11k/956-wifi-ath11k-keep-the-srng-allocations-when-a-firmwar.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/kernel/mac80211/patches/ath11k/959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch whitespace=-blank-at-eol,-space-before-tab
+
+# Supplemental unified-diff context is not source indentation.
+sources/supplements/adguardhome/patches/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
