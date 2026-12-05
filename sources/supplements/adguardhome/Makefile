@@ -8,12 +8,17 @@ PKG_NAME:=adguardhome
 PKG_VERSION:=1.0.1
 AGH_ENGINE_PROFILE:=$(strip $(shell cat "$(AGH_RECIPE_DIR)/engine-profile"))
 ifeq ($(AGH_ENGINE_PROFILE),optimized)
-  PKG_RELEASE:=5
+  AGH_VERSION_SUFFIX:=o
+  PKG_RELEASE:=1
 else ifeq ($(AGH_ENGINE_PROFILE),experimental)
-  PKG_RELEASE:=7
+  AGH_VERSION_SUFFIX:=x
+  PKG_RELEASE:=1
 else
   $(error Invalid AdGuard Home engine-profile)
 endif
+
+# Keep the upstream pin separate from the APK profile identity.
+AGH_PACKAGE_VERSION:=$(PKG_VERSION)$(AGH_VERSION_SUFFIX)-r$(PKG_RELEASE)
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/AdguardTeam/AdGuardHome/tar.gz/v$(PKG_VERSION)?
@@ -49,6 +54,7 @@ include $(INCLUDE_DIR)/package.mk
 include ../../lang/golang/golang-package.mk
 
 define Package/adguardhome
+  VERSION:=$(AGH_PACKAGE_VERSION)
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Network-wide ads and trackers blocking DNS server

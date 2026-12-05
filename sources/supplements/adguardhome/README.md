@@ -81,8 +81,8 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The default optimized profile is 1.0.1-r5. The experimental profile is
-1.0.1-r7 and selects the complete pinned urlfilter revision 909f167 instead
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r1. The experimental profile is
+1.0.1x-r1 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -91,7 +91,7 @@ identity, persistence, and DNS recovery behavior remain in place.
 Build using the exact SDK and qualification workflow. Verify the generated
 module replacements and binary build metadata; a local replacement has no
 upstream module sum in the binary, so the recipe tree and manifest are part
-of its provenance. The preparation helper verifies the module checksums
+of its provenance. The shared scanner-publication patch requires the profile-specific scanner error-contract patch (130 or 140), selected by the dependency manifest. The preparation helper verifies the module checksums
 before patching. Any patch or module change requires a new package release
 and fresh qualification.
 
@@ -114,10 +114,12 @@ Use the existing team build lock when other agents are active.
 Alternatively, run the existing exact-SDK package builder once for each snapshot,
 with its own output directory and test-only key. Both packages have the name
 `adguardhome`, but distinct APK versions and recipe digests. The installed
-profile marker is `/usr/share/adguardhome/engine-profile`. Preserve both
+profile marker is `/usr/share/adguardhome/engine-profile`. APK versions use
+`o` for optimized and `x` for experimental with independent numeric revisions.
+The source pin and embedded upstream version remain 1.0.1. Preserve both
 qualified artifacts for explicit package-level switching. Never combine the
 experimental and optimized APKs in one automatic update feed; the solver
-would prefer r7. A switch back to r5 is an intentional downgrade, reviewed by the installer
+would prefer the x-suffixed version. A switch back to the o-suffixed version is an intentional downgrade, reviewed by the installer
 with the same configuration backup and recovery prerequisites. No hot
 switching or second daemon is required.
 
@@ -126,9 +128,9 @@ switching or second daemon is required.
 Once separately authorized trusted signing has produced both installable feeds,
 store them under the matching firmware build ID:
 
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r5/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r1/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r7/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r1/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -146,7 +148,7 @@ the matching signed firmware receipt, asset hashes, architecture and native
 APK verification. Test-only qualification outputs are not installable.
 When the other known engine is installed, the matching signed feed exposes
 a separate Switch engine action. It previews and admits only the exact
-r5-to-r7 or r7-to-r5 transaction (or an explicit switch from historical r3/r4/r6), with no other APK changes. Ordinary updates
+o-to-x or x-to-o transaction (or an explicit switch from historical r3 through r7), with no other APK changes. Ordinary updates
 cannot perform that transition. Keep a configuration backup, working DNS
 fallback and the previous signed feed before confirming; the installer
 verifies APK state but does not automatically validate DNS health or roll

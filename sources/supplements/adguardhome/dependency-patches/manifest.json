@@ -135,6 +135,28 @@
           "profiles": [
             "experimental"
           ]
+        },
+        {
+          "id": "urlfilter-optimized-scan-errors",
+          "path": "130-urlfilter-optimized-scan-errors.patch",
+          "sha256": "9f00e9382186b5d23f62aa5a09c8cc0c910d17cd8801f8b3903c620fe74eab75",
+          "depends_on": [
+            "urlfilter-optimized-review-correctness"
+          ],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-experimental-scan-errors",
+          "path": "140-urlfilter-experimental-scan-errors.patch",
+          "sha256": "be79946ff539e0e9022d50b3559d34c6eee473a1a30b68af3c41f975585ff65e",
+          "depends_on": [
+            "urlfilter-experimental-review-correctness"
+          ],
+          "profiles": [
+            "experimental"
+          ]
         }
       ],
       "sum": "h1:3cwt5xj7lpK2t3sWtr9WI8mmsKP+RtpkdnEy7lrn8cg=",

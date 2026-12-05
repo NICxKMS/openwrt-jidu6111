@@ -22,13 +22,13 @@ class ProfileBuildTests(unittest.TestCase):
             (root / "rules.mk").touch()
             folder = root / "nested/recipe"
             folder.mkdir(parents=True)
-            (folder / "Makefile").write_text(prefix + "\n.PHONY: show\nshow:\n\t@echo $(PKG_RELEASE)\n")
-            for profile, release in (("optimized", "5"), ("experimental", "7")):
+            (folder / "Makefile").write_text(prefix + "\n.PHONY: show\nshow:\n\t@echo $(AGH_PACKAGE_VERSION) $(PKG_VERSION)\n")
+            for profile, release in (("optimized", "1.0.1o-r1"), ("experimental", "1.0.1x-r1")):
                 (folder / "engine-profile").write_text(profile + "\n")
                 output = subprocess.check_output(
                     ["make", "-s", "-f", str(folder / "Makefile"), "TOPDIR=" + str(root), "show"],
                     cwd=root, text=True)
-                self.assertEqual(output.strip(), release)
+                self.assertEqual(output.strip(), release + " 1.0.1")
 
     def test_eight_first_four_only_after_failure(self):
         with tempfile.TemporaryDirectory() as temp:

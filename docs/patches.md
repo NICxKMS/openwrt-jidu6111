@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **60 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **63 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -121,6 +121,9 @@ Each row links to the exact repository patch. The catalog includes all **60 inve
 | [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
 | [110 optimized review corrections](../sources/supplements/adguardhome/dependency-patches/110-urlfilter-optimized-review-correctness.patch) | Preserve scanner bytes and Unicode matching; correct hostname normalization and deduplication test. |
 | [120 experimental review corrections](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-review-correctness.patch) | Preserve scanner bytes and Unicode matching, reject folded regexp shortcuts, retain the experimental split index with accepted attribution differences, and test FIFO buckets. |
+| [130 optimized scanner error contract](../sources/supplements/adguardhome/dependency-patches/130-urlfilter-optimized-scan-errors.patch) | Retain and report non-EOF scan failures. |
+| [140 experimental scanner error contract](../sources/supplements/adguardhome/dependency-patches/140-urlfilter-experimental-scan-errors.patch) | Report scan failures in normal and fast count/build paths. |
+| [990 reject incomplete filter scans](../sources/supplements/adguardhome/patches/990-agh-reject-incomplete-filter-scans.patch) | Preserve the previous engine and close failed replacement storage. |
 
 ## Main OpenWrt overlay
 
