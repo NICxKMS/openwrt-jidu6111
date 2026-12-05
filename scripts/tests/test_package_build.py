@@ -44,6 +44,125 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual(main(), 0)
                 self.assertEqual(build.call_args.args[0].verbosity, expected)
 
+    def test_sdk_origin_normalization_is_scoped_and_fails_closed(self):
+        from package_build import normalize_sdk_origins
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            include = root / "include"
+            include.mkdir()
+            defaults = include / "package-defaults.mk"
+            defaults.write_text("  SOURCE:=/original/recipe\n")
+            path = include / "package-pack.mk"
+            path.write_text('  --info "origin:$(SOURCE)"\n')
+            normalize_sdk_origins(root)
+            self.assertEqual(defaults.read_text(), "  SOURCE:=/original/recipe\n")
+            self.assertIn("$(abspath $(TOPDIR)/../recipes)/%,recipes/%", path.read_text())
+            with self.assertRaisesRegex(ValueError, "Unsupported SDK"):
+                normalize_sdk_origins(root)
+
+    def test_strict_base_pins_every_concrete_version(self):
+        from package_build import base_package_constraints
+        kernel = self.dev["kernel"]
+        installed = {"kernel": [kernel, "aarch64_cortex-a53"], "libc": ["1.2.6-r5", "aarch64_cortex-a53"]}
+        self.assertEqual(base_package_constraints(installed, kernel, exact=True),
+                         (f"kernel={kernel}", "libc=1.2.6-r5"))
+
+    def test_recipe_tree_binds_contents_mode_and_rejects_nested_links(self):
+        from package_build import recipe_tree_digest, recipe_provenance
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Makefile").write_text("PKG_VERSION:=1\n")
+            script = root / "script"
+            script.write_text("hello")
+            before = recipe_tree_digest(root)
+            self.assertEqual(recipe_provenance(root), {"tree_sha256": before})
+            script.chmod(0o755)
+            executable = recipe_tree_digest(root)
+            self.assertNotEqual(executable, before)
+            script.chmod(0o655)
+            self.assertNotEqual(recipe_tree_digest(root), executable)
+            script.chmod(0o755)
+            self.assertEqual(recipe_tree_digest(root), executable)
+            script.write_text("changed")
+            changed = recipe_tree_digest(root)
+            self.assertNotEqual(changed, before)
+            (root / "bad").symlink_to("/etc/passwd")
+            with self.assertRaisesRegex(ValueError, "regular files"):
+                recipe_tree_digest(root)
+
+    def test_recipe_commit_is_not_claimed_for_ignored_inputs(self):
+        from unittest.mock import patch
+        from package_build import recipe_provenance
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            recipe = project / "sources/supplements/demo"
+            recipe.mkdir(parents=True)
+            (recipe / "Makefile").write_text("PKG_VERSION:=1\n")
+            (project / ".gitignore").write_text("ignored.txt\n")
+            subprocess.run(["git", "init", "-q", project], check=True)
+            subprocess.run(["git", "-C", project, "add", "."], check=True)
+            subprocess.run(["git", "-C", project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True)
+            with patch("package_build.__file__", str(project / "scripts/package_build.py")):
+                self.assertIn("source_commit", recipe_provenance(recipe))
+                (recipe / "ignored.txt").write_text("local-only")
+                self.assertNotIn("source_commit", recipe_provenance(recipe))
+
+    def test_qualification_key_identity_is_independent_of_pem_encoding(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from package_build import compile_package, ec_public_identity
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "fixture-key.pem"
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1",
+                            "-genkey", "-noout", "-out", key], check=True)
+            key.chmod(0o600)
+            public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout"])
+            compressed = subprocess.check_output(
+                ["openssl", "ec", "-in", key, "-pubout", "-conv_form", "compressed"],
+                stderr=subprocess.PIPE)
+            self.assertNotEqual(public, compressed)
+            self.assertEqual(ec_public_identity(public), ec_public_identity(compressed))
+            canonical = root / "public.pem"
+            for variant in (public.replace(b"\n", b"\r\n"), compressed):
+                canonical.write_bytes(variant)
+                args = SimpleNamespace(package="controller", recipe=None, dependency_recipe=[],
+                                       jobs="1", key=key, output=root / "output",
+                                       exact_base=True, qualification_public_key=canonical)
+                with patch("package_build.build_root") as workspace:
+                    with self.assertRaisesRegex(ValueError, "distinct test signing key"):
+                        compile_package(args)
+                    workspace.assert_not_called()
+            other = subprocess.check_output(
+                ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"])
+            other_public = subprocess.check_output(["openssl", "pkey", "-pubout"], input=other)
+            self.assertNotEqual(ec_public_identity(public), ec_public_identity(other_public))
+
+    def test_builder_digest_rejects_changes(self):
+        from unittest.mock import patch
+        from package_build import verify_builder_digest
+        with tempfile.TemporaryDirectory() as directory:
+            builder = Path(directory) / "package_build.py"
+            builder.write_text("initial builder")
+            captured = digest(builder)
+            with patch("package_build.__file__", str(builder)):
+                verify_builder_digest(captured)
+                builder.write_text("changed builder")
+                with self.assertRaisesRegex(ValueError, "builder changed"):
+                    verify_builder_digest(captured)
+
+    def test_qualification_options_are_explicit(self):
+        from unittest.mock import patch
+        from package_build import main
+        argv = ["package_build.py", "build", "--channel", "development", "--key", "/test/key",
+                "--output", "/test/out", "--exact-base", "--qualification-public-key", "/test/public", "demo"]
+        with patch.object(sys, "argv", argv), patch("package_build.compile_package") as build:
+            self.assertEqual(main(), 0)
+            self.assertTrue(build.call_args.args[0].exact_base)
+            self.assertEqual(build.call_args.args[0].qualification_public_key, Path("/test/public"))
+
     def test_external_sdk_compiler_is_relocated_without_original_tree(self):
         from package_build import external_toolchain_archive, restore_external_toolchain
         with tempfile.TemporaryDirectory() as directory:

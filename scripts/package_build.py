@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -388,11 +389,25 @@ def package_workspace(root):
             os.close(fd)
 
 
+def ec_public_identity(public):
+    """Normalize EC public keys for identity comparison, not release fingerprints."""
+    return subprocess.check_output(
+        ["openssl", "ec", "-pubin", "-inform", "PEM", "-pubout",
+         "-conv_form", "uncompressed", "-param_enc", "named_curve", "-outform", "DER"],
+        input=public, stderr=subprocess.PIPE)
+
+
+def verify_builder_digest(expected):
+    if digest(Path(__file__)) != expected:
+        raise ValueError("Package builder changed during the build")
+
+
 def compile_package(args):
+    args.builder_sha256 = digest(Path(__file__))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
-    for replacement in recipe_overrides(args.package, args.recipe, args.dependency_recipe).values():
-        validate_external_recipe(replacement)
+    overrides = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
+    args.recipe_provenance = {name: recipe_provenance(path) for name, path in sorted(overrides.items())}
     if not re.fullmatch(r"[1-9][0-9]{0,2}", args.jobs):
         raise ValueError("JOBS must be a positive integer below 1000")
     args.output = args.output.parent.resolve(strict=True) / args.output.name
@@ -404,6 +419,12 @@ def compile_package(args):
     subprocess.run(["openssl", "ec", "-in", key, "-passin", "pass:", "-check", "-noout"],
                    check=True, capture_output=True)
     public = command("openssl", "pkey", "-in", key, "-passin", "pass:", "-pubout")
+    qualification_key = getattr(args, "qualification_public_key", None)
+    canonical_public = qualification_key.read_bytes() if qualification_key else public
+    if qualification_key and (not args.exact_base or
+                              ec_public_identity(canonical_public) == ec_public_identity(public)):
+        raise ValueError("Qualification requires --exact-base and a distinct test signing key")
+    args.canonical_public = canonical_public
     root = build_root()
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
@@ -417,15 +438,18 @@ def compile_package(args):
                 raise ValueError("Signing keys and supplemental output must stay outside disposable build workspaces")
     with (root / "package.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        cleanup(root, apply=True, automatic=True)
+        if not getattr(args, "exact_base", False):
+            cleanup(root, apply=True, automatic=True)
         with package_workspace(root) as staging:
             tag, manifest, document, feed = resolve_release(
-                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(public).hexdigest())
+                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(canonical_public).hexdigest())
             expected = identity(document)
             if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
                 raise ValueError("OUTPUT must name a new directory under an existing parent")
             sdk = root / "sdk" / expected["build_id"]
             if not sdk.exists():
+                if getattr(args, "exact_base", False):
+                    raise ValueError("Exact-base qualification requires the retained matching SDK; no firmware reconstruction")
                 launcher = Path(__file__).with_name("build-firmware.sh")
                 project = launcher.resolve().parents[1]
                 commit = expected["source_commit"]
@@ -443,6 +467,7 @@ def compile_package(args):
                     if not sdk.exists():
                         (reconstruction / expected["build_id"]).rename(sdk)
             check_sdk(sdk, expected)
+            args.sdk_artifacts = json.loads(safe_file(sdk, "identity.json").read_text())["artifacts"]
             archive_bytes = sum((sdk / name).stat().st_size for name in ("sdk.tar.zst", "recipes.tar.zst"))
             if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
                 print("Space advisory: SDK extraction may require additional disk space; live reserve protection remains active.",
@@ -451,6 +476,8 @@ def compile_package(args):
             installed = buildinfo["installed_packages"]
             if installed["dual-band"] != installed["wcss-off"]:
                 raise ValueError("The release radio profiles have different package inventories")
+            if getattr(args, "exact_base", False) and args.package in installed["dual-band"]:
+                raise ValueError("Exact-base qualification cannot replace an installed base package")
             build_supplement(args, sdk, staging, tag, expected, feed, key, public,
                              installed=installed["dual-band"])
 
@@ -468,6 +495,18 @@ def native_environment():
     return env
 
 
+def normalize_sdk_origins(source):
+    """SDK linked-feed recipes live outside TOPDIR; keep APK origins portable."""
+    # SOURCE is also used by native metadata/Kconfig and must stay untouched.
+    path = source / "include/package-pack.mk"
+    original = '--info "origin:$(SOURCE)"'
+    replacement = '--info "origin:$(patsubst $(abspath $(TOPDIR)/../recipes)/%,recipes/%,$(SOURCE))"'
+    text = path.read_text()
+    if text.count(original) != 1:
+        raise ValueError("Unsupported SDK package origin definition")
+    path.write_text(text.replace(original, replacement))
+
+
 def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed):
     source = staging / "openwrt"
     source.mkdir()
@@ -480,6 +519,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                         "-C", directory, *options], check=True)
     restore_luci_versions(recipes)
     restore_external_toolchain(source, recipes)
+    if getattr(args, "exact_base", False):
+        normalize_sdk_origins(source)
     # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
     for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
         shutil.move(builtin, source / builtin.relative_to(recipes))
@@ -503,7 +544,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     env = native_environment()
 
     def run(*arguments):
-        subprocess.run(arguments, cwd=source, env=env, check=True)
+        subprocess.run(arguments, cwd=source, env=env, umask=0o022, check=True)
 
     def prepare_feeds():
         run("./scripts/feeds", "update", "-a")
@@ -512,6 +553,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
 
     prepare_feeds()
     external_recipes = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
+    if getattr(args, "recipe_provenance", {}) != {name: recipe_provenance(path) for name, path in sorted(external_recipes.items())}:
+        raise ValueError("Recipe provenance changed before SDK compilation")
     if external_recipes:
         run("make", "prepare-tmpinfo")
         overrides = unique_recipe_overrides(source, external_recipes)
@@ -520,7 +563,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         refresh = any(package_recipe(source, name, allow_missing=True)
                       for name in overrides)
         for name, path in overrides.items():
-            replace_recipe(source, recipes, name, path)
+            replace_recipe(source, recipes, name, path, expected_digest=args.recipe_provenance[name]["tree_sha256"])
         if refresh:
             prepare_feeds()
     symbol = f"CONFIG_PACKAGE_{args.package}"
@@ -617,10 +660,43 @@ def validate_external_recipe(replacement):
     text = makefile.read_text()
     if LUCI_INCLUDE.search(text) and not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]", text, re.MULTILINE):
         raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
+    recipe_tree_digest(replacement)
     return replacement
 
 
-def replace_recipe(source, recipes, name, replacement):
+def recipe_tree_digest(directory):
+    """Bind regular recipe files, names and executable bits; no external links."""
+    records = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory)
+        if ".git" in relative.parts:
+            continue
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError("RECIPE may contain only regular files and directories")
+        records.append([relative.as_posix(), mode & 0o111, digest(path)])
+    return sha256(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
+
+def recipe_provenance(path):
+    directory = validate_external_recipe(path)
+    result = {"tree_sha256": recipe_tree_digest(directory)}
+    project = Path(__file__).resolve().parents[1]
+    if directory.is_relative_to(project / "sources/supplements"):
+        relative = directory.relative_to(project).as_posix()
+        result["path"] = relative
+        status = subprocess.check_output(["git", "-C", project, "status", "--porcelain", "--ignored", "--untracked-files=all", "--", relative], text=True)
+        if not status:
+            revision = subprocess.check_output(["git", "-C", project, "rev-parse", "HEAD"], text=True).strip()
+            tracked = subprocess.check_output(["git", "-C", project, "ls-files", "--", relative], text=True)
+            if tracked:
+                result["source_commit"] = revision
+    return result
+
+
+def replace_recipe(source, recipes, name, replacement, *, expected_digest=None):
     """Replace an existing pinned recipe, or add one genuinely new recipe.
 
     The extracted SDK and recipe archive are private disposable scratch.
@@ -633,12 +709,17 @@ def replace_recipe(source, recipes, name, replacement):
         raise ValueError("Recipe destination is outside the disposable SDK")
     if destination == replacement or replacement.is_relative_to(destination) or destination.is_relative_to(replacement):
         raise ValueError("RECIPE overlaps the disposable SDK")
+    captured = recipe_tree_digest(replacement)
+    if expected_digest is not None and captured != expected_digest:
+        raise ValueError("Recipe changed after provenance capture")
     local_luci = LUCI_INCLUDE.search((replacement / "Makefile").read_text())
     if existing:
         shutil.rmtree(destination)
     elif destination.exists() or destination.is_symlink():
         raise ValueError(f"External recipe destination already exists for {name}")
     shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    if recipe_tree_digest(destination) != captured:
+        raise ValueError("Recipe changed during copying")
     if local_luci:
         set_luci_versions(destination / "Makefile")
     # Native metadata scanning checks recipe timestamps. A copied recipe may
@@ -671,10 +752,10 @@ def resolved_packages(apk, architecture, baseline, supplement, package):
     return {(entry["name"], entry["version"], entry["arch"]) for entry in entries}
 
 
-def base_package_constraints(installed, kernel):
+def base_package_constraints(installed, kernel, *, exact=False):
     if installed.get("kernel", [None])[0] != kernel:
         raise ValueError("Base package inventory differs from the selected release kernel")
-    return tuple(f"kernel={kernel}" if name == "kernel" else name
+    return tuple(f"{name}={installed[name][0]}" if exact or name == "kernel" else name
                  for name in sorted(installed))
 
 
@@ -684,21 +765,35 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
     root = staging / "apk-root"
     keys = root / "etc/apk/keys"
     keys.mkdir(parents=True)
-    (keys / "public-key.pem").write_bytes(public)
+    canonical_public = getattr(args, "canonical_public", public)
+    (keys / "public-key.pem").write_bytes(canonical_public)
+    qualification = bool(getattr(args, "qualification_public_key", None))
     apk = (source / "staging_dir/host/bin/apk", "--root", root, "--keys-dir", "etc/apk/keys")
     baseline = canonical / "packages.adb"
     command(*apk, "verify", baseline)
     canonical_entries = package_entries(apk, baseline)
+    verify_apk = apk
+    if qualification:
+        test_keys = root / "etc/apk/test-keys"
+        test_keys.mkdir()
+        (test_keys / "test-key.pem").write_bytes(public)
+        verify_apk = (*apk[:-1], "etc/apk/test-keys")
+        (keys / "qualification-key.pem").write_bytes(public)
     if {entry["version"] for entry in canonical_entries if entry["name"] == "kernel"} != {expected["kernel"]}:
         raise ValueError("The canonical index doesn't match the selected release's kernel")
 
     with tempfile.TemporaryDirectory(prefix=".jidu6111-apk-", dir=args.output.parent) as output:
         result = Path(output) / "feed"
         result.mkdir()
-        command(*apk, "verify", *files)
+        command(*verify_apk, "verify", *files)
         all_index = staging / "built.adb"
         command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
         entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
+        exact = getattr(args, "exact_base", False)
+        if exact:
+            entries = [entry for entry in entries if entry["name"] not in installed]
+            if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
+                raise ValueError("Supplement contains a non-portable package origin")
         selected = [entry for entry in entries if entry["name"] == args.package]
         if len(selected) != 1:
             raise ValueError("No new APK for the requested name. Keep the published APK or bump the recipe release.")
@@ -710,12 +805,21 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
             shutil.copyfile(built[name], result / name)
         index = result / "packages.adb"
         command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-        command(*apk, "verify", index)
+        command(*verify_apk, "verify", index)
         constraint = f'{args.package}={selected[0]["version"]}'
-        simulate_install(apk, expected["architecture"], baseline, index, constraint)
-        resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
-        unused = [entry for entry in entries
-                  if (entry["name"], entry["version"], entry["arch"]) not in resolved]
+        constraints = base_package_constraints(installed, expected["kernel"], exact=exact)
+        if exact:
+            simulation = simulate_install(apk, expected["architecture"], baseline, index, constraint,
+                                          constraints=constraints)
+            verify_simulated_inventory(simulation, {name: version for name, (version, _) in installed.items()} |
+                                       {args.package: selected[0]["version"]})
+            chosen = set(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$', simulation, re.MULTILINE))
+            unused = [entry for entry in entries if (entry["name"], entry["version"]) not in chosen]
+        else:
+            simulate_install(apk, expected["architecture"], baseline, index, constraint)
+            resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
+            unused = [entry for entry in entries
+                      if (entry["name"], entry["version"], entry["arch"]) not in resolved]
         if selected[0] in unused:
             raise ValueError("APK dependency solver omitted the requested package")
         if unused:
@@ -724,23 +828,36 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
             # Regenerate and reverify the actual published subset, not just the
             # larger temporary candidate index.
             command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-            command(*apk, "verify", index)
-            simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
+            command(*verify_apk, "verify", index)
+            if not exact:
+                simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
         # The final subset must coexist with the entire base image, not just
         # resolve in an empty root. Allow compatible upgrades, but never a
         # different kernel or removal of a base package. A deliberate update
         # to a base package is still supported.
-        constraints = base_package_constraints(installed, expected["kernel"])
         output = simulate_install(apk, expected["architecture"], baseline, index, constraint,
                                   initialize=False, constraints=constraints)
-        verify_simulated_inventory(output, dict.fromkeys(installed) |
+        required = {name: version if exact else None for name, (version, _) in installed.items()}
+        verify_simulated_inventory(output, required |
                                    {"kernel": expected["kernel"], args.package: selected[0]["version"]})
-        output_json(result / "firmware.json", {"tag": tag, "build": expected,
-                                             "assets": {path.name: digest(path) for path in result.iterdir()}})
+        verify_builder_digest(args.builder_sha256)
+        receipt = {"tag": tag, "build": expected,
+                   "assets": {path.name: digest(path) for path in result.iterdir()},
+                   "recipes": getattr(args, "recipe_provenance", {}), "exact_base": exact,
+                   "builder_sha256": args.builder_sha256,
+                   "sdk_artifacts": getattr(args, "sdk_artifacts", {})}
+        if qualification:
+            receipt["qualification_only"] = True
+            receipt["test_key_sha256"] = sha256(public).hexdigest()
+        output_json(result / ("qualification.json" if qualification else "firmware.json"), receipt)
+        verify_builder_digest(args.builder_sha256)
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)
         if result.exists():
             raise ValueError("OUTPUT appeared during the build")
-    print(f"Signed {tag} supplemental feed at {args.output}. Installation is a separate operation.")
+    if qualification:
+        print(f"Test-key qualification only at {args.output}; NOT installable on the release trust.")
+    else:
+        print(f"Signed {tag} supplemental feed at {args.output}. Installation is a separate operation.")
 
 
 
@@ -881,6 +998,8 @@ def main():
     build.add_argument("--jobs", default="4")
     build.add_argument("--verbosity", choices=("w", "s"), default="w")
     build.add_argument("--key", type=Path, required=True)
+    build.add_argument("--exact-base", action="store_true", help="Require all installed base versions and the retained exact SDK")
+    build.add_argument("--qualification-public-key", type=Path, help="Test-key-only qualification against this canonical public key; no install receipt")
     build.add_argument("--recipe")
     build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
                        help="Additional trusted recipe for a dependency; repeat as needed")
