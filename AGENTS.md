@@ -33,11 +33,15 @@ This repository owns firmware, patches, package feeds, supplemental recipes and 
 
 Edit tracked inputs, not generated OpenWrt trees or SDK extractions. Pin immutable revisions. Verify patch content, application order, dependencies, upstream equivalence and applicability; keep the inventory, catalog and provenance aligned.
 
-Use native Make entrypoints and verified official host tools and GCC/musl. Do not substitute toolchains or compile them unnecessarily. Inspect disk, RAM and concurrent builds. Reuse compatible native stamps, objects, downloads and external compiler cache; preserve locks, seals, ownership and space guards. Unknown/shared build changes require conservative invalidation. Release builds exclude compiler caching. Avoid redundant full builds; use scoped preparation and the canonical release builder.
+- Use native Make entrypoints and verified official host tools and GCC/musl. Do not substitute toolchains or compile them unnecessarily.
+- Inspect disk, RAM and concurrent builds. Reuse compatible stamps, objects, downloads and external compiler cache; preserve locks, seals, ownership and space guards.
+- Invalidate conservatively for unknown/shared changes. Release builds exclude compiler caching. Prefer scoped preparation; use the canonical builder for release firmware.
 
 Preview cleanup with `make cleanup` or `make prune-sdk`; inspect owners, locks, edits, SDK/recovery references and retained caches before authorized deletion.
 
-For driver changes, examine IRQ/NAPI lifecycle, DMA/buffer ownership, races, failures, teardown and recovery. For wireless userspace, check regulation, interface lifecycle, isolation, roaming and reconnects. Preserve the resolved kernel accounting contract; keep advanced collection inactive and monitoring read-only. Justify instrumentation, controller activation or boot-argument changes with resource and lifecycle tests.
+- Driver changes: examine IRQ/NAPI lifecycle, DMA/buffer ownership, races, failures, teardown and recovery. Read the applicable scoped review policy.
+- Wireless userspace: check regulation, interface lifecycle, isolation, roaming and reconnects.
+- Accounting: preserve resolved kernel configuration and counter semantics. Keep advanced collection inactive and monitoring read-only; justify instrumentation, controller activation or boot-argument changes with resource and lifecycle tests.
 
 Distinguish host Bash/GNU tools from router BusyBox ash. Consider RAM, CPU, flash writes and networking interactions (SQM, offload, VPN, DNS and monitoring). Do not trade correctness for speculative performance gains.
 

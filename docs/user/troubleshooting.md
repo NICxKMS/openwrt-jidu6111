@@ -6,7 +6,7 @@ Start with wired access and low-risk checks. Record the installed release and wh
 
 ## Cannot open LuCI
 
-Connect to a LAN port, check link indicators and inspect your computer's assigned address and default gateway. Try the actual router address (fresh configuration normally uses `192.168.1.1`). Disconnect VPNs or other networks that route the same subnet while diagnosing. If access remains unavailable, see [management recovery](recovery.md#management-access).
+Connect to a LAN port, check link indicators and inspect the computer's assigned address and default gateway (`ipconfig` on Windows or `ip route show default` on Linux). Try that gateway in the browser. No address or a self-assigned address can indicate DHCP or link failure; it does not prove the router is bricked. If SSH works but LuCI does not, focus on the web service rather than flashing. See [management recovery](recovery.md#management-access).
 
 ## Internet connection fails
 
@@ -20,7 +20,17 @@ ip -6 route show
 nslookup openwrt.org
 ```
 
-If other destinations work but name resolution fails, inspect the active resolver, listener conflicts and client-advertised DNS. See [DNS recovery](recovery.md#dns-service-recovery). Do not disable the firewall to diagnose ordinary WAN problems.
+Interpret the observations before making changes:
+
+| Observation | Check next |
+| --- | --- |
+| WAN link down | Cable, port and upstream equipment |
+| No usable WAN address | DHCP/PPPoE status, provider VLAN/credentials |
+| No default route for the affected family | Interface and provider routing configuration |
+| IP connectivity works but name resolution fails | Active resolver and advertised DNS |
+| Router can reach the internet but clients cannot | LAN address, DHCP, DNS and forwarding |
+
+A default route alone does not prove reachability. Compare a known reachable IP destination and name lookup on the router and a client. Inspect DNS settings and listener conflicts if only names fail; see [DNS recovery](recovery.md#dns-service-recovery). Do not disable the firewall to diagnose ordinary WAN problems.
 
 ## Wi-Fi missing or unstable
 
@@ -28,7 +38,9 @@ Confirm the installed variant. WCSS-off intentionally has no 2.4 GHz. Check coun
 
 ## Packages fail to install
 
-Check the installed firmware identity, exact feed, package architecture and signature trust. If the installer cannot find a managed build marker, use the verified matching local feed rather than an unrelated release. Check writable storage and memory. Stop on unexpected dependency replacement, kernel compatibility or signature errors. See [package installation](packages.md) and [local feed recovery](../packages.md#legacy-releases-and-local-feeds).
+Check the installed firmware identity, exact feed, package architecture and signature trust. If the installer cannot find a managed build marker, use the verified matching local feed rather than an unrelated release. Check writable storage (`df -h /overlay /tmp`) and memory (`cat /proc/meminfo`) from an authorized router shell. Stop on unexpected dependency replacement, kernel compatibility or signature errors.
+
+If a transaction was interrupted, preserve its Activity output and check `pidof apk` on the router. A returned PID indicates that an APK process remains; do not kill it or start another transaction. When no APK process remains, inspect the installed package/version with `apk info -v PACKAGE` and the relevant service status/logs before retrying. No PID alone does not prove success. See [package installation](packages.md) and [saved feeds](packages.md#save-a-feed-for-offline-use).
 
 ## Router is running out of memory
 
@@ -40,7 +52,7 @@ cat /proc/swaps
 logread | grep -i -E 'out of memory|oom|killed process'
 ```
 
-Linux uses otherwise idle RAM for caches. Prefer `MemAvailable` over free memory alone; zram is compressed swap, not extra physical RAM. Review optional services and DNS filter sizes before changing system-wide memory parameters. If 2.4 GHz is not required, WCSS-off can remove the 43 MiB radio reservation after a compatible firmware change. Compare memory under the same workload; see [memory verification](../hardware-testing.md#memory-and-radio-variants).
+Linux uses otherwise idle RAM for caches. Prefer `MemAvailable` over free memory alone; zram is compressed swap, not extra physical RAM. Review optional services and DNS filter sizes before changing system-wide memory parameters. If 2.4 GHz is not required, WCSS-off can remove the 43 MiB radio reservation after a compatible firmware change. See [practical memory management](configuration.md#manage-memory) and [memory verification](../hardware-testing.md#memory-and-radio-variants).
 
 ## High latency or low throughput
 

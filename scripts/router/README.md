@@ -1,23 +1,14 @@
-# Optional DNS enforcement recovery
+# Optional DNS enforcement: setup and recovery
 
 [User recovery](../../docs/user/recovery.md#dns-service-recovery) · [Supplements](../../docs/supplements.md)
 
-## Provision and operate
+## Purpose and provisioning
 
 DNS enforcement is a separate opt-in operation, not a DNS server. The helper
 manages existing named UCI firewall rules only; it does not provision new
 rules. It redirects conventional LAN DNS and rejects external standard
 encrypted DNS port 853 when the operator has provisioned the appropriate
 rules. DoH/VPN bypass and strict Private DNS failures remain possible.
-Use `dns-enforcement status` and `dns-enforcement check` for diagnostics.
-Emergency `dns-enforcement off` does not require a working resolver. If
-reload fails, inspect actual UCI/loaded rules and retry; disabling must not
-automatically re-enable enforcement. Manual LuCI fallback: disable all three
-named rules and apply firewall changes. Do not change router upstream DNS
-or flush global connection tracking. Before firmware upgrades, disable
-enforcement if the resolver might be absent. Reinstall and validate the
-matching signed resolver before enabling it again. Follow the helper guide
-for scoped transactions and concurrent-writer limitations.
 
 For an explicitly authorized installation or recovery, copy the reviewed
 helper to `/usr/sbin/dns-enforcement` with executable permissions and keep
@@ -43,23 +34,20 @@ installations, compare and preserve the current configuration rather than
 recreating it blindly. Keep a wired recovery path; no router action is
 implied by this source documentation.
 
+## Normal operation and emergency recovery
+
+The helper does not start a resolver. Provisioning and enabling are separate operator actions.
+
+- `dns-enforcement status`: inspect saved UCI settings and loaded firewall rules.
+- `dns-enforcement check`: validate current firewall and resolver health.
+- `dns-enforcement on`: activate only after confirming the three named rules and both local resolver addresses.
+- `dns-enforcement off`: disable existing managed rules even if the resolver is absent. Missing sections are allowed in off; unexpected section identities are rejected.
+
+The helper checks rule semantics, local routes and loaded comment counts in the expected fw4 chains against the generated ruleset. Verify client DNS separately. It does not change DHCP, network addresses or router upstream DNS. Do not flush unrelated connection tracking.
+
+Before a firmware upgrade, disable enforcement if the optional resolver may not survive. If the helper is unavailable, disable all three named sections in LuCI and apply the firewall configuration. Disabling enforcement does not repair DHCP-advertised DNS; restore the known-good resolver and settings. Re-enable only after testing IPv4 and IPv6 DNS.
+
 ## Transaction and failure behavior
-
-The helper manages only three existing named firewall rules: dns_enforce_v4,
-dns_enforce_v6 and dns_enforce_853. It never creates rules or starts a service.
-Fresh systems remain unchanged; deploying the helper and provisioning rules
-are explicit operator actions. It is not a firmware default.
-
-Run status to inspect both UCI and loaded rules. Use off to disable existing
-managed rules even when AdGuard Home is absent or unhealthy. Missing sections
-are allowed in off; unexpected section identities are rejected. Use on only
-after confirming that the existing LAN rule configuration is correct and both
-configured resolver addresses are healthy. The helper validates the expected
-rule semantics, local resolver routes, and loaded comment counts in the
-expected fw4 chains against the generated ruleset. This is not a substitute
-for an actual client connectivity test. Check validates current firewall
-and DNS health. The helper does not change DHCP, network addresses, or router
-upstream DNS.
 
 Before applying a change, save or discard pending firewall edits. The helper
 uses the BusyBox flock applet provided by the qualified firmware. The helper
@@ -70,10 +58,3 @@ changes. On failed activation it attempts to restore only its changed options wi
 overwriting unrelated configuration. Emergency off never automatically re-enables
 rules, even when validation or reload fails; it reports failure and requires
 inspection of both saved and loaded rules before retrying.
-
-Before a firmware upgrade, disable enforcement if the optional resolver may
-not survive. If the helper is unavailable, disable the three named sections
-in LuCI and apply the firewall configuration. Disabling enforcement does not
-repair DHCP-advertised DNS during a resolver outage; restore the matching
-signed resolver or use an available resolver temporarily. Re-enable only
-after testing IPv4 and IPv6 DNS. No automatic deployment or activation.

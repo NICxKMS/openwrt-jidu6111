@@ -91,7 +91,6 @@ Validate them against the actual LAN rather than changing network prefixes.
 
 DNS enforcement is optional and separate from the resolver. Use the [operator guide](../scripts/router/README.md) for rule provisioning, activation, limitations and emergency recovery. Before upgrades that may remove the resolver, disable enforcement and verify a working rollback path.
 
-
 ### CAKE autorate
 
 First verify ordinary fixed-rate SQM, actual WAN/IFB mapping

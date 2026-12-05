@@ -100,13 +100,7 @@ Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-s
 
 ## AdGuard Home first-run setup
 
-The pinned recipe restricts the unconfigured web setup listener to router loopback on port 3000. After installing the matching signed supplement, use an authorized SSH tunnel:
-
-```sh
-ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 root@192.168.50.1
-```
-
-Open `http://127.0.0.1:3000` on the computer while the tunnel is running. Select an appropriate management binding and DNS port during setup. Keep dnsmasq for DHCP and avoid conflicts between DNS listeners. Restrict administrative access to trusted networks. The loopback restriction applies to the unconfigured setup wizard; subsequent listeners follow the service configuration.
+The [user setup guide](user/packages.md#adguard-home-first-run-setup) covers the loopback wizard, secure access, resolver configuration and recovery. See [supplement lifecycle](supplements.md#adguard-home) and the recipe for the exact service contract.
 
 The [patch catalog](patches.md) also documents collectd's shared RRD mutex and the other package-level changes.
 
@@ -123,12 +117,7 @@ The tool writes a `feed/` subdirectory. It checks the read-only firmware marker,
 
 ### Legacy releases and local feeds
 
-Stable v1.0.0 uses the legacy release format and predates the managed build marker. Download its original APK feed archive and `SHA256SUMS` from the [release page](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.0.0). Verify the archive against its published checksum, extract it, and locate the directory containing `packages.adb` and the APKs. Use that exact known matching feed:
-
-```sh
-python3 scripts/install-packages.py --router 192.168.50.1 \
-  --feed /linux/path/to/extracted/packages
-```
+The [legacy Stable procedure](user/packages.md#legacy-stable-v100) explains download verification, extraction and the local-feed installer command. For managed builds or retired releases see [offline preparation](user/packages.md#save-a-feed-for-offline-use).
 
 For local feeds, the operator establishes the artifact's provenance and exact firmware match before selection; the installer cannot infer a managed release identity from the directory. Native APK signature and dependency checks still apply. A supplemental feed requires a managed build marker; do not mix supplements with the legacy-format Stable feed.
 

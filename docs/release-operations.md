@@ -115,3 +115,25 @@ For future releases, use a short user-facing summary before engineering detail:
 - Installation and recovery links, preferably to documentation at the immutable source commit when available.
 
 Distinguish published artifacts from source-only features and test-key qualification. Link the source comparison for detailed changes instead of pasting a development log. Do not edit already immutable release notes or replace published assets to match newer documentation.
+
+A concise release note can use this outline (replace bracketed fields with verified information; do not publish placeholders):
+
+```markdown
+## Who should install
+[Device, channel, available profiles and hardware verification]
+
+## Changes
+[User-visible fixes and important compatibility changes]
+
+## Install or upgrade
+[Exact installation documentation link, migration/backup requirements]
+
+## Downloads and recovery
+[Asset purposes, manifest/checksums and known-good recovery requirements]
+
+## Known limitations
+[Open issues, untested profiles, unavailable packages or recovery paths]
+
+## Technical details
+[Source revision, build identity, kernel, source comparison and verification]
+```

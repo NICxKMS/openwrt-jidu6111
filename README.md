@@ -1,6 +1,6 @@
 # OpenWrt for JIDU6111
 
-Independent OpenWrt firmware for the JioRouter AX6000 JIDU6111. Built around a lightweight base system, memory-conscious hardware support and optional software that you can install as needed.
+Independent community-maintained OpenWrt firmware for the JioRouter AX6000 **JIDU6111 only**, with a lightweight base, memory-saving radio option and separately installable software.
 
 **[Download Stable firmware](https://github.com/NICxKMS/openwrt-jidu6111/releases/latest)** · [All releases, including Development](https://github.com/NICxKMS/openwrt-jidu6111/releases) · [Installation guide](docs/user/installation.md) · [Recovery guide](docs/user/recovery.md)
 
@@ -13,8 +13,10 @@ This project supports **JIDU6111 only**. Check the model printed on the router b
 | Hardware | Specification |
 | --- | --- |
 | Router | JioRouter AX6000 JIDU6111 |
-| Platform | Qualcomm IPQ9574 and QCN9074 |
-| RAM | 512 MiB (512 MB nominal) |
+| Platform | Qualcomm IPQ9554 (IPQ9574-family OpenWrt target), QCN9074 5 GHz radio |
+| RAM | 512 MiB |
+| Storage | 256 MB SPI NAND (nominal) |
+| Ethernet / USB | 1 WAN + 4 LAN Gigabit ports; USB 3.0 |
 | OpenWrt board | `jiorouter,ax6000-jidu6111` |
 
 ## Choose your firmware
@@ -35,15 +37,19 @@ If you are unsure whether your devices need 2.4 GHz, choose dual-band. Not every
 | Stable | Users who want the confirmed production release. |
 | Development | Users prepared to test a candidate, review known issues and recover if needed. |
 
-Read the selected release notes before installing. The current repository may contain features not yet present in a published image.
+Check the [release and image selection guide](docs/user/installation.md#2-select-a-release-and-image) before downloading. Stable may lack WCSS-off or a recovery image; first installation from stock requires a separately verified recovery path. Do not mix images or feeds merely because they target the same board.
 
 <a id="features"></a>
 
 ## What you get
 
-The base firmware includes OpenWrt with LuCI web management, Ethernet and wireless support, firewall, DHCP and DNS, compressed swap (zram), common USB storage support, Android USB tethering drivers and network diagnostics. The project maintains downstream Qualcomm networking and wireless fixes.
+- OpenWrt and LuCI, wired/wireless networking, firewall, DHCP and DNS.
+- USB storage and Android tethering drivers, network diagnostics and downstream Qualcomm fixes.
+- Current managed configuration: zram compressed swap and both radio profiles. Legacy Stable does not include all these additions.
 
-Add software only when you need it. The matching package feed offers SQM/CAKE, WireGuard, Adblock-fast and other utilities. AdGuard Home, CAKE autorate and Vantage are maintained as separate recipes; [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) is distributed independently. Check [package availability](docs/user/packages.md) for your release.
+Check the selected release notes and package manifest for the actual included software.
+
+Add software only when you need it. Depending on the build, the matching package feed offers SQM/CAKE, WireGuard, Adblock-fast and other utilities. AdGuard Home, CAKE autorate and Vantage are maintained as separate recipes; [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) is distributed independently. Check [package availability](docs/user/packages.md) for your release.
 
 <a id="install-on-the-router"></a>
 <a id="install-safely"></a>

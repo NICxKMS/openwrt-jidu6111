@@ -9,7 +9,13 @@ This project maintains OpenWrt firmware for the JioRouter AX6000 JIDU6111. Prefe
 - [Patch catalog](docs/patches.md) and [platform provenance](sources/jidu6111-driver-audit.md) explain downstream changes.
 - [Agent instructions](AGENTS.md) give scoped execution rules for automated contributors.
 
-The permanent source branch is `main`. Work in an isolated branch/worktree. Check existing PRs before starting an overlapping change and keep the scope focused.
+The permanent source branch is `main`. Fork the repository if you do not have write access, clone your fork (or the repository for local exploration), and create a topic branch from the current upstream main. Check open issues and PRs before starting an overlapping change. Keep your commits focused; use a separate worktree if working on multiple changes.
+
+```sh
+git switch -c my-change
+```
+
+Run this from a clean checkout of the intended base. The [build guide](docs/building.md) covers the initial clone and generated source tree.
 
 ## Repository layout
 
@@ -40,7 +46,7 @@ Use the validation guidance in the build, package or hardware guide for the affe
 
 ## Submit a change
 
-Open a focused draft PR with the problem, implementation, dependencies, exact tested revision, validation results and compatibility/recovery implications. Aim for at most 140 changed files; split by coherent dependencies rather than arbitrary file counts. Use the immediate parent for a genuine stacked dependency. Address review findings with evidence. Preserve history and avoid force pushes or overwriting concurrent work.
+Open a focused draft PR with the problem, implementation, test results and compatibility/recovery implications. Link related changes and include the tested revision. Keep changes small enough to review (aim for at most 140 files), splitting at meaningful boundaries. Address review findings with evidence and avoid overwriting concurrent work.
 
 Maintain user guidance when behavior changes. Write task-oriented guides and link technical details rather than duplicating them. Claims about a published firmware must match that release, not merely the current source.
 

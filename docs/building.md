@@ -6,7 +6,24 @@ This guide is for developers. To install a published image, use the [installatio
 
 ## Requirements
 
-Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python 3.10+ and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo. Allow generous free storage for source trees, target compilation, downloads and SDKs; actual requirements depend on selected packages and retained state.
+Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python 3.10+ and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo.
+
+Check host free space, available RAM and CPU before starting. The existing [local space advisory](../scripts/local-space.sh) uses these estimates of free disk space, not hard minimums or total workspace sizes:
+
+| Build state | Firmware build | Source preparation |
+| --- | ---: | ---: |
+| General | 25 GiB | 16 GiB |
+| External toolchain configured | 10 GiB | 6 GiB |
+| Suitable retained compiler and kernel outputs | 2 GiB | 2 GiB |
+
+Actual needs vary with cached state, downloads, SDKs and selected packages. Leave additional headroom for retained assets. The live reserve/inode guard remains authoritative; the planning estimate is advisory.
+
+Install Git if needed, clone the repository and run the commands below from its root. The generated `openwrt/` checkout is created by source preparation; permanent changes belong in tracked `sources/`, `config/` or tooling, not that generated checkout.
+
+```sh
+git clone https://github.com/NICxKMS/openwrt-jidu6111.git
+cd openwrt-jidu6111
+```
 
 ```sh
 make host-deps
@@ -103,9 +120,11 @@ Images, manifest and native checksums are under `openwrt/bin/targets/qualcommbe/
 (cd openwrt/bin/targets/qualcommbe/ipq95xx && sha256sum -c sha256sums)
 ```
 
-For a failure, inspect the first actionable diagnostic and retry with fewer jobs and verbose output:
+For a failure, inspect the first actionable diagnostic. Use eight jobs normally; if parallel compilation fails because of host memory pressure, address that pressure and retry with four jobs. Use a single verbose job only when isolating a compilation error, rather than as the normal fallback:
 
 ```sh
+make build JOBS=4
+# For an isolated compiler diagnostic, if needed:
 make build JOBS=1 V=s
 ```
 
