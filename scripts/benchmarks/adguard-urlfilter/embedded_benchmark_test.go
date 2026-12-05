@@ -46,9 +46,35 @@ func TestEmbeddedBenchmark(t *testing.T) {
 	after := snap()
 	runtime.GC()
 	retained := snap()
+	start = time.Now()
+	for i := 0; i < 20000; i++ {
+		k := (i * 17) % 356373
+		sum := sha256.Sum256([]byte(fmt.Sprint(k)))
+		host := fmt.Sprintf("%x.example.net", sum[:8])
+		if i%2 == 0 {
+			host = "sub." + host
+		}
+		if i%5 == 0 {
+			host = "allowed." + host + ".invalid"
+		}
+		_, ok := e.Match(host)
+		want := i%5 != 0
+		if ok != want {
+			t.Fatalf("match %s got %v want %v", host, ok, want)
+		}
+	}
+	queries := time.Since(start)
+	runtime.GC()
+	warm := snap()
+	start = time.Now()
+	st2, e2 := open()
+	rebuild := time.Since(start)
+	runtime.GC()
+	double := snap()
+	// Validate decisions in a separate pass after collecting all performance
+	// measurements, so hashing, sorting and formatting do not affect them.
 	h := sha256.New()
 	attribution := sha256.New()
-	start = time.Now()
 	for i := 0; i < 20000; i++ {
 		k := (i * 17) % 356373
 		sum := sha256.Sum256([]byte(fmt.Sprint(k)))
@@ -88,14 +114,6 @@ func TestEmbeddedBenchmark(t *testing.T) {
 			fmt.Fprintf(h, "%s %t\n", host, ok)
 		}
 	}
-	queries := time.Since(start)
-	runtime.GC()
-	warm := snap()
-	start = time.Now()
-	st2, e2 := open()
-	rebuild := time.Since(start)
-	runtime.GC()
-	double := snap()
 	runtime.KeepAlive(e)
 	runtime.KeepAlive(e2)
 	if err := st2.Close(); err != nil {

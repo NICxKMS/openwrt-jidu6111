@@ -6,6 +6,7 @@ directory, the same synthetic corpus and CPU allocation for all variants.
 Do not use private query logs.
 
 ```sh
+set -euo pipefail
 repo="$PWD"
 bench="$repo/scripts/benchmarks/adguard-urlfilter"
 work=$(mktemp -d)
