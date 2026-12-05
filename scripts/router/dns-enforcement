@@ -1,0 +1,231 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Manage only existing, explicitly provisioned LAN DNS enforcement rules.
+set -eu
+umask 077
+sections='dns_enforce_v4 dns_enforce_v6 dns_enforce_853'
+die() { echo "$*" >&2; exit 1; }
+rule_name() {
+    case "$1" in
+        dns_enforce_v4) echo 'DNS enforcement IPv4';;
+        dns_enforce_v6) echo 'DNS enforcement IPv6';;
+        dns_enforce_853) echo 'DNS enforcement encrypted';;
+    esac
+}
+get() { uci -q get "firewall.$1" 2>/dev/null; }
+managed() {
+    kind=$(get "$1") || return 1
+    case "$1:$kind" in
+        dns_enforce_v4:redirect|dns_enforce_v6:redirect|dns_enforce_853:rule) ;;
+        *) die "Unexpected type for $1; inspect firewall manually.";;
+    esac
+    [ "$(get "$1.name")" = "$(rule_name "$1")" ] &&
+        [ "$(get "$1.src")" = lan ] ||
+        die "Unexpected identity for $1; inspect firewall manually."
+}
+loaded() { nft list table inet fw4; }
+comment_count() {
+    printf '%s\n' "$1" | awk -v comment="comment \"!fw4: $(rule_name "$2")\"" '
+        index($0, comment) { n++ } END { print n+0 }'
+}
+has_rule() { [ "$(comment_count "$rules" "$1")" -gt 0 ]; }
+chain_for() {
+    case "$1" in dns_enforce_853) echo forward_lan;; *) echo dstnat_lan;; esac
+}
+verify_loaded_on() {
+    # Compare counts from the actual generated rules, allowing fw4 to emit
+    # separate TCP/UDP or combined protocol rules as appropriate.
+    chain=$(chain_for "$1")
+    actual=$(nft list chain inet fw4 "$chain") || return 1
+    expected=$(comment_count "$generated" "$1")
+    [ "$expected" -gt 0 ] &&
+        [ "$(comment_count "$actual" "$1")" = "$expected" ] &&
+        [ "$(comment_count "$rules" "$1")" = "$expected" ]
+}
+on_semantics() {
+    s="$1"
+    proto=$(get "$s.proto") || return 1
+    case "$proto" in 'tcp udp'|'udp tcp') ;; *) return 1;; esac
+    case "$s" in
+        dns_enforce_v4|dns_enforce_v6)
+            family=ipv4; ipflag=-4
+            [ "$s" != dns_enforce_v6 ] || { family=ipv6; ipflag=-6; }
+            [ "$(get "$s.family")" = "$family" ] &&
+            [ "$(get "$s.src_dport")" = 53 ] &&
+            [ "$(get "$s.dest_port")" = 53 ] &&
+            [ "$(get "$s.target")" = DNAT ] &&
+            [ "$(get "$s.reflection")" = 0 ] || return 1
+            addr=$(get "$s.dest_ip") || return 1
+            case "$addr" in ''|-*|127.*|::1|::|0.0.0.0|*[!0-9a-fA-F:.]*) return 1;; esac
+            route=$(ip "$ipflag" route get "$addr") || return 1
+            # ip reports numeric destinations in canonical form. Reject
+            # IPv6 loopback/unspecified even when supplied in expanded form.
+            case "$route" in
+                'local ::1 '| 'local ::1 '* | 'local :: '*) return 1;;
+                'local '*) ;;
+                *) return 1;;
+            esac
+            # IPv4-mapped literals are not valid native IPv6 LAN resolvers.
+            [ "$ipflag" != -6 ] || case "$addr" in *.*) return 1;; esac
+            allowed='name src family proto src_dport dest_ip dest_port target reflection enabled'
+            ;;
+        dns_enforce_853)
+            [ "$(get "$s.family")" = any ] &&
+            [ "$(get "$s.dest")" = wan ] &&
+            [ "$(get "$s.dest_port")" = 853 ] &&
+            [ "$(get "$s.target")" = REJECT ] || return 1
+            allowed='name src dest family proto dest_port target enabled'
+            ;;
+    esac
+    options=$(uci -q show "firewall.$s") || return 1
+    # No unexpected match/action options under a managed name.
+    for key in $(printf '%s\n' "$options" | sed -n "s/^firewall\.$s\.\([^=]*\)=.*/\1/p"); do
+        case " $allowed " in *" $key "*) ;; *) return 1;; esac
+    done
+}
+no_pending() {
+    pending=$(uci changes firewall) || return 1
+    [ -z "$pending" ]
+}
+status() {
+    for s in $sections; do
+        if managed "$s"; then
+            printf '%s: %s\n' "$s" "$(get "$s.enabled" || echo default)"
+        else
+            printf '%s: missing\n' "$s"
+        fi
+    done
+    rules=$(loaded) || die 'Cannot inspect loaded firewall.'
+    for s in $sections; do
+        if has_rule "$s"; then printf '%s: loaded\n' "$s"; else printf '%s: not loaded\n' "$s"; fi
+    done
+}
+health() {
+    /etc/init.d/adguardhome status || die 'AdGuard Home is not running.'
+    for s in dns_enforce_v4 dns_enforce_v6; do
+        addr=$(get "$s.dest_ip") || die "Missing destination for $s."
+        [ -n "$addr" ] || die "Missing destination for $s."
+        timeout 8 nslookup example.org "$addr" >/dev/null ||
+            die "Resolver health check failed for $s."
+    done
+}
+command -v uci >/dev/null && uci -q show firewall >/dev/null || die "Cannot read firewall configuration."
+case "${1:-status}" in
+    status) status; exit 0;;
+    check) status; fw4 check; health; exit 0;;
+    on) value=1;;
+    off) value=0;;
+    *) echo 'Usage: dns-enforcement [status|check|on|off]' >&2; exit 2;;
+esac
+# Lock only this operator helper; do not discard another user's staged UCI edits.
+root_owner=0
+[ "$(id -u)" = "$root_owner" ] || die 'Run as router administrator.'
+lock_parent=/var/run
+lock_dir="$lock_parent/dns-enforcement"
+# /var/lock is writable by other users on the target. Use a dedicated
+# private directory under the root-owned runtime directory instead.
+parent_mode=$(ls -ldn "$lock_parent" | awk -v uid="$root_owner" '$3==uid {print $1}')
+case "$parent_mode" in drwxr-xr-x|drwxr-x---|drwx------) ;; *) die 'Unsafe runtime lock parent.';; esac
+[ ! -L "$lock_dir" ] || die 'Unsafe runtime lock directory.'
+if [ ! -e "$lock_dir" ]; then
+    mkdir -m 0700 "$lock_dir" || die 'Cannot create runtime lock directory.'
+fi
+[ -d "$lock_dir" ] &&
+    [ "$(ls -ldn "$lock_dir" | awk -v uid="$root_owner" '$3==uid {print $1}')" = drwx------ ] ||
+    die 'Unsafe runtime lock directory.'
+lock_file="$lock_dir/lock"
+[ ! -L "$lock_file" ] || die 'Unsafe runtime lock file.'
+[ ! -e "$lock_file" ] || [ -f "$lock_file" ] || die 'Unsafe runtime lock file.'
+exec 9>"$lock_file"
+flock -x 9
+no_pending || die 'Uncommitted firewall edits exist; save or discard them first.'
+if [ "$value" = 1 ]; then
+    for s in $sections; do
+        managed "$s" || die "Missing managed rule: $s"
+        on_semantics "$s" || die "Unexpected rule semantics: $s; inspect firewall manually."
+    done
+    health
+fi
+tmp=$(mktemp -d)
+mkdir "$tmp/delta"
+changed=''
+committed=0
+rollback() {
+    rc=$?
+    trap - EXIT
+    if [ "$rc" != 0 ] && [ "$value" = 0 ]; then
+        # Emergency recovery is monotonic: never re-enable rules automatically.
+        echo 'Emergency off incomplete; inspect UCI and loaded firewall, then retry. No rules were automatically re-enabled.' >&2
+    elif [ "$rc" != 0 ] && [ "$committed" = 1 ]; then
+        # Restore only options still equal to our committed value; never restore
+        # a whole firewall file or overwrite a concurrently changed option.
+        if ! no_pending; then
+            echo 'Rollback requires manual inspection: pending firewall edits.' >&2
+        else
+            rollback_failed=0
+            for s in $changed; do
+                if (managed "$s") && [ "$(get "$s.enabled" || echo missing)" = "$value" ]; then
+                    old=$(cat "$tmp/$s")
+                    if [ "$old" = missing ]; then
+                        uci -t "$tmp/rollback" -q delete "firewall.$s.enabled" || rollback_failed=1
+                    else
+                        uci -t "$tmp/rollback" set "firewall.$s.enabled=$old" || rollback_failed=1
+                    fi
+                else
+                    echo "Concurrent or missing rule $s; inspect manually." >&2
+                    rollback_failed=1
+                fi
+            done
+            uci -t "$tmp/rollback" commit firewall && fw4 check && /etc/init.d/firewall reload &&
+                [ "$rollback_failed" = 0 ] ||
+                echo 'Rollback could not be verified; inspect firewall manually.' >&2
+        fi
+    fi
+    rm -rf "$tmp"
+    exit "$rc"
+}
+mkdir "$tmp/rollback"
+trap rollback EXIT
+trap 'exit 1' HUP INT TERM
+for s in $sections; do
+    if ! managed "$s"; then continue; fi
+    old=$(get "$s.enabled" || echo missing)
+    case "$old" in 0|1|missing) ;; *) die "Unexpected enabled value for $s.";; esac
+    [ "$old" != "$value" ] || continue
+    printf '%s\n' "$old" > "$tmp/$s"
+    uci -t "$tmp/delta" set "firewall.$s.enabled=$value"
+    changed="$changed $s"
+done
+# Recheck before committing our isolated changes.
+no_pending || die 'Firewall edits appeared; retry after saving them.'
+for s in $changed; do
+    managed "$s" || die "Rule disappeared: $s."
+    [ "$(get "$s.enabled" || echo missing)" = "$(cat "$tmp/$s")" ] ||
+        die "Rule changed concurrently: $s."
+done
+if [ "$value" = 1 ]; then
+    for s in $sections; do
+        managed "$s" && on_semantics "$s" || die "Rule semantics changed: $s."
+    done
+fi
+if [ -n "$changed" ]; then
+    committed=1
+    uci -t "$tmp/delta" commit firewall
+fi
+fw4 check
+/etc/init.d/firewall reload
+rules=$(loaded) || die 'Cannot inspect loaded firewall after reload.'
+if [ "$value" = 1 ]; then
+    generated=$(fw4 print) || die 'Cannot inspect expected firewall rules.'
+fi
+for s in $sections; do
+    if [ "$value" = 1 ]; then
+        managed "$s" && on_semantics "$s" && [ "$(get "$s.enabled")" = 1 ] && verify_loaded_on "$s" || die "Rule not enabled and loaded: $s."
+    else
+        if managed "$s"; then [ "$(get "$s.enabled")" = 0 ] || die "Rule not disabled: $s."; fi
+        if has_rule "$s"; then die "Rule still loaded: $s."; fi
+    fi
+done
+# Deliberately no resolver health requirement for emergency off.
+if [ "$value" = 1 ]; then health; fi
+status

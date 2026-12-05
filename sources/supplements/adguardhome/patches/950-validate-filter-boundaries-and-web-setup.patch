@@ -1,0 +1,183 @@
+--- a/internal/filtering/filter.go
++++ b/internal/filtering/filter.go
+@@ -21,7 +21,6 @@
+ 	"github.com/AdguardTeam/AdGuardHome/internal/filtering/rulelist"
+ 	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/errors"
+-	"github.com/AdguardTeam/golibs/ioutil"
+ 	"github.com/AdguardTeam/golibs/logutil/slogutil"
+ )
+ 
+@@ -612,6 +611,17 @@
+ 	}
+ 
+ 	dest := flt.Path(d.conf.DataDir)
++	// A new empty/comment-only filter must not become valid merely because
++	// its destination does not exist.  Retain upstream refresh semantics
++	// for an existing file.
++	if res.RulesCount == 0 {
++		_, statErr := os.Stat(dest)
++		if errors.Is(statErr, os.ErrNotExist) {
++			return false, fmt.Errorf("new filter contains no rules")
++		} else if statErr != nil {
++			return false, statErr
++		}
++	}
+ 	if res.Checksum == flt.checksum {
+ 		same, compareErr := sameFilterContents(stage, dest)
+ 		if compareErr != nil {
+@@ -706,9 +716,7 @@
+ 	defer d.bufPool.Put(bufPtr)
+ 
+ 	p := rulelist.NewParser()
+-	httpBody := ioutil.LimitReader(resp.Body, min(d.conf.MaxHTTPSize.Bytes(), maxOpenWrtFilterStage))
+-
+-	return p.Parse(tmpFile, httpBody, *bufPtr)
++	return parseBoundedFilter(p, tmpFile, resp.Body, *bufPtr, min(d.conf.MaxHTTPSize.Bytes(), maxOpenWrtFilterStage))
+ }
+ 
+ // readFromFile reads filter data from a file located at path and parses it into
+@@ -734,7 +742,18 @@
+ 
+ 	p := rulelist.NewParser()
+ 
+-	return p.Parse(tmpFile, ioutil.LimitReader(file, maxOpenWrtFilterStage), *bufPtr)
++	return parseBoundedFilter(p, tmpFile, file, *bufPtr, maxOpenWrtFilterStage)
++}
++
++// parseBoundedFilter permits exactly limit raw bytes, but never silently
++// truncates oversized input.  The normalized writer is independently bounded.
++func parseBoundedFilter(p *rulelist.Parser, dst io.Writer, src io.Reader, buf []byte, limit uint64) (res *rulelist.ParseResult, err error) {
++	raw := &io.LimitedReader{R: src, N: int64(limit) + 1}
++	res, err = p.Parse(dst, raw, buf)
++	if err == nil && raw.N == 0 {
++		return res, fmt.Errorf("filter input limit exceeded")
++	}
++	return res, err
+ }
+ 
+ // finalizeUpdate closes and gets rid of temporary file f with filter's content
+--- a/internal/filtering/filter_staging_internal_test.go
++++ b/internal/filtering/filter_staging_internal_test.go
+@@ -180,6 +180,56 @@
+ 	require.Equal(t, original, got)
+ }
+ 
++func TestDNSFilter_EmptyFirstDownload(t *testing.T) {
++	for _, content := range []string{"", "! only a comment\n# another comment\n"} {
++		t.Run(fmt.Sprintf("bytes_%d", len(content)), func(t *testing.T) {
++			d := newDNSFilter(t)
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				_, _ = w.Write([]byte(content))
++			}))
++			defer srv.Close()
++			flt := &FilterYAML{URL: srv.URL, Name: "test"}
++			changed, err := d.update(flt)
++			require.Error(t, err)
++			require.False(t, changed)
++			require.True(t, flt.LastUpdated.IsZero())
++			_, err = os.Stat(flt.Path(d.conf.DataDir))
++			require.True(t, os.IsNotExist(err))
++			_, err = os.Stat(filepath.Join(d.conf.DataDir, ".filter-download-stage"))
++			require.True(t, os.IsNotExist(err))
++		})
++	}
++}
++
++func TestDNSFilter_LocalRawBoundary(t *testing.T) {
++	d := newDNSFilter(t)
++	path := filepath.Join(t.TempDir(), "list.txt")
++	d.safeFSPatterns = []string{path}
++	rule := "||example.org^\n"
++	remaining := int(maxOpenWrtFilterStage) - len(rule)
++	comments := strings.Repeat("!12345678901234\n", remaining/16)
++	comments += strings.Repeat("\n", remaining%16)
++	body := rule + comments
++	require.Len(t, body, int(maxOpenWrtFilterStage))
++	require.NoError(t, os.WriteFile(path, []byte(body), 0600))
++	flt := &FilterYAML{URL: path}
++	changed, err := d.update(flt)
++	require.NoError(t, err)
++	require.True(t, changed)
++	got, err := os.ReadFile(flt.Path(d.conf.DataDir))
++	require.NoError(t, err)
++	require.Equal(t, rule, string(got))
++	oldTime := flt.LastUpdated
++	require.NoError(t, os.WriteFile(path, []byte(body+"\n"), 0600))
++	changed, err = d.update(flt)
++	require.Error(t, err)
++	require.False(t, changed)
++	require.Equal(t, oldTime, flt.LastUpdated)
++	got, err = os.ReadFile(flt.Path(d.conf.DataDir))
++	require.NoError(t, err)
++	require.Equal(t, rule, string(got))
++}
++
+ func TestPrepareFilterDirectory_EmptyDataDir(t *testing.T) {
+ 	t.Chdir(t.TempDir())
+ 	cache := t.TempDir()
+--- a/internal/home/home.go
++++ b/internal/home/home.go
+@@ -46,6 +46,7 @@
+ 	"github.com/AdguardTeam/golibs/netutil/urlutil"
+ 	"github.com/AdguardTeam/golibs/osutil"
+ 	"github.com/AdguardTeam/golibs/osutil/executil"
++	"golang.org/x/crypto/bcrypt"
+ )
+ 
+ // Global context
+@@ -219,6 +220,10 @@
+ 		confFileExists = true
+ 	}
+ 
++	// This supplement never exposes an existing unauthenticated config.
++	// First-run setup remains loopback-only via the service's CLI guard.
++	fatalOnError(ctx, baseLogger, validateOpenWrtWebUsers(isFirstRun, config.Users))
++
+ 	if !opts.checkConfig {
+ 		return
+ 	}
+@@ -228,6 +233,21 @@
+ 	}
+ 
+ 	os.Exit(osutil.ExitCodeSuccess)
++}
++
++// validateOpenWrtWebUsers requires a configured web account outside first run.
++func validateOpenWrtWebUsers(firstRun bool, users []webUser) error {
++	if firstRun {
++		return nil
++	}
++	for _, u := range users {
++		if u.Name != "" && len(u.PasswordHash) == 60 {
++			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err == nil {
++				return nil
++			}
++		}
++	}
++	return fmt.Errorf("existing configuration requires a named web user with a bcrypt password hash")
+ }
+ 
+ // logIfUnsupported logs a formatted warning if the error is one of the
+--- /dev/null
++++ b/internal/home/openwrt_web_users_internal_test.go
+@@ -0,0 +1,19 @@
++package home
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/crypto/bcrypt"
++)
++
++func TestValidateOpenWrtWebUsers(t *testing.T) {
++	hash, err := bcrypt.GenerateFromPassword([]byte("fixture-password"), bcrypt.MinCost)
++	require.NoError(t, err)
++	require.NoError(t, validateOpenWrtWebUsers(true, nil))
++	require.Error(t, validateOpenWrtWebUsers(false, nil))
++	require.Error(t, validateOpenWrtWebUsers(false, []webUser{{Name: "fixture"}}))
++	require.Error(t, validateOpenWrtWebUsers(false, []webUser{{PasswordHash: string(hash)}}))
++	require.Error(t, validateOpenWrtWebUsers(false, []webUser{{Name: "fixture", PasswordHash: "invalid"}}))
++	require.NoError(t, validateOpenWrtWebUsers(false, []webUser{{Name: "fixture", PasswordHash: string(hash)}}))
++}

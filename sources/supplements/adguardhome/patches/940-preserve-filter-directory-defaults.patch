@@ -1,0 +1,78 @@
+--- a/internal/filtering/filter.go
++++ b/internal/filtering/filter.go
+@@ -52,8 +52,16 @@
+ // prepareFilterDirectory creates only a missing link as the unprivileged
+ // service user. The init script validates and mounts the opt-in cache.
+ func prepareFilterDirectory(dataDir, cache string) (err error) {
+-	if err = os.MkdirAll(dataDir, aghos.DefaultPermDir); err != nil {
+-		return err
++	// Match upstream's relative filters directory when no data directory
++	// is supplied.  Explicit persistent caching always needs a real
++	// absolute work directory; never create a relative persistent link.
++	if cache != "" && !filepath.IsAbs(dataDir) {
++		return fmt.Errorf("persistent filter cache requires an absolute data directory")
++	}
++	if dataDir != "" {
++		if err = os.MkdirAll(dataDir, aghos.DefaultPermDir); err != nil {
++			return err
++		}
+ 	}
+ 	dest := filepath.Join(dataDir, filterDir)
+ 	info, err := os.Lstat(dest)
+--- a/internal/filtering/filter_staging_internal_test.go
++++ b/internal/filtering/filter_staging_internal_test.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"bytes"
++	"fmt"
+ 	"github.com/stretchr/testify/require"
+ 	"net/http"
+ 	"net/http/httptest"
+@@ -128,6 +129,15 @@
+ }
+ 
+ func TestDNSFilter_StageCleanupFailure(t *testing.T) {
++	for _, changedContent := range []bool{false, true} {
++		t.Run(fmt.Sprint(changedContent), func(t *testing.T) {
++			testStageCleanupFailure(t, changedContent)
++		})
++	}
++}
++
++func testStageCleanupFailure(t *testing.T, changedContent bool) {
++	t.Helper()
+ 	d := newDNSFilter(t)
+ 	body := "||example.org^\n"
+ 	blockCleanup := false
+@@ -157,7 +167,9 @@
+ 	dest := flt.Path(d.conf.DataDir)
+ 	original, err := os.ReadFile(dest)
+ 	require.NoError(t, err)
+-	body = "||example.com^\n"
++	if changedContent {
++		body = "||example.com^\n"
++	}
+ 	blockCleanup = true
+ 	changed, err = d.update(flt)
+ 	require.Error(t, err)
+@@ -166,6 +178,19 @@
+ 	got, err := os.ReadFile(dest)
+ 	require.NoError(t, err)
+ 	require.Equal(t, original, got)
++}
++
++func TestPrepareFilterDirectory_EmptyDataDir(t *testing.T) {
++	t.Chdir(t.TempDir())
++	cache := t.TempDir()
++	require.Error(t, prepareFilterDirectory("", cache))
++	require.Error(t, prepareFilterDirectory("relative", cache))
++	_, err := os.Lstat(filterDir)
++	require.True(t, os.IsNotExist(err))
++	require.NoError(t, prepareFilterDirectory("", ""))
++	info, err := os.Lstat(filterDir)
++	require.NoError(t, err)
++	require.True(t, info.IsDir())
+ }
+ 
+ func TestPrepareFilterDirectory(t *testing.T) {

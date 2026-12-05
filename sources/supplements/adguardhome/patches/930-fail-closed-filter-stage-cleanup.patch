@@ -1,0 +1,93 @@
+--- a/internal/filtering/filter.go
++++ b/internal/filtering/filter.go
+@@ -572,12 +572,23 @@
+ 	if err != nil {
+ 		return false, err
+ 	}
++	cleanupStage := func() (cleanupErr error) {
++		if stage == nil {
++			return nil
++		}
++		f := stage
++		stage = nil
++		cleanupErr = f.Close()
++		removeErr := os.Remove(f.Name())
++		if !errors.Is(removeErr, os.ErrNotExist) {
++			cleanupErr = errors.WithDeferred(cleanupErr, removeErr)
++		}
++		return cleanupErr
++	}
+ 	defer func() {
+-		if closeErr := stage.Close(); closeErr != nil {
+-			d.logger.WarnContext(ctx, "closing filter staging file", slogutil.KeyError, closeErr)
+-		}
+-		if removeErr := os.Remove(stage.Name()); removeErr != nil {
+-			d.logger.WarnContext(ctx, "removing filter staging file", slogutil.KeyError, removeErr)
++		err = errors.WithDeferred(err, cleanupStage())
++		if err != nil {
++			ok = false
+ 		}
+ 	}()
+ 
+@@ -619,6 +630,11 @@
+ 		}
+ 	}()
+ 	if _, err = io.Copy(pending, stage); err != nil {
++		return false, err
++	}
++	// A failed removal would block all subsequent updates.  Do not commit
++	// the destination or advance the filter metadata in that case.
++	if err = cleanupStage(); err != nil {
+ 		return false, err
+ 	}
+ 	if err = d.finalizeUpdate(ctx, pending, flt, res, nil, true); err != nil {
+--- a/internal/filtering/filter_staging_internal_test.go
++++ b/internal/filtering/filter_staging_internal_test.go
+@@ -127,6 +127,47 @@
+ 	require.Equal(t, "old staging", string(got))
+ }
+ 
++func TestDNSFilter_StageCleanupFailure(t *testing.T) {
++	d := newDNSFilter(t)
++	body := "||example.org^\n"
++	blockCleanup := false
++	stage := filepath.Join(d.conf.DataDir, ".filter-download-stage")
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if blockCleanup {
++			// Simulate a non-removable stage pathname while the open file
++			// is still usable.  This fixture never touches real filters.
++			if err := os.Rename(stage, stage+".old"); err != nil {
++				t.Errorf("move stage: %v", err)
++			}
++			if err := os.Mkdir(stage, 0700); err != nil {
++				t.Errorf("block stage: %v", err)
++			}
++			if err := os.WriteFile(filepath.Join(stage, "child"), []byte("fixture"), 0600); err != nil {
++				t.Errorf("create fixture: %v", err)
++			}
++		}
++		_, _ = w.Write([]byte(body))
++	}))
++	defer srv.Close()
++	flt := &FilterYAML{URL: srv.URL, Name: "test"}
++	changed, err := d.update(flt)
++	require.NoError(t, err)
++	require.True(t, changed)
++	oldTime := flt.LastUpdated
++	dest := flt.Path(d.conf.DataDir)
++	original, err := os.ReadFile(dest)
++	require.NoError(t, err)
++	body = "||example.com^\n"
++	blockCleanup = true
++	changed, err = d.update(flt)
++	require.Error(t, err)
++	require.False(t, changed)
++	require.Equal(t, oldTime, flt.LastUpdated)
++	got, err := os.ReadFile(dest)
++	require.NoError(t, err)
++	require.Equal(t, original, got)
++}
++
+ func TestPrepareFilterDirectory(t *testing.T) {
+ 	work := filepath.Join(t.TempDir(), "data")
+ 	cache := t.TempDir()

@@ -1,0 +1,9 @@
+#!/bin/sh
+[ "$(uci -q get cake-autorate.primary.enabled)" = 1 ] || exit 0
+network="$(uci -q get cake-autorate.primary.network)" || exit 0
+[ -n "$network" ] && [ "$INTERFACE" = "$network" ] || exit 0
+/etc/init.d/cake-autorate enabled || exit 0
+case "$ACTION" in
+	ifup) /etc/init.d/cake-autorate start ;;
+	ifdown) /etc/init.d/cake-autorate stop ;;
+esac

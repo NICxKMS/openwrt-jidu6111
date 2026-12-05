@@ -1,0 +1,528 @@
+diff --git a/internal/client/openwrt_neighbors.go b/internal/client/openwrt_neighbors.go
+index defe008..48bc12e 100644
+--- a/internal/client/openwrt_neighbors.go
++++ b/internal/client/openwrt_neighbors.go
+@@ -2,12 +2,14 @@ package client
+ 
+ import (
+ 	"bufio"
++	"bytes"
+ 	"io"
+ 	"net"
+ 	"net/netip"
+ 	"os"
+ 	"strings"
+ 	"sync"
++	"syscall"
+ 	"time"
+ )
+ 
+@@ -15,17 +17,27 @@ const neighborSnapshot = "/tmp/adguard-client-identity/neighbors"
+ 
+ var lanNeighbors struct {
+ 	sync.Mutex
+-	checked time.Time
+-	entries map[netip.Addr]net.HardwareAddr
++	checked  time.Time
++	modified time.Time
++	entries  map[netip.Addr]net.HardwareAddr
+ }
+ 
+ // parseLANNeighbors accepts only unicast IPs and six-byte unicast MACs.
+-// Duplicate addresses with conflicting MACs are discarded.
++// A conflicting duplicate rejects the entire ambiguous snapshot.
+ func parseLANNeighbors(r io.Reader) map[netip.Addr]net.HardwareAddr {
+ 	entries := make(map[netip.Addr]net.HardwareAddr)
+ 	conflicts := make(map[netip.Addr]bool)
+-	sc := bufio.NewScanner(io.LimitReader(r, 32768))
+-	for n := 0; sc.Scan() && n < 256; n++ {
++	raw, err := io.ReadAll(io.LimitReader(r, 32769))
++	if err != nil || len(raw) > 32768 || (len(raw) != 0 && raw[len(raw)-1] != '\n') {
++		return nil
++	}
++	sc := bufio.NewScanner(bytes.NewReader(raw))
++	n := 0
++	for sc.Scan() {
++		n++
++		if n > 256 {
++			return nil
++		}
+ 		fields := strings.Fields(sc.Text())
+ 		if len(fields) != 2 {
+ 			continue
+@@ -47,16 +59,16 @@ func parseLANNeighbors(r io.Reader) map[netip.Addr]net.HardwareAddr {
+ 	if sc.Err() != nil {
+ 		return nil
+ 	}
+-	for ip := range conflicts {
+-		delete(entries, ip)
++	if len(conflicts) != 0 {
++		return nil
+ 	}
+ 	return entries
+ }
+ 
+-// lookupLANMAC is a best-effort local identity hint, not authentication.
++// lookupLANNeighbors returns an immutable snapshot, a best-effort local identity hint, not authentication.
+ // A missing/stale snapshot must never prevent ordinary DNS resolution.
+-func lookupLANMAC(ip netip.Addr) net.HardwareAddr {
+-	if !ip.IsGlobalUnicast() || ip.Zone() != "" {
++func lookupLANNeighbors() map[netip.Addr]net.HardwareAddr {
++	if os.Getenv("ADGUARDHOME_NEIGHBOR_IDENTITY") != "1" {
+ 		return nil
+ 	}
+ 	lanNeighbors.Lock()
+@@ -65,42 +77,60 @@ func lookupLANMAC(ip netip.Addr) net.HardwareAddr {
+ 	if now.Sub(lanNeighbors.checked) >= 2*time.Second {
+ 		lanNeighbors.checked = now
+ 		lanNeighbors.entries = nil
++		before, err := os.Lstat(neighborSnapshot)
++		if err != nil || !trustedNeighborFile(before) {
++			return nil
++		}
+ 		f, err := os.Open(neighborSnapshot)
+ 		if err == nil {
+ 			defer f.Close()
+-			if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() <= 32768 {
++			if info, err := f.Stat(); err == nil && trustedNeighborFile(info) && os.SameFile(before, info) {
+ 				age := now.Sub(info.ModTime())
+ 				if age >= 0 && age < 35*time.Second {
+ 					lanNeighbors.entries = parseLANNeighbors(f)
++					lanNeighbors.modified = info.ModTime()
+ 				}
+ 			}
+ 		}
+ 	}
+-	return lanNeighbors.entries[ip.Unmap()]
++	if age := now.Sub(lanNeighbors.modified); age < 0 || age >= 35*time.Second {
++		return nil
++	}
++	return lanNeighbors.entries
+ }
+ 
+-// macByIP preserves the native DHCP source, with the external LAN snapshot as a fallback.
+-func (s *Storage) macByIP(ip netip.Addr) net.HardwareAddr {
+-	if mac := s.dhcp.MACByIP(ip); mac != nil {
+-		return mac
+-	}
+-	return lookupLANMAC(ip)
++// Snapshot ownership is checked inside the jailed Linux process, not inferred
++// from the filename or from the caller's address.
++func trustedNeighborFile(info os.FileInfo) bool {
++	stat, ok := info.Sys().(*syscall.Stat_t)
++	return ok && stat.Uid == 0 && info.Mode().IsRegular() &&
++		info.Mode().Perm()&022 == 0 && info.Size() <= 32768
+ }
+ 
+ // StatsClientKey groups the addresses of a configured MAC-associated client
+ // under its single reserved IPv4 address.  Querylog retains the real source IP.
+ // Ambiguous clients and missing neighbor records retain the native stats key.
+ func (s *Storage) StatsClientKey(ip netip.Addr) string {
+-	mac := lookupLANMAC(ip)
++	if !ip.IsGlobalUnicast() || ip.Zone() != "" {
++		return ""
++	}
++	snapshot := lookupLANNeighbors()
++	mac := snapshot[ip.Unmap()]
+ 	if mac == nil {
+ 		return ""
+ 	}
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
++	if native := s.dhcp.MACByIP(ip); native != nil && native.String() != mac.String() {
++		return ""
++	}
+ 	c, ok := s.index.findByMAC(mac)
+ 	if !ok {
+ 		return ""
+ 	}
++	if native, exists := s.index.findByIP(ip); exists && native.UID != c.UID {
++		return ""
++	}
+ 	var key netip.Addr
+ 	for _, addr := range c.IPs {
+ 		if addr.Is4() {
+@@ -114,7 +144,10 @@ func (s *Storage) StatsClientKey(ip netip.Addr) string {
+ 		return ""
+ 	}
+ 	// A currently conflicting IPv4 owner must not receive another device's stats.
+-	if current := lookupLANMAC(key); current != nil && current.String() != mac.String() {
++	if native := s.dhcp.MACByIP(key); native != nil && native.String() != mac.String() {
++		return ""
++	}
++	if current := snapshot[key.Unmap()]; current != nil && current.String() != mac.String() {
+ 		return ""
+ 	}
+ 	return key.String()
+diff --git a/internal/client/openwrt_neighbors_test.go b/internal/client/openwrt_neighbors_test.go
+index 24da2cb..e5f874b 100644
+--- a/internal/client/openwrt_neighbors_test.go
++++ b/internal/client/openwrt_neighbors_test.go
+@@ -10,7 +10,7 @@ import (
+ )
+ 
+ func TestParseLANNeighbors(t *testing.T) {
+-	m := parseLANNeighbors(strings.NewReader("192.0.2.2 02:00:00:00:00:03\n2001:db8::123 02:00:00:00:00:03\n2001:db8::456 02:00:00:00:00:03\n192.0.2.3 00:00:00:00:00:00\n192.0.2.4 02:00:00:00:00:03\n192.0.2.4 02:00:00:00:00:02\nfe80::1 02:00:00:00:00:03\n"))
++	m := parseLANNeighbors(strings.NewReader("192.0.2.2 02:00:00:00:00:03\n2001:db8::123 02:00:00:00:00:03\n2001:db8::456 02:00:00:00:00:03\n192.0.2.3 00:00:00:00:00:00\nfe80::1 02:00:00:00:00:03\n"))
+ 	if len(m) != 3 {
+ 		t.Fatalf("unexpected count: %d", len(m))
+ 	}
+@@ -23,6 +23,7 @@ func TestParseLANNeighbors(t *testing.T) {
+ 
+ // A reconnect changes the IPv6 address, not the persistent client or stats key.
+ func TestLANIdentityReconnect(t *testing.T) {
++	t.Setenv("ADGUARDHOME_NEIGHBOR_IDENTITY", "1")
+ 	mac, _ := net.ParseMAC("02:00:00:00:00:03")
+ 	other, _ := net.ParseMAC("02:00:00:00:00:02")
+ 	v4 := netip.MustParseAddr("192.0.2.2")
+@@ -35,6 +36,7 @@ func TestLANIdentityReconnect(t *testing.T) {
+ 		defer lanNeighbors.Unlock()
+ 		lanNeighbors.entries = entries
+ 		lanNeighbors.checked = time.Now()
++		lanNeighbors.modified = lanNeighbors.checked
+ 	}
+ 	defer set(nil)
+ 	set(map[netip.Addr]net.HardwareAddr{v4: mac, old6: mac})
+@@ -48,11 +50,52 @@ func TestLANIdentityReconnect(t *testing.T) {
+ 	if got := s.StatsClientKey(old6); got != "" {
+ 		t.Fatalf("stale key: %q", got)
+ 	}
+-	if got, ok := s.findByIP(new6); !ok || got.Name != "Laptop" {
+-		t.Fatal("persistent client not resolved")
++	// Neighbor hints must not change policy or native querylog identity.
++	if _, ok := s.findByIP(new6); ok {
++		t.Fatal("neighbor hint leaked into policy lookup")
+ 	}
++	if _, ok := s.FindLoose(new6, ""); ok {
++		t.Fatal("neighbor hint leaked into querylog lookup")
++	}
++	s.dhcp = fixtureNeighborDHCP{leases: map[netip.Addr]net.HardwareAddr{new6: other}}
++	if got := s.StatsClientKey(new6); got != "" {
++		t.Fatal("conflicting native source lease accepted")
++	}
++	s.dhcp = fixtureNeighborDHCP{leases: map[netip.Addr]net.HardwareAddr{v4: other}}
++	if got := s.StatsClientKey(new6); got != "" {
++		t.Fatal("conflicting native reserved address accepted")
++	}
++	s.dhcp = EmptyDHCP{}
+ 	set(map[netip.Addr]net.HardwareAddr{v4: other, new6: mac})
+ 	if got := s.StatsClientKey(new6); got != "" {
+ 		t.Fatalf("conflicting key: %q", got)
+ 	}
+ }
++
++func TestLANNeighborSnapshotBounds(t *testing.T) {
++	line := "192.0.2.1 02:00:00:00:00:01\n"
++	if got := parseLANNeighbors(strings.NewReader(strings.Repeat(line, 257))); got != nil {
++		t.Fatal("truncated snapshot accepted")
++	}
++	if got := parseLANNeighbors(strings.NewReader(strings.TrimSuffix(line, "\n"))); got != nil {
++		t.Fatal("incomplete line accepted")
++	}
++	if got := parseLANNeighbors(strings.NewReader(strings.Repeat("x", 32769))); got != nil {
++		t.Fatal("oversized snapshot accepted")
++	}
++}
++
++type fixtureNeighborDHCP struct {
++	EmptyDHCP
++	leases map[netip.Addr]net.HardwareAddr
++}
++
++func (d fixtureNeighborDHCP) MACByIP(ip netip.Addr) net.HardwareAddr {
++	return d.leases[ip]
++}
++
++func TestLANNeighborConflicts(t *testing.T) {
++	if got := parseLANNeighbors(strings.NewReader("192.0.2.1 02:00:00:00:00:01\n192.0.2.1 02:00:00:00:00:02\n")); got != nil {
++		t.Fatal("ambiguous snapshot accepted")
++	}
++}
+diff --git a/internal/client/storage.go b/internal/client/storage.go
+index 4df5fd5..682048a 100644
+--- a/internal/client/storage.go
++++ b/internal/client/storage.go
+@@ -571,7 +571,7 @@ func (s *Storage) findByIP(addr netip.Addr) (p *Persistent, ok bool) {
+ 		return p, true
+ 	}
+ 
+-	foundMAC := s.macByIP(addr)
++	foundMAC := s.dhcp.MACByIP(addr)
+ 	if foundMAC != nil {
+ 		return s.index.findByMAC(foundMAC)
+ 	}
+@@ -597,7 +597,7 @@ func (s *Storage) FindLoose(ip netip.Addr, id string) (p *Persistent, ok bool) {
+ 		return p.ShallowClone(), ok
+ 	}
+ 
+-	foundMAC := s.macByIP(ip)
++	foundMAC := s.dhcp.MACByIP(ip)
+ 	if foundMAC != nil {
+ 		return s.index.findByMAC(foundMAC)
+ 	}
+@@ -778,7 +778,7 @@ func (s *Storage) ApplyClientFiltering(id string, addr netip.Addr, setts *filter
+ 	}
+ 
+ 	if !ok {
+-		foundMAC := s.macByIP(addr)
++		foundMAC := s.dhcp.MACByIP(addr)
+ 		if foundMAC != nil {
+ 			c, ok = s.index.findByMAC(foundMAC)
+ 		}
+diff --git a/internal/filtering/filter.go b/internal/filtering/filter.go
+index c5b77fe..d09a401 100644
+--- a/internal/filtering/filter.go
++++ b/internal/filtering/filter.go
+@@ -13,6 +13,7 @@ import (
+ 	"slices"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/AdguardTeam/AdGuardHome/internal/aghos"
+@@ -28,6 +29,61 @@ import (
+ // filters.
+ const filterDir = "filters"
+ 
++// Bound both raw and normalized bytes; serialize staging across filter instances
++// so concurrent API adds and refreshes cannot multiply the RAM staging budget.
++const maxOpenWrtFilterStage uint64 = 16 << 20
++
++var openWrtFilterStageMu sync.Mutex
++
++type boundedFilterWriter struct {
++	io.Writer
++	remaining uint64
++}
++
++func (w *boundedFilterWriter) Write(b []byte) (n int, err error) {
++	if uint64(len(b)) > w.remaining {
++		return 0, fmt.Errorf("filter staging limit exceeded")
++	}
++	n, err = w.Writer.Write(b)
++	w.remaining -= uint64(n)
++	return n, err
++}
++
++// prepareFilterDirectory creates only a missing link as the unprivileged
++// service user. The init script validates and mounts the opt-in cache.
++func prepareFilterDirectory(dataDir, cache string) (err error) {
++	if err = os.MkdirAll(dataDir, aghos.DefaultPermDir); err != nil {
++		return err
++	}
++	dest := filepath.Join(dataDir, filterDir)
++	info, err := os.Lstat(dest)
++	if cache == "" {
++		if err == nil && info.Mode()&os.ModeSymlink != 0 {
++			return fmt.Errorf("filter cache symlink requires explicit opt-in")
++		}
++		return os.MkdirAll(dest, aghos.DefaultPermDir)
++	}
++	if !filepath.IsAbs(cache) || filepath.Clean(cache) != cache {
++		return fmt.Errorf("invalid persistent filter cache path")
++	}
++	target, err := os.Lstat(cache)
++	if err != nil || !target.IsDir() {
++		return fmt.Errorf("persistent filter cache directory unavailable")
++	}
++	info, err = os.Lstat(dest)
++	if errors.Is(err, os.ErrNotExist) {
++		return os.Symlink(cache, dest)
++	}
++	if err != nil || info.Mode()&os.ModeSymlink == 0 {
++		return fmt.Errorf("existing filter directory requires explicit migration")
++	}
++	link, err := os.Readlink(dest)
++	if err != nil || link != cache {
++		return fmt.Errorf("unexpected persistent filter cache target")
++	}
++	return nil
++}
++
+ // FilterYAML represents a filter list in the configuration file.
+ //
+ // TODO(e.burkov):  Investigate if the field ordering is important.
+@@ -120,15 +176,16 @@ func (d *DNSFilter) filterSetProperties(
+ 		"filter_url", flt.URL,
+ 	)
+ 
+-	defer func(oldURL, oldName string, oldEnabled bool, oldUpdated time.Time, oldRulesCount int) {
++	defer func(oldURL, oldName string, oldEnabled bool, oldUpdated time.Time, oldRulesCount int, oldChecksum uint32) {
+ 		if err != nil {
+ 			flt.URL = oldURL
+ 			flt.Name = oldName
+ 			flt.Enabled = oldEnabled
+ 			flt.LastUpdated = oldUpdated
+ 			flt.RulesCount = oldRulesCount
++			flt.checksum = oldChecksum
+ 		}
+-	}(flt.URL, flt.Name, flt.Enabled, flt.LastUpdated, flt.RulesCount)
++	}(flt.URL, flt.Name, flt.Enabled, flt.LastUpdated, flt.RulesCount, flt.checksum)
+ 
+ 	flt.Name = newList.Name
+ 
+@@ -503,10 +560,15 @@ func (d *DNSFilter) update(filter *FilterYAML) (b bool, err error) {
+ func (d *DNSFilter) updateIntl(ctx context.Context, flt *FilterYAML) (ok bool, err error) {
+ 	d.logger.DebugContext(ctx, "downloading update for filter", "id", flt.ID, "url", flt.URL)
+ 
+-	// DataDir is RAM-backed on this OpenWrt installation.  Keep the download
++	// The service requires a RAM-backed work directory.  Keep the download
+ 	// outside the filters directory so an unchanged list never writes its
+ 	// contents to persistent storage.
+-	stage, err := os.CreateTemp(d.conf.DataDir, ".filter-download-*")
++	openWrtFilterStageMu.Lock()
++	defer openWrtFilterStageMu.Unlock()
++	// A single exclusive file also bounds staging after an interrupted
++	// process; an existing file is an explicit recovery condition.
++	stage, err := os.OpenFile(filepath.Join(d.conf.DataDir, ".filter-download-stage"),
++		os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+ 	if err != nil {
+ 		return false, err
+ 	}
+@@ -519,11 +581,12 @@ func (d *DNSFilter) updateIntl(ctx context.Context, flt *FilterYAML) (ok bool, e
+ 		}
+ 	}()
+ 
++	writer := &boundedFilterWriter{Writer: stage, remaining: maxOpenWrtFilterStage}
+ 	var res *rulelist.ParseResult
+ 	if filepath.IsAbs(flt.URL) {
+-		res, err = d.readFromFile(stage, flt.URL)
++		res, err = d.readFromFile(writer, flt.URL)
+ 	} else {
+-		res, err = d.readFromHTTP(stage, flt.URL)
++		res, err = d.readFromHTTP(writer, flt.URL)
+ 	}
+ 	if err != nil {
+ 		return false, err
+@@ -619,7 +682,7 @@ func (d *DNSFilter) readFromHTTP(
+ 	defer d.bufPool.Put(bufPtr)
+ 
+ 	p := rulelist.NewParser()
+-	httpBody := ioutil.LimitReader(resp.Body, d.conf.MaxHTTPSize.Bytes())
++	httpBody := ioutil.LimitReader(resp.Body, min(d.conf.MaxHTTPSize.Bytes(), maxOpenWrtFilterStage))
+ 
+ 	return p.Parse(tmpFile, httpBody, *bufPtr)
+ }
+@@ -647,7 +710,7 @@ func (d *DNSFilter) readFromFile(
+ 
+ 	p := rulelist.NewParser()
+ 
+-	return p.Parse(tmpFile, file, *bufPtr)
++	return p.Parse(tmpFile, ioutil.LimitReader(file, maxOpenWrtFilterStage), *bufPtr)
+ }
+ 
+ // finalizeUpdate closes and gets rid of temporary file f with filter's content
+diff --git a/internal/filtering/filter_staging_internal_test.go b/internal/filtering/filter_staging_internal_test.go
+index dfcd16a..94abb1b 100644
+--- a/internal/filtering/filter_staging_internal_test.go
++++ b/internal/filtering/filter_staging_internal_test.go
+@@ -1,11 +1,13 @@
+ package filtering
+ 
+ import (
++	"bytes"
+ 	"github.com/stretchr/testify/require"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"os"
+ 	"path/filepath"
++	"strings"
+ 	"testing"
+ )
+ 
+@@ -73,3 +75,73 @@ func TestDNSFilter_RAMStaging(t *testing.T) {
+ 	require.NoError(t, err)
+ 	require.Len(t, entries, 1)
+ }
++
++func TestDNSFilter_StageLimits(t *testing.T) {
++	d := newDNSFilter(t)
++	body := "||example.org^\n"
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		_, _ = w.Write([]byte(body))
++	}))
++	defer srv.Close()
++	flt := &FilterYAML{URL: srv.URL, Name: "test"}
++	changed, err := d.update(flt)
++	require.NoError(t, err)
++	require.True(t, changed)
++	dest := flt.Path(d.conf.DataDir)
++	original, err := os.ReadFile(dest)
++	require.NoError(t, err)
++	oldTime := flt.LastUpdated
++	d.conf.MaxHTTPSize = 64
++	body = strings.Repeat("||example.com^\n", 10)
++	changed, err = d.update(flt)
++	require.Error(t, err)
++	require.False(t, changed)
++	require.Equal(t, oldTime, flt.LastUpdated)
++	got, err := os.ReadFile(dest)
++	require.NoError(t, err)
++	require.Equal(t, original, got)
++	files, err := filepath.Glob(filepath.Join(d.conf.DataDir, ".filter-download-*"))
++	require.NoError(t, err)
++	require.Empty(t, files)
++}
++
++func TestBoundedFilterWriter(t *testing.T) {
++	var dst bytes.Buffer
++	w := &boundedFilterWriter{Writer: &dst, remaining: 4}
++	_, err := w.Write([]byte("abc"))
++	require.NoError(t, err)
++	_, err = w.Write([]byte("de"))
++	require.Error(t, err)
++	require.Equal(t, "abc", dst.String())
++}
++
++func TestDNSFilter_InterruptedStage(t *testing.T) {
++	d := newDNSFilter(t)
++	stage := filepath.Join(d.conf.DataDir, ".filter-download-stage")
++	require.NoError(t, os.WriteFile(stage, []byte("old staging"), 0600))
++	changed, err := d.update(&FilterYAML{URL: "https://example.org/list"})
++	require.Error(t, err)
++	require.False(t, changed)
++	got, err := os.ReadFile(stage)
++	require.NoError(t, err)
++	require.Equal(t, "old staging", string(got))
++}
++
++func TestPrepareFilterDirectory(t *testing.T) {
++	work := filepath.Join(t.TempDir(), "data")
++	cache := t.TempDir()
++	require.NoError(t, prepareFilterDirectory(work, cache))
++	link := filepath.Join(work, filterDir)
++	got, err := os.Readlink(link)
++	require.NoError(t, err)
++	require.Equal(t, cache, got)
++	require.NoError(t, prepareFilterDirectory(work, cache))
++	require.Error(t, prepareFilterDirectory(work, ""))
++	require.Error(t, prepareFilterDirectory(work, t.TempDir()))
++	other := t.TempDir()
++	require.NoError(t, prepareFilterDirectory(other, ""))
++	require.Error(t, prepareFilterDirectory(other, cache))
++	stat, err := os.Lstat(filepath.Join(other, filterDir))
++	require.NoError(t, err)
++	require.True(t, stat.IsDir())
++}
+diff --git a/internal/filtering/filtering.go b/internal/filtering/filtering.go
+index 436b636..610863d 100644
+--- a/internal/filtering/filtering.go
++++ b/internal/filtering/filtering.go
+@@ -21,7 +21,6 @@ import (
+ 
+ 	"github.com/AdguardTeam/AdGuardHome/internal/agh"
+ 	"github.com/AdguardTeam/AdGuardHome/internal/aghhttp"
+-	"github.com/AdguardTeam/AdGuardHome/internal/aghos"
+ 	"github.com/AdguardTeam/AdGuardHome/internal/filtering/rulelist"
+ 	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/errors"
+@@ -1041,7 +1040,7 @@ func New(c *Config, blockFilters []Filter) (d *DNSFilter, err error) {
+ 		}
+ 	}
+ 
+-	err = os.MkdirAll(filepath.Join(d.conf.DataDir, filterDir), aghos.DefaultPermDir)
++	err = prepareFilterDirectory(d.conf.DataDir, os.Getenv("ADGUARDHOME_FILTER_CACHE"))
+ 	if err != nil {
+ 		d.Close()
+ 
