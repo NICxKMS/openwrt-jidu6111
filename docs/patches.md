@@ -1,6 +1,8 @@
 # Firmware patches and integration
 
-The firmware combines an immutable OpenWrt source pin with the repository overlay, pinned feeds and device-specific files. This guide describes the modifications selected by the Version 1 source configuration. A patch describes intended behavior; it does not establish that every hardware scenario has passed testing.
+[All guides](README.md) · [Platform provenance](../sources/jidu6111-driver-audit.md)
+
+The firmware combines pinned OpenWrt source, overlays, pinned feeds and device-specific files. This catalog describes the current source, not the contents of every released image or a claim of hardware acceptance.
 
 The [machine-readable inventory](../sources/patches.json) is authoritative for patch paths, identifiers, provenance and explicit dependencies. Run `make patch-report` to check the local inventory, dependency order, diff structure and recorded commit headers where present, and print content digests. This is not an upstream provenance or equivalence check; verify referenced upstream changes separately. The [platform guide](../sources/jidu6111-driver-audit.md) records upstream references and integration boundaries.
 
@@ -18,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **45 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **58 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -104,7 +106,6 @@ Each row links to the exact repository patch. The catalog includes all **45 inve
 | [930 fail-closed stage cleanup](../sources/supplements/adguardhome/patches/930-fail-closed-filter-stage-cleanup.patch) | Report staging cleanup failure before persistent replacement. |
 | [940 filter directory defaults](../sources/supplements/adguardhome/patches/940-preserve-filter-directory-defaults.patch) | Preserve upstream default filtering directory behavior; require absolute work directory for explicit persistent cache. |
 | [950 filter boundaries and setup](../sources/supplements/adguardhome/patches/950-validate-filter-boundaries-and-web-setup.patch) | Reject empty first downloads, enforce exact raw byte bounds, refuse unauthenticated existing configurations. |
-
 | [010-golibs-pr13-lazy-logging.patch](../sources/supplements/adguardhome/dependency-patches/010-golibs-pr13-lazy-logging.patch) | Lazy log formatting. |
 | [020-dnsproxy-pr554-lazy-dns-logging.patch](../sources/supplements/adguardhome/dependency-patches/020-dnsproxy-pr554-lazy-dns-logging.patch) | Avoid formatting disabled debug messages. |
 | [030-urlfilter-pr55-file-read.patch](../sources/supplements/adguardhome/dependency-patches/030-urlfilter-pr55-file-read.patch) | Correct offsets and long-line retrieval. |
@@ -184,7 +185,7 @@ PPE/EDMA and ath11k IRQ patches address separate receive paths. Ethernet affinit
 
 The ath11k WMI recovery patch explicitly depends on patches 954, 955, 956 and the CRASH_FLUSH patch 957. Apply them as an ordered group. Retain the distinction between cold initialization, failed recovery and driver removal when reviewing ownership and cleanup.
 
-The collectd and base AdGuard Home changes are compiled on demand via the matching SDK. Maintained optional AdGuard recipe patches are catalogued in the same `sources/patches.json` inventory but apply only to that explicitly selected supplemental recipe, not the firmware root filesystem. See [supplements.md](supplements.md). The former shares a mutex for non-thread-safe RRD operations; the latter restricts first-run web setup to loopback. Follow the [package guide](packages.md) for authorized setup.
+The feed overlay serializes non-thread-safe collectd RRD operations and restricts the base AdGuard Home setup listener to loopback. These recipes are built on demand. The maintained supplemental AdGuard recipe has its own patches and is selected explicitly; none is applied to the firmware root filesystem. See [packages](packages.md) and [supplements](supplements.md).
 
 ## Validation and maintenance
 

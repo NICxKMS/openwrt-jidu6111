@@ -1,8 +1,29 @@
-# Local building
+# Build firmware locally
+
+[Contributing](../CONTRIBUTING.md) · [All guides](README.md)
+
+This guide is for developers. To install a published image, use the [installation guide](user/installation.md); no compilation is needed.
 
 ## Requirements
 
-Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python 3.10+ and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo. Allow generous free storage for source trees, target compilation, downloads and SDKs; actual requirements depend on selected packages and retained state.
+Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python 3.10+ and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo.
+
+Check host free space, available RAM and CPU before starting. The existing [local space advisory](../scripts/local-space.sh) uses these estimates of free disk space, not hard minimums or total workspace sizes:
+
+| Build state | Firmware build | Source preparation |
+| --- | ---: | ---: |
+| General | 25 GiB | 16 GiB |
+| External toolchain configured | 10 GiB | 6 GiB |
+| Suitable retained compiler and kernel outputs | 2 GiB | 2 GiB |
+
+Actual needs vary with cached state, downloads, SDKs and selected packages. Leave additional headroom for retained assets. The live reserve/inode guard remains authoritative; the planning estimate is advisory.
+
+Install Git if needed, clone the repository and run the commands below from its root. The generated `openwrt/` checkout is created by source preparation; permanent changes belong in tracked `sources/`, `config/` or tooling, not that generated checkout.
+
+```sh
+git clone https://github.com/NICxKMS/openwrt-jidu6111.git
+cd openwrt-jidu6111
+```
 
 ```sh
 make host-deps
@@ -23,7 +44,7 @@ The single [canonical configuration](../config/jidu6111.diffconfig) selects both
 | `make feeds` | Prepare sources and feeds |
 | `make configure` | Resolve the canonical configuration for both variants |
 | `make configure BUILD_RADIO=dual-band` | Select dual-band only |
-| `make configure BUILD_RADIO=wcss-off` | Select 5 GHz only |
+| `make configure BUILD_RADIO=wcss-off` | Select memory-optimized 5 GHz-only firmware |
 | `make menuconfig` | Customize the local experimental configuration |
 | `make download` | Prefetch source archives |
 | `make build` | Compile the configured tree |
@@ -72,7 +93,7 @@ The build-space guard checks free space and available inodes during compilation.
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
 
-Measured WSL validation on 2026-11-30 (eight jobs, shared download cache): the initial efficient observability build took 32m 17.77s, while a descendant containing only host-side tooling and documentation changes took 1m 45.86s using the same retained native workspace. The latter included new images, a signed feed, and an archived SDK; the resolved kernel configuration and base package inventories were identical and independently verified. This demonstrates compatible incremental reuse, not a cold-build speedup or a guarantee for kernel/recipe changes. The reported GNU time maximum RSS is per-process/child maximum, not total parallel-build RAM. Eight jobs remains the standard build setting.
+Incremental reuse depends on the effective source, configuration and retained build state. Compare cold and warm builds separately; record cache state, jobs, wall time, aggregate memory and disk use. GNU time maximum RSS is not aggregate parallel-build memory.
 
 GitHub CI classifies changes conservatively as documentation, host tooling, configuration or full patch preparation. All classes run repository tests and syntax checks. Known host-only changes also run native image-tool tests without re-preparing firmware sources. Configuration changes verify both profiles, package selection and the official compiler. Unknown paths, deletions and renames receive full native preparation. The required PR/push gate fails if an expected job is skipped or fails.
 
@@ -99,13 +120,15 @@ Images, manifest and native checksums are under `openwrt/bin/targets/qualcommbe/
 (cd openwrt/bin/targets/qualcommbe/ipq95xx && sha256sum -c sha256sums)
 ```
 
-For a failure, inspect the first actionable diagnostic and retry with fewer jobs and verbose output:
+For a failure, inspect the first actionable diagnostic. Use eight jobs normally; if parallel compilation fails because of host memory pressure, address that pressure and retry with four jobs. Use a single verbose job only when isolating a compilation error, rather than as the normal fallback:
 
 ```sh
+make build JOBS=4
+# For an isolated compiler diagnostic, if needed:
 make build JOBS=1 V=s
 ```
 
-The same `V=s` override works with `make build-firmware` and `make package` (including channel-specific SDK builds); direct script calls accept `--verbosity s`. Without an override all three use warning mode. Do not enable persistent per-package logs.
+`V=s` also works with `make build-firmware` and `make package`, including channel-specific SDK builds. Their direct script entrypoints accept `--verbosity s`. The default is warning mode; do not enable persistent per-package logs.
 
 Keep the configuration, source commit, compiler identity, complete error context and disk/memory observations with bug reports. A successful build does not prove hardware functionality or reproducibility across independent builds.
 

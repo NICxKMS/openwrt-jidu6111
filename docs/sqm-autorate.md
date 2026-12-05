@@ -1,10 +1,24 @@
-# CAKE and variable-rate connections
+# SQM, CAKE and variable-rate connections
 
-Both radio images use the same signed package feed and kernel ABI. SQM is optional; install luci-app-sqm from the matching feed to get sqm-scripts, tc-tiny, the IP utility, nftables, kmod-sched-cake and kmod-ifb. Native APK resolves the dependencies, including kmod-sched-core and any required classifier/action modules. The firmware does not enable SQM or set rates for the user.
+[All guides](README.md) · [Install software](user/packages.md)
+
+Within the same managed build, both radio images use the same signed package feed and kernel ABI. SQM is optional; install luci-app-sqm from the matching feed to get sqm-scripts, tc-tiny, the IP utility, nftables, kmod-sched-cake and kmod-ifb. Native APK resolves the dependencies, including kmod-sched-core and any required classifier/action modules. The firmware does not enable SQM or set rates for the user.
+
+## Set up fixed-rate SQM first
+
+SQM (Smart Queue Management) reduces queueing delay when a connection is busy. CAKE is the queue discipline used for shaping. It deliberately limits throughput slightly to keep queues under control.
+
+1. Measure download, upload and idle/loaded latency on a wired client with the existing configuration. Repeat at representative times; advertised plan speed is not a measurement.
+2. Install `luci-app-sqm` from the matching feed using the [package guide](user/packages.md).
+3. In LuCI, open **Network → SQM QoS**. Check the WAN device shown in **Network → Interfaces**; select the interface carrying the traffic (not an unrelated LAN bridge). Enable the SQM instance. Set ingress/download and egress/upload in kbit/s. For example, a measured sustainable 30/10 Mbit/s connection might start at 27,000/9,000 kbit/s (90%); this is an illustration, not a universal rate. Adjust according to measured latency and throughput. Select CAKE and a simple CAKE-compatible script such as `piece_of_cake.qos` if offered by the installed package. Choose link-layer overhead from the actual access technology rather than assuming a universal value.
+4. Disable software and hardware flow offloading for the initial shaping test (not the PPE Ethernet driver). Apply the SQM settings and confirm that the intended WAN and ingress shaping interfaces carry traffic.
+5. Compare throughput and loaded latency against the baseline using the same wired client and destinations. While a transfer runs, inspect `tc -s qdisc show` on the router: confirm CAKE on the intended egress and ingress shaping devices and increasing traffic counters. Compare idle and loaded latency for upload and download separately. If shaping does not help, check interface selection, rate limits and offload before changing other settings. To roll back, disable the SQM instance and restore your previous offload settings; verify normal connectivity.
+
+Variable-rate access links may benefit from one autorate controller after fixed-rate SQM is working. Do not install a controller solely because it exists; use a verified matching supplemental feed and configure measured bounds.
 
 ## Lightweight traffic control
 
-Pinned iproute2 7.3.0 includes q_cake.o unconditionally in tc/Makefile. tc/q_cake.c implements the option parser, full CAKE extended stats and JSON tin stats independent of the BPF/xtables build variants. The tc-tiny variant disables libbpf and xtables integration, not CAKE. The installed 6.18.60 reference router actually uses /usr/libexec/tc-tiny (7.3.0-r1) and exposes bandwidth, memory, delays, backlog and all tin columns with tc -s qdisc show. This is direct evidence, not a claim that the revised candidate is installed.
+Pinned iproute2 7.3.0 includes q_cake.o unconditionally in tc/Makefile. tc/q_cake.c implements the option parser, full CAKE extended stats and JSON tin stats independent of the BPF/xtables build variants. The tc-tiny variant disables libbpf and xtables integration, not CAKE. The [reference capture](fixtures/cake-wan.txt) shows the tc-tiny statistics from Linux 6.18.60; verify the running image independently.
 
 Only tc-tiny is selected in the default signed feed. tc-full and tc-bpf remain available via the matching SDK if a separate application requires their additional classifiers. Avoid redundant alternatives. The kernel capability contract requires CAKE, IFB, ingress qdisc and mirred redirect modules. CI checks package selection; artifact verification requires the signed feed to contain SQM, CAKE, IFB, tc-tiny, bash and fping without bundling them into rootfs or selecting competing tc variants. Artifact verification also runs the native APK solver offline against the signed index, pinning every base-image package to its exact version and requesting luci-app-sqm, tc-tiny, bash and fping together. This tests dependency closure and checks the concrete selected APK names and exact base versions, without installing any package or running target scripts.
 
@@ -28,4 +42,4 @@ Firewall software flow offloading and Qualcomm PPE hardware flow offloading can 
 
 ## Runtime acceptance
 
-On the freshly installed candidate, verify native APK can resolve luci-app-sqm from the matching feed, and install it only with maintainer approval. Confirm CAKE modules, IFB redirect and tc-tiny detailed text/JSON stats in both directions. In a controlled session, record qdisc handle/options/counters, change bandwidth using the chosen controller, and confirm continuity and expected throughput. Test fluctuating bandwidth, reflector outages, reconnects, SQM restart and controller stop. Compare latency and throughput with fixed-rate CAKE and autorate, separately from offloading. No active shaping, configuration or controller installation was performed during the firmware audit.
+On the freshly installed candidate, verify native APK can resolve luci-app-sqm from the matching feed, and install it only with maintainer approval. Confirm CAKE modules, IFB redirect and tc-tiny detailed text/JSON stats in both directions. In a controlled session, record qdisc handle/options/counters, change bandwidth using the chosen controller, and confirm continuity and expected throughput. Test fluctuating bandwidth, reflector outages, reconnects, SQM restart and controller stop. Compare latency and throughput with fixed-rate CAKE and autorate, separately from offloading. Source and solver checks are not runtime acceptance.

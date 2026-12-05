@@ -8,9 +8,9 @@ Use authorized read-only SSH access to the router. Verify the host key before co
 make verify-router ROUTER=192.168.50.1
 ```
 
-Use the actual router address. Build-host verification confirms artifact integrity, not boot, functionality or stability. Only report observations from the exact image and configuration tested.
+Use the actual router address. This command reads the installed identity and trusted key fingerprints; it does not identify the release tag or recover the original sysupgrade file's digest. Record those separately from the verified installation artifact and release metadata. An older image may lack the build marker. Build-host verification confirms artifact integrity, not boot, functionality or stability. Only report observations from the exact image and configuration tested.
 
-Before installing a candidate, preserve a known-good image, matching signed feed, configuration, requested package list, service databases and board recovery data. Use Ethernet and require `sysupgrade -T` to pass. Follow the [installation guide](../README.md#install-safely).
+Before installing a candidate, preserve a known-good image, matching signed feed, configuration, requested package list, service databases and board recovery data. Use Ethernet and require `sysupgrade -T` to pass. Follow the [installation guide](user/installation.md).
 
 ## Acceptance checklist
 
@@ -27,6 +27,14 @@ Before installing a candidate, preserve a known-good image, matching signed feed
 Compare identical client hardware, radio settings, workload and traffic conditions when measuring performance. Measure CAKE/SQM and hardware offloading in separate appropriate configurations. Capture IRQ distribution and packet-steering behavior where relevant. Check configured DNS filters and memory usage under realistic blocklists and traffic. Record any failure, unexpected restart, service interruption or omitted feature.
 
 For intermittent failures or suspected memory growth, use an extended representative observation (for example 72 hours). Duration alone is not evidence of stability.
+
+## Memory and radio variants
+
+The board device tree declares `0x20000000` bytes (512 MiB) of physical RAM. The integrated WCSS radio uses a 43 MiB (`0x2b00000` bytes) reserved-memory region at `wcss@4ab00000`. The pinned OpenWrt Qualcomm BE patches 0407 (secure WCSS nodes) and 0411 (disable WCSS reservation by default) define the reservation; the board enables it for dual-band. The [WCSS-off device tree](../sources/openwrt/target/linux/qualcommbe/dts/ipq9554-jiorouter-ax6000-jidu6111-wcss-off.dts) disables the integrated radio, remote processor and that region. The [artifact verifier](../scripts/firmware_artifacts.py) checks its exact size and status in both profiles, plus the discrete 5 GHz radio and calibration identity.
+
+The [Development v1.1.0-dev.2 release evidence](https://github.com/NICxKMS/openwrt-jidu6111/releases/tag/v1.1.0-dev.2) records 45,088,768 reserved bytes in dual-band and zero in WCSS-off; its published manifest does not claim hardware acceptance for either profile. 43 MiB is the reservation removed, not a measured increase in free RAM. It represents about 8.4% of physical capacity. Other firmware carveouts, driver allocations, kernel memory, page cache and running services remain. Disabling the interface at runtime does not change the boot-time reservation.
+
+For a hardware comparison, use the same build, comparable settings and workload, and Ethernet for both variants. Record `MemTotal`, `MemAvailable`, slab and swap after boot and under the same load; confirm the expected radio state. Report the actual difference separately from the reservation size. Do not infer hardware measurements from device-tree checks alone.
 
 ## Read-only diagnostic collection
 
@@ -45,7 +53,11 @@ iw dev
 logread
 ```
 
-Compare interrupt and interface counters over a known interval rather than using cumulative counts as rates. An all-CPU RPS or effective IRQ mask does not establish that interrupts or packet work are actually distributed. The pinned native steering implementation considers physical devices and their IRQ/NAPI topology; bridge and IFB masks can legitimately remain zero. Compare actual per-core IRQ/softirq deltas and CPU time during equal wired, wireless and CAKE workloads before changing affinity. Test one setting at a time and restore its prior value if throughput, latency, errors or thermal behavior regress. Do not enable an extra affinity daemon or blanket masks without a measured benefit. Compare zram physical allocator usage against logical swap occupancy, and keep the existing governor and swap defaults until representative pressure/load measurements justify a change. Inspect RX queue steering settings and Wi-Fi station counters for the actual configured interfaces. Sanitize logs, network identifiers, addresses and configuration before publishing results. Follow the [kernel observability contract](observability.md) for interface semantics, advanced diagnostic activation and repeatable performance tests.
+Compare counters over a known interval, not cumulative totals. All-CPU RPS or IRQ masks do not prove distribution. Native steering uses physical-device IRQ/NAPI topology; bridge and IFB masks can legitimately remain zero. Inspect per-core IRQ/softirq deltas, CPU time, RX queue settings and station counters under comparable wired, wireless and CAKE workloads.
+
+Change one setting at a time and restore it if throughput, latency, errors or temperature regress. Do not add an affinity daemon or blanket masks without measured benefit. Compare zram physical allocation with logical swap occupancy; retain governor and swap defaults until pressure/load measurements justify a change.
+
+Sanitize logs, identifiers, addresses and configuration before publishing. See [observability](observability.md) for counter semantics, advanced diagnostics and repeatable tests.
 
 ## Stable evidence
 
