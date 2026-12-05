@@ -110,7 +110,25 @@ case "${1:-status}" in
     *) echo 'Usage: dns-enforcement [status|check|on|off]' >&2; exit 2;;
 esac
 # Lock only this operator helper; do not discard another user's staged UCI edits.
-exec 9>/var/lock/dns-enforcement.lock
+root_owner=0
+[ "$(id -u)" = "$root_owner" ] || die 'Run as router administrator.'
+lock_parent=/var/run
+lock_dir="$lock_parent/dns-enforcement"
+# /var/lock is writable by other users on the target. Use a dedicated
+# private directory under the root-owned runtime directory instead.
+parent_mode=$(ls -ldn "$lock_parent" | awk -v uid="$root_owner" '$3==uid {print $1}')
+case "$parent_mode" in drwxr-xr-x|drwxr-x---|drwx------) ;; *) die 'Unsafe runtime lock parent.';; esac
+[ ! -L "$lock_dir" ] || die 'Unsafe runtime lock directory.'
+if [ ! -e "$lock_dir" ]; then
+    mkdir -m 0700 "$lock_dir" || die 'Cannot create runtime lock directory.'
+fi
+[ -d "$lock_dir" ] &&
+    [ "$(ls -ldn "$lock_dir" | awk -v uid="$root_owner" '$3==uid {print $1}')" = drwx------ ] ||
+    die 'Unsafe runtime lock directory.'
+lock_file="$lock_dir/lock"
+[ ! -L "$lock_file" ] || die 'Unsafe runtime lock file.'
+[ ! -e "$lock_file" ] || [ -f "$lock_file" ] || die 'Unsafe runtime lock file.'
+exec 9>"$lock_file"
 flock -x 9
 no_pending || die 'Uncommitted firewall edits exist; save or discard them first.'
 if [ "$value" = 1 ]; then

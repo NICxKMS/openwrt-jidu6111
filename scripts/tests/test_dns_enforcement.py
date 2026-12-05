@@ -92,7 +92,8 @@ class RecoveryTests(unittest.TestCase):
         self.script.write_text((ROOT/'scripts/router/dns-enforcement').read_text()
             .replace('/etc/init.d/firewall','firewall')
             .replace('/etc/init.d/adguardhome','adguardhome')
-            .replace('/var/lock/dns-enforcement.lock',str(self.root/'lock')))
+            .replace('root_owner=0',f'root_owner={os.getuid()}')
+            .replace('lock_parent=/var/run',f'lock_parent={self.root}'))
         self.names = ['DNS enforcement IPv4','DNS enforcement IPv6','DNS enforcement encrypted']
         self.keys = ['firewall.dns_enforce_v4','firewall.dns_enforce_v6','firewall.dns_enforce_853']
         config = {'firewall.unrelated.note':'original'}
@@ -139,6 +140,10 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(d['config']['firewall.unrelated.note'],'concurrent')
         self.assertTrue(all(d['config'][k+'.enabled']=='1' for k in self.keys))
         self.assertEqual(d['loaded'],self.names)
+    def test_unsafe_lock_directory_refused(self):
+        (self.root/'dns-enforcement').symlink_to(self.root/'bin',target_is_directory=True)
+        d=self.run_helper('off',False)
+        self.assertEqual(d['reloads'],0)
     def test_pending_changes_preserved(self):
         d=self.read();d['pending']='unrelated pending';self.write(d)
         d=self.run_helper('off',False)
