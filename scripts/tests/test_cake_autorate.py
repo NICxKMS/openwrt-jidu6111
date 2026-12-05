@@ -85,7 +85,9 @@ esac
                             f'export PATH={self.bin}:/usr/bin:/bin')
         text = text.replace('export CAKE_AUTORATE_SCRIPT_PREFIX=/usr/lib/cake-autorate',
                             f'export CAKE_AUTORATE_SCRIPT_PREFIX={self.lib}')
-        text = text.replace('/var/lock/cake-autorate-primary.lock', str(self.root / 'instance.lock'))
+        self.lock_dir = self.root / 'run-dir'
+        self.lock_dir.mkdir(mode=0o700)
+        text = text.replace('lock_dir=/var/run', f'lock_dir={self.lock_dir}')
         self.runfile = self.root / 'run'
         self.runfile.write_text(text)
         self.trace = self.root / 'trace'
@@ -183,6 +185,21 @@ esac
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=5)
+
+    def test_unsafe_lock_directory_rejected(self):
+        self.lock_dir.chmod(0o777)
+        result = self.run_case('ok')
+        self.assertIn('unsafe instance lock directory', result.stderr)
+        self.assertEqual(self.events(), [])
+
+    def test_symlink_lock_rejected_without_writing_target(self):
+        target = self.root / 'target'
+        target.write_text('preserve')
+        (self.lock_dir / 'cake-autorate-primary.lock').symlink_to(target)
+        result = self.run_case('ok')
+        self.assertIn('unsafe instance lock file', result.stderr)
+        self.assertEqual(target.read_text(), 'preserve')
+        self.assertEqual(self.events(), [])
 
     def test_writable_profile_rejected(self):
         self.profile.chmod(0o666)

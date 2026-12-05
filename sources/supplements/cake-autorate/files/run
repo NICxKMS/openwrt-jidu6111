@@ -25,7 +25,16 @@ bash -n "$profile" || fail 'invalid shell configuration'
 # Keep the kernel lock for the entire controller lifetime, including child
 # cleanup. The pinned BusyBox configuration provides flock. Do not unlink it.
 umask 077
-exec 9>/var/lock/cake-autorate-primary.lock || fail 'cannot open instance lock'
+# /var/lock is world-writable on OpenWrt. Use its root-owned run directory.
+lock_dir=/var/run
+lock_file="$lock_dir/cake-autorate-primary.lock"
+[[ -d $lock_dir ]] && trusted_config "$lock_dir" ||
+	fail 'unsafe instance lock directory'
+if [[ -e $lock_file || -L $lock_file ]]; then
+	[[ -f $lock_file ]] && trusted_config "$lock_file" ||
+		fail 'unsafe instance lock file'
+fi
+exec 9>>"$lock_file" || fail 'cannot open instance lock'
 flock -n 9 || fail 'another controller still owns the instance lock'
 section=$(get cake-autorate.primary.sqm_section) || fail 'select an SQM section'
 network=$(get cake-autorate.primary.network) || fail 'select a logical network'

@@ -29,11 +29,14 @@ redirect. Choose rates/reflectors appropriate for the line; no automatic plan
 or offload tuning is performed. Only fping is supported by this recipe.
 Then explicitly set enabled to 1, commit the controller config and start/enable
 the init service. A missing/disabled/mismatched SQM queue, ambiguous redirect
-or multi-queue/child CAKE fails closed. Readiness wait and respawns are bounded. A kernel flock on the primary
-instance prevents overlapping startup and teardown (provided by the pinned
-firmware BusyBox configuration).
+or multi-queue/child CAKE fails closed. Readiness wait and respawns are bounded.
+A kernel flock in the root-owned run directory prevents overlapping startup
+and teardown (provided by the pinned firmware BusyBox configuration).
 A matching interface reconnect or SQM/controller reload reconciles the service;
-only the selected logical network triggers hotplug handling.
+only the selected logical network triggers hotplug handling. Stop the controller
+before a manual SQM restart or other external qdisc changes, then verify fixed
+queues before starting it again. Upstream does not monitor arbitrary external
+queue replacements; those changes while it is running are unsupported.
 
 To turn off, set the UCI flag to 0, commit, stop and disable the service.
 Stopping does not delete queues. If the same mapping, handles and configured
