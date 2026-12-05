@@ -58,7 +58,7 @@ Read [building.md](docs/building.md) for command options, cleanup levels and pat
 - Preserve the installer's SSH host verification, private local serving, explicit review/confirmation, dependency checks and repository isolation. Handle missing feeds, mismatches, failed operations and partial success accurately.
 - Distinguish host Bash/GNU tooling from router BusyBox ash. Consider CPU, memory, flash writes and network overhead on the router. Validate SQM/CAKE, hardware offload, VPN, DNS and monitoring interactions where relevant.
 
-Read [packages.md](docs/packages.md) for SDK, installer and signing contracts.
+Read [packages.md](docs/packages.md) for SDK, installer and signing contracts and [supplements.md](docs/supplements.md) for maintained optional sources and recovery boundaries. Keep source recipes in the canonical repository; private settings, exact signed recovery artifacts, keys, SDKs and qualification logs belong in private state, not Git. Include supplemental patches in the existing one-to-one patch inventory. Test-only qualification is not authorization to sign or install.
 
 ## 6. Git, CI and releases
 

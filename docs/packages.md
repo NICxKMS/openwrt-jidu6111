@@ -69,6 +69,8 @@ Before upgrading, export the package list using the dashboard. Back up service s
 
 ## Build packages without rebuilding firmware
 
+For maintained optional recipes, follow the strict exact-base workflow in [supplements.md](supplements.md). General package updates below retain the existing compatible-upgrade mode.
+
 Choose the managed channel and the firmware maintainer’s EC private signing key whose public-key fingerprint matches the selected firmware. Use a new output directory with an existing parent:
 
 ```sh

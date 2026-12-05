@@ -170,7 +170,7 @@ PPE/EDMA and ath11k IRQ patches address separate receive paths. Ethernet affinit
 
 The ath11k WMI recovery patch explicitly depends on patches 954, 955, 956 and the CRASH_FLUSH patch 957. Apply them as an ordered group. Retain the distinction between cold initialization, failed recovery and driver removal when reviewing ownership and cleanup.
 
-The collectd and AdGuard Home changes are compiled on demand via the matching SDK. The former shares a mutex for non-thread-safe RRD operations; the latter restricts first-run web setup to loopback. Follow the [package guide](packages.md) for authorized setup.
+The collectd and base AdGuard Home changes are compiled on demand via the matching SDK. Maintained optional AdGuard recipe patches are catalogued in the same `sources/patches.json` inventory but apply only to that explicitly selected supplemental recipe, not the firmware root filesystem. See [supplements.md](supplements.md). The former shares a mutex for non-thread-safe RRD operations; the latter restricts first-run web setup to loopback. Follow the [package guide](packages.md) for authorized setup.
 
 ## Validation and maintenance
 
