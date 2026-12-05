@@ -2,7 +2,7 @@
 
 ## Source baseline
 
-The firmware targets Qualcomm IPQ9574/QCN9074 on the JioRouter AX6000 JIDU6111. The source pin combines OpenWrt main (`f76496253dfc6a987843a32c5f18b92f668dd3e0`) and [JIDU6111 board support](https://github.com/openwrt/openwrt/commit/727ed7916a1df588a5a325119e837fec5483c062), with Linux 6.18.65 and mac80211 backports 7.2. The authoritative inputs are [openwrt.commit](openwrt.commit), [openwrt.patch](openwrt.patch), [feeds.conf](feeds.conf), [prebuilt.json](prebuilt.json) and the [patch inventory](patches.json). The overlay adds device definitions, kernel and driver fixes, and build integration.
+The firmware targets Qualcomm IPQ9574/QCN9074 on the JioRouter AX6000 JIDU6111. The pinned source merges OpenWrt main (`f76496253dfc6a987843a32c5f18b92f668dd3e0`) and [JIDU6111 board support](https://github.com/openwrt/openwrt/commit/727ed7916a1df588a5a325119e837fec5483c062), with Linux 6.18.65 and mac80211 backports 7.2. The authoritative inputs are [openwrt.commit](openwrt.commit), [openwrt.patch](openwrt.patch), [feeds.conf](feeds.conf), [prebuilt.json](prebuilt.json) and the [patch inventory](patches.json). The overlay adds device definitions, kernel and driver fixes, and build integration.
 
 ## Board profiles
 
@@ -10,7 +10,7 @@ Both profiles use the JIDU6111 board ID and matching IPQ9574/QCN9074 board data,
 
 Board data matches the model-specific [firmware contribution](https://github.com/openwrt/firmware_qca-wireless/pull/193). Preserve device identity, MAC assignment, calibration and NAND recovery. The redistribution notices are in [licenses](licenses/).
 
-The board-file blobs are also supplied by the tracked `ipq-wifi/src` overlay because they are absent from the pinned firmware archive. Preserve both files until an equivalent pinned package source supplies them.
+The tracked `ipq-wifi/src` overlay supplies both board-file blobs because the pinned firmware archive lacks them. Retain these files until an equivalent pinned package source provides them.
 
 The [complete patch catalog](../docs/patches.md) documents every inventory entry, the main overlay and device-specific files.
 
@@ -28,18 +28,18 @@ The [complete patch catalog](../docs/patches.md) documents every inventory entry
 
 ## Integration boundaries
 
-The merged RX-ring affinity and TX-queue wake patches remain local backports because their OpenWrt merge commits are newer than the pinned source. The adopted 6.18.65 refresh is retained; the subsequent 6.18.66 kernel update is not part of this pin.
+RX-ring affinity and TX-queue wake patches are local backports of OpenWrt commits newer than the source pin. The kernel includes the 6.18.65 refresh, not the subsequent 6.18.66 update.
 
 The kernel overlay incorporates the generic and mac80211 portions of [#26893](https://github.com/openwrt/openwrt/pull/26893), the multicast-table fix from [#26122](https://github.com/openwrt/openwrt/pull/26122), the relevant ath11k fixes from [#25807](https://github.com/openwrt/openwrt/pull/25807) and [#26253](https://github.com/openwrt/openwrt/pull/26253), retry statistics from [#26075](https://github.com/openwrt/openwrt/pull/26075), and late-interface hotplug handling from [#26655](https://github.com/openwrt/openwrt/pull/26655). Refer to actual patch contents and inventory for exact scope; a reference to a pull request does not imply inclusion of its entire diff.
 
 The WMI recovery integration follows [ath-next v3 05/13](https://lore.kernel.org/r/20261121230731.1206043-6-julius@bairaktaris.de). Patch 954 initializes CE descriptor queues before recovery can wake them. The QMI server-exit path and PCI reset worker establish recovery state before cleanup. WMI retry wait predicates return `-ESHUTDOWN` for ordinary senders during recovery; the restart worker may send setup commands. Successful firmware reconfiguration clears recovery before mac80211 resumes. QMI FW_READY clears it on initial registration.
 
-The wireless reconciliation retains the closed #25807 and #25982 contributions through their open successors #26161 and #26075. The adopted recovery refresh preserves registered radio/debugfs ownership and tracks CE ring setup while retaining both downstream send guards. The PCI affinity refresh includes its IRQ setup unwind prerequisite and enables affinity only for QCN9074. These are scoped adaptations of the existing patches, not the full upstream series.
+The wireless patches retain contributions from closed #25807 and #25982 through #26161 and #26075, which were open at reconciliation. The adopted recovery refresh preserves registered radio/debugfs ownership and tracks CE ring setup while retaining both downstream send guards. The PCI affinity refresh includes its IRQ setup unwind prerequisite and enables affinity only for QCN9074. These are scoped adaptations, not the full upstream series.
 
 The ath11k configuration uses bounded RX ring sizing and private RXDMA page-fragment caches. JIDU6111 uses PSGMII; QSGMII-specific changes, IPQ5018/QCN6122, ath12k and unrelated switch-driver fixes are not assumptions about this platform. Alternative board definitions and fast-path redesigns are outside the supported profiles. The basic wpad variant determines available hostapd features.
 
 ## Verification
 
-Run `make patch-report` to validate the local patch inventory, dependency order, diff structure, content digests and recorded commit headers where present. It does not establish upstream provenance, merge status or patch equivalence. Review the actual upstream changes and compare their effective content separately. Review patches against the pinned kernel, backport interfaces, actual device-tree bindings and board-data licenses. Inspect partial initialization, DMA ownership, IRQ lifecycle, reset, teardown, memory accounting and error paths. Keep performance claims tied to representative router measurements.
+Run `make patch-report` to validate the local inventory, dependency order, diff structure, content digests and commit headers where recorded. This does not establish upstream provenance, merge status or patch equivalence. Compare actual upstream content separately against the pinned kernel, backport interfaces, device-tree bindings and board-data licenses. Review partial initialization, DMA ownership, IRQ lifecycle, reset, teardown, memory accounting and error paths.
 
-Use [hardware testing](../docs/hardware-testing.md) for Ethernet, Wi-Fi, WAN/WAN6, packet steering, SQM, memory, reconnects and recovery. A successfully prepared patch or compiled image is not proof of runtime stability.
+Use [hardware testing](../docs/hardware-testing.md) for Ethernet, Wi-Fi, WAN/WAN6, packet steering, SQM, memory, reconnects and recovery. Keep performance claims tied to representative measurements; patch preparation or compilation does not establish runtime stability.
