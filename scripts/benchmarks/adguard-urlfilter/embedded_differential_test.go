@@ -13,10 +13,19 @@ import (
 )
 
 func TestEmbeddedDifferential(t *testing.T) {
+	t.Run("overlap", func(t *testing.T) { embeddedDifferential(t, true) })
+	t.Run("unmasked", func(t *testing.T) { embeddedDifferential(t, false) })
+}
+
+func embeddedDifferential(t *testing.T, overlap bool) {
+	t.Helper()
 	lists := []string{
 		"||example.org^\n||a.com^\n||exception.example^\n@@||allow.exception.example^\n||important.example^$important\n||bad.example^\n||bad.example^$badfilter\n||rewrite.example^$dnsrewrite=127.0.0.1\n||type.example^$dnstype=A\n||case.example^$match-case\n||overlap.example^\n||example^\n/^regex[0-9]+\\.example$/\n0.0.0.0 host.example host2.example\n::1 host.example\n||xn--bcher-kva.example^\n||wild*.example^\n||same.example^\n||a.example^\n",
 		"@@||important.example^\n||overlap.example^$dnstype=A\n||same.example^\n||a.example^\n@@||allow.exception.example^\n0.0.0.0 host.example # comment\n||unicode.example^\n||mixed.example^\n",
 		"||example.org^\n@@||sub.example.org^\n||mixed.example^$important\n@@||rewrite.example^$dnsrewrite=127.0.0.1\n127.0.0.2 host.example\n",
+	}
+	if !overlap {
+		lists[0] = strings.ReplaceAll(lists[0], "||example^\n", "")
 	}
 	var ls []filterlist.Interface
 	for i, s := range lists {
@@ -56,7 +65,7 @@ func TestEmbeddedDifferential(t *testing.T) {
 				}
 				sort.Strings(all)
 			}
-			fmt.Printf("DECISION %s %d %t %s %s\n", host, typ, ok, selected, strings.Join(all, ";"))
+			fmt.Printf("DECISION %t %s %d %t %s %s\n", overlap, host, typ, ok, selected, strings.Join(all, ";"))
 		}
 	}
 }
