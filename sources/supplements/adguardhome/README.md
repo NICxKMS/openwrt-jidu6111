@@ -81,8 +81,8 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The default optimized profile is 1.0.1-r3. The experimental profile is
-1.0.1-r4 and selects the complete pinned urlfilter revision 909f167 instead
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1-r5. The experimental profile is
+1.0.1-r6 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -117,7 +117,7 @@ with its own output directory and test-only key. Both packages have the name
 profile marker is `/usr/share/adguardhome/engine-profile`. Preserve both
 qualified artifacts for explicit package-level switching. Never combine the
 experimental and optimized APKs in one automatic update feed; the solver
-would prefer r4. A switch back to r3 is an intentional downgrade, reviewed by the installer
+would prefer r6. A switch back to r5 is an intentional downgrade, reviewed by the installer
 with the same configuration backup and recovery prerequisites. No hot
 switching or second daemon is required.
 
@@ -126,9 +126,9 @@ switching or second daemon is required.
 Once separately authorized trusted signing has produced both installable feeds,
 store them under the matching firmware build ID:
 
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r3/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r5/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r4/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r6/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -146,15 +146,23 @@ the matching signed firmware receipt, asset hashes, architecture and native
 APK verification. Test-only qualification outputs are not installable.
 When the other known engine is installed, the matching signed feed exposes
 a separate Switch engine action. It previews and admits only the exact
-r3-to-r4 or r4-to-r3 transaction, with no other APK changes. Ordinary updates
+r5-to-r6 or r6-to-r5 transaction (or an explicit switch from historical r3/r4), with no other APK changes. Ordinary updates
 cannot perform that transition. Keep a configuration backup, working DNS
 fallback and the previous signed feed before confirming; the installer
 verifies APK state but does not automatically validate DNS health or roll
 back the service. Hardware qualification remains a separate requirement.
 
-The experimental branch has known rule-attribution differences and remains
-test-only until independently qualified. Do not assume shared fixes remove
-these differences.
+Review fixes preserve bytes returned with errors, route non-ASCII URL
+patterns to the rune-aware regexp, and correct lowercase DNS request fields.
+The experimental variant also rejects case-folded regexp shortcuts and uses
+one ordered compact shortcut index for simple and general network rules.
+The fast scanner, packed shortcut storage, bounded parsed-rule cache and
+compact host index remain. This trades some of the original experimental
+memory savings for candidate ordering compatibility. The focused differential
+fixture matches the baseline except for the intended mixed-case correction;
+complete real-filter attribution, performance and hardware acceptance still
+require qualification. r3/r4 are historical signed artifacts, not the corrected
+profiles; never reuse those versions for changed bytes.
 
 ## Neighbor identity (optional)
 

@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **58 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **60 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -119,6 +119,8 @@ Each row links to the exact repository patch. The catalog includes all **58 inve
 | [970-agh-pr8517-custom-rule-lock.patch](../sources/supplements/adguardhome/patches/970-agh-pr8517-custom-rule-lock.patch) | Serialize custom-rule updates. |
 | [980-agh-pr8498-rebuild-lifecycle.patch](../sources/supplements/adguardhome/patches/980-agh-pr8498-rebuild-lifecycle.patch) | Serialize rebuild and close; release unpublished storage on failure. |
 | [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
+| [110 optimized review corrections](../sources/supplements/adguardhome/dependency-patches/110-urlfilter-optimized-review-correctness.patch) | Preserve scanner bytes and Unicode matching; correct hostname normalization and deduplication test. |
+| [120 experimental review corrections](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-review-correctness.patch) | Preserve scanner bytes and Unicode matching, reject folded regexp shortcuts, share ordered compact network index, and test FIFO buckets. |
 
 ## Main OpenWrt overlay
 

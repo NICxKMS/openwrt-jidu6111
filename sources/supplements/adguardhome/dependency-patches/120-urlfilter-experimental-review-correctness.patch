@@ -1,0 +1,433 @@
+diff --git a/dnsengine.go b/dnsengine.go
+index bb16805..633f772 100644
+--- a/dnsengine.go
++++ b/dnsengine.go
+@@ -2,6 +2,7 @@ package urlfilter
+ 
+ import (
+ 	"bytes"
++	"strings"
+ 
+ 	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/syncutil"
+@@ -23,12 +24,7 @@ type DNSEngine struct {
+ 	// "0.0.0.0 example.com") in a compact pointer-free hash table.
+ 	hostDomains *lookup.SimpleDomainIndex
+ 
+-	// simpleDomains indexes pure domain rules ("||domain^", "@@||domain^") in a
+-	// compact pointer-free hash table.
+-	simpleDomains *lookup.SimpleDomainIndex
+-
+-	// simpleIDsPool reuses candidate StorageID slices for simpleDomains
+-	// lookups.
++	// simpleIDsPool reuses candidate IDs for exact host lookups.
+ 	simpleIDsPool *syncutil.Pool[[]filterlist.StorageID]
+ 
+ 	// networkEngine is the network engine constructed from the network rules.
+@@ -58,14 +54,11 @@ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
+ 		rulesPool:     syncutil.NewSlicePool[*rules.HostRule](1),
+ 	}
+ 
+-	// Pass 1: count simple domain rules and host rule hostnames without
+-	// allocating so both indexes are allocated once at their exact final size.
+-	simpleCount, hostCount := s.NewRuleStorageScanner().CountFastDomains()
++	// Count exact host rules to preallocate their compact index. All network
++	// candidates share one ordered index, including unparsed simple rules.
++	_, hostCount := s.NewRuleStorageScanner().CountFastDomains()
+ 	listCount := s.ListCount()
+ 	maxListSize := s.MaxListSizeEstimate()
+-	if simpleCount > 0 {
+-		e.simpleDomains = lookup.NewSimpleDomainIndex(simpleCount, listCount, maxListSize)
+-	}
+ 	if hostCount > 0 {
+ 		e.hostDomains = lookup.NewSimpleDomainIndex(hostCount, listCount, maxListSize)
+ 	}
+@@ -81,14 +74,15 @@ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
+ 		}
+ 
+ 		if dom != nil {
+-			if e.simpleDomains != nil && e.simpleDomains.AddBytes(dom, listID, ruleIdx) {
+-				e.rulesCount++
+-
++			// Pure domain rules have no modifiers and their shortcut is exactly
++			// the domain. Insert in the same order and bucket selection as
++			// parsed rules; only parse a rule when its shortcut is ineligible.
++			id := filterlist.NewStorageID(listID, ruleIdx)
++			if netEng.shortcutsIndex.Add(&rules.NetworkRule{Shortcut: strings.ToLower(string(dom))}, id) {
++				netEng.rulesCount++
+ 				continue
+ 			}
+ 
+-			// Fallback if ruleIdx, list count, or capacity exceeds
+-			// SimpleDomainIndex limits.
+ 			var err error
+ 			f, err = s.RetrieveRule(filterlist.NewStorageID(listID, ruleIdx))
+ 			if err != nil || f == nil {
+@@ -146,7 +140,7 @@ func (e *DNSEngine) getRequestFromPool(dReq *DNSRequest) (req *rules.Request) {
+ 
+ 	urlStr := "http://" + dReq.Hostname
+ 	req.URL = urlStr
+-	req.URLLowerCase = urlStr
++	req.URLLowerCase = strings.ToLower(urlStr)
+ 	req.Hostname = dReq.Hostname
+ 	req.Domain = ""
+ 	req.RequestType = rules.TypeDocument
+@@ -172,42 +166,15 @@ func (e *DNSEngine) MatchRequestInto(req *DNSRequest, res *DNSResult) (matched b
+ 		return false
+ 	}
+ 
+-	var idsPtr *[]filterlist.StorageID
+-	var simpleIDs []filterlist.StorageID
+-	if e.simpleDomains != nil {
+-		idsPtr = e.simpleIDsPool.Get()
+-		*idsPtr = e.simpleDomains.AppendMatching((*idsPtr)[:0], req.Hostname)
+-		simpleIDs = *idsPtr
+-	}
+-
+-	if len(simpleIDs) > 0 || e.networkEngine.RulesCount() > 0 {
++	if e.networkEngine.RulesCount() > 0 {
+ 		r := e.getRequestFromPool(req)
+ 		defer e.reqPool.Put(r)
+-
+-		for _, id := range simpleIDs {
+-			nr := e.rulesStorage.RetrieveNetworkRule(id)
+-			if nr != nil && nr.Match(r) {
+-				res.NetworkRules = append(res.NetworkRules, nr)
+-			}
+-		}
+-
+-		if idsPtr != nil {
+-			e.simpleIDsPool.Put(idsPtr)
+-			idsPtr = nil
+-		}
+-
+-		if e.networkEngine.RulesCount() > 0 {
+-			res.NetworkRules = e.networkEngine.AppendAllMatching(res.NetworkRules, r)
+-		}
+-
++		res.NetworkRules = e.networkEngine.AppendAllMatching(res.NetworkRules, r)
+ 		resultRule := rules.GetDNSBasicRule(res.NetworkRules)
+ 		if resultRule != nil {
+ 			res.NetworkRule = resultRule
+-
+ 			return true
+ 		}
+-	} else if idsPtr != nil {
+-		e.simpleIDsPool.Put(idsPtr)
+ 	}
+ 
+ 	if e.hostDomains == nil && len(e.ruleIndex) == 0 {
+diff --git a/dnsengine_test.go b/dnsengine_test.go
+index 11ee375..2fde975 100644
+--- a/dnsengine_test.go
++++ b/dnsengine_test.go
+@@ -1219,3 +1219,21 @@ func ruleListFromPath(tb testing.TB, path string, id rules.ListID) (l *filterlis
+ 		IgnoreCosmetic: true,
+ 	})
+ }
++
++func TestDNSEngine_reviewAttribution(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct{ rules, host, want string }{
++		{"||example.org/*\n||example.org^", "example.org", "||example.org/*"},
++		{"||example.org^\n||example.org/*", "example.org", "||example.org^"},
++		{"||example.org^", "EXAMPLE.ORG", "||example.org^"},
++		{"||abc.example^$important", "ABC.EXAMPLE", "||abc.example^$important"},
++	} {
++		t.Run(tc.rules+tc.host, func(t *testing.T) {
++			e := urlfilter.NewDNSEngine(newTestRuleStorage(t, uftest.ListID1, tc.rules))
++			r, ok := e.Match(tc.host)
++			require.True(t, ok)
++			require.NotNil(t, r.NetworkRule)
++			assert.Equal(t, tc.want, r.NetworkRule.Text())
++		})
++	}
++}
+diff --git a/filterlist/rulescanner.go b/filterlist/rulescanner.go
+index ae6f5bb..b81cf4c 100644
+--- a/filterlist/rulescanner.go
++++ b/filterlist/rulescanner.go
+@@ -217,10 +217,8 @@ func (s *RuleScanner) readNextLineBytes() (chunk []byte, idx int64, err error) {
+ 
+ 	chunk, err = s.reader.ReadSlice('\n')
+ 	if err != bufio.ErrBufferFull {
+-		if err != nil && err != io.EOF {
+-			return nil, lineIndex, err
+-		}
+-
++		// Preserve final bytes and their offset even when the reader returns
++		// a non-EOF error in the same read, matching the pinned scanner.
+ 		if len(chunk) > 0 {
+ 			s.currentPos += int64(len(chunk))
+ 
+@@ -241,10 +239,6 @@ func (s *RuleScanner) readNextLineBytes() (chunk []byte, idx int64, err error) {
+ 		full = append(full, chunk...)
+ 	}
+ 
+-	if err != nil && err != io.EOF {
+-		return nil, lineIndex, err
+-	}
+-
+ 	s.currentPos += int64(len(full))
+ 
+ 	return full, lineIndex, nil
+diff --git a/filterlist/rulescanner_test.go b/filterlist/rulescanner_test.go
+index d8bf6bc..b856815 100644
+--- a/filterlist/rulescanner_test.go
++++ b/filterlist/rulescanner_test.go
+@@ -1,6 +1,7 @@
+ package filterlist_test
+ 
+ import (
++	"errors"
+ 	"os"
+ 	"strings"
+ 	"testing"
+@@ -147,3 +148,51 @@ func BenchmarkRuleScanner_Scan(b *testing.B) {
+ 	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+ 	//	BenchmarkRuleScanner_Scan-16       	31260648	        36.32 ns/op	       0 B/op	       0 allocs/op
+ }
++
++// finalErrorReader returns the last bytes and a non-EOF error together.
++type finalErrorReader struct{ remaining string }
++
++func (r *finalErrorReader) Read(p []byte) (n int, err error) {
++	n = copy(p, r.remaining)
++	r.remaining = r.remaining[n:]
++	if len(r.remaining) == 0 {
++		return n, errors.New("read failed")
++	}
++	return n, nil
++}
++
++func TestRuleScanner_finalReadError(t *testing.T) {
++	t.Parallel()
++	for _, last := range []string{"||last.example^", "||" + strings.Repeat("a", 5000) + ".example^"} {
++		t.Run(last[:10], func(t *testing.T) {
++			first := "||first.example^\n"
++			s := filterlist.NewRuleScanner(&finalErrorReader{remaining: first + last}, uftest.ListID1, false)
++			require.True(t, s.Scan())
++			require.True(t, s.Scan())
++			r, idx := s.Rule()
++			assert.Equal(t, last, r.Text())
++			assert.Equal(t, int64(len(first)), idx)
++			assert.False(t, s.Scan())
++			assert.False(t, filterlist.NewRuleScanner(&finalErrorReader{}, uftest.ListID1, false).Scan())
++		})
++	}
++}
++
++func TestRuleScanner_fastFinalReadError(t *testing.T) {
++	t.Parallel()
++	for _, last := range []string{"||last.example^", "||" + strings.Repeat("a", 5000) + ".example^"} {
++		first := "! comment\n"
++		makeScanner := func() *filterlist.RuleScanner {
++			return filterlist.NewRuleScanner(&finalErrorReader{remaining: first + last}, uftest.ListID1, false)
++		}
++		count, _ := makeScanner().CountFastDomains()
++		assert.Equal(t, 1, count)
++		sc := makeScanner()
++		dom, _, _, _, idx, ok := sc.ScanFast()
++		require.True(t, ok)
++		assert.Equal(t, last[2:len(last)-1], string(dom))
++		assert.Equal(t, int64(len(first)), idx)
++		_, _, _, _, _, ok = sc.ScanFast()
++		assert.False(t, ok)
++	}
++}
+diff --git a/internal/lookup/shortcut.go b/internal/lookup/shortcut.go
+index d1e5ded..540b517 100644
+--- a/internal/lookup/shortcut.go
++++ b/internal/lookup/shortcut.go
+@@ -301,7 +301,7 @@ func appendRuleShortcuts(orig []shortcut, r *rules.NetworkRule) (res []shortcut)
+ 	}
+ 
+ 	s := r.Shortcut
+-	for i := range len(s) - shortcutLength + 1 {
++	for i := range len(s) - shortcutLength {
+ 		res = append(res, packShortcut(s, i))
+ 	}
+ 
+@@ -411,7 +411,7 @@ func (idx *ShortcutIndex) AppendMatching(
+ 
+ 	useBloom := len(idx.shortcuts) <= shortcutBloomMaxKeys
+ 	sc := uint64(s[0])<<24 | uint64(s[1])<<16 | uint64(s[2])<<8 | uint64(s[3])
+-	for i := shortcutLength - 1; i < l; i++ {
++	for i := shortcutLength - 1; i < l-1; i++ {
+ 		sc = ((sc << 8) | uint64(s[i])) & shortcutMask
+ 		if useBloom && !idx.bloomMayContain(shortcut(sc)) {
+ 			continue
+diff --git a/internal/lookup/shortcut_test.go b/internal/lookup/shortcut_test.go
+index 8a73743..79e2aba 100644
+--- a/internal/lookup/shortcut_test.go
++++ b/internal/lookup/shortcut_test.go
+@@ -31,7 +31,7 @@ func TestShortcutIndex_Add(t *testing.T) {
+ 		name: "no_shortcuts_url",
+ 		text: testRuleTextNoShortcutsURL,
+ 	}, {
+-		want: assert.True,
++		want: assert.False,
+ 		name: "exact_shortcut_length",
+ 		text: "||a.com^",
+ 	}, {
+@@ -168,17 +168,18 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
+ 	t.Run("multi_rule_fifo_order", func(t *testing.T) {
+ 		t.Parallel()
+ 
+-		// Two rules sharing the same 6-char shortcut must be returned in FIFO
++		// Two rules sharing the only eligible five-byte window of a six-byte shortcut must be returned in FIFO
+ 		// insertion order both before and after binary round-trip.
+-		rulesText := "||abcdef^$script\n||abcdef^$image\n"
++		first := "||ab.com^$script\n"
++		rulesText := first + "||ab.com^$image\n"
+ 		sMulti := newStorage(t, rulesText)
+ 		idxMulti := lookup.NewShortcutIndex()
+ 		loadIndex(t, idxMulti, sMulti)
+ 
+-		r := rules.NewRequestForHostname("abcdef")
++		r := rules.NewRequestForHostname("ab.com")
+ 		want := []filterlist.StorageID{
+ 			filterlist.NewStorageID(1, 0),
+-			filterlist.NewStorageID(1, 17),
++			filterlist.NewStorageID(1, int64(len(first))),
+ 		}
+ 		assert.Equal(t, want, idxMulti.AppendMatching(nil, r))
+ 
+@@ -198,7 +199,7 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
+ 		loadIndex(t, idxExact, sExact)
+ 
+ 		r := rules.NewRequestForHostname("a.com")
+-		assertMatch(t, idxExact, r, filterlist.NewStorageID(1, 0))
++		assert.Empty(t, idxExact.AppendMatching(nil, r))
+ 	})
+ }
+ 
+diff --git a/rules/network.go b/rules/network.go
+index 8707951..a1a7157 100644
+--- a/rules/network.go
++++ b/rules/network.go
+@@ -639,7 +639,7 @@ func (r *NetworkRule) preparePattern() {
+ // matchPattern uses the regex pattern to match the request URL.  req must not
+ // be nil.
+ func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
+-	if domain, ok := extractSimpleDomainPattern(r.pattern); ok {
++	if domain, ok := extractSimpleDomainPattern(r.pattern); ok && isASCIIURL(req.URL) {
+ 		return matchSimpleDomainPattern(req.URL, domain, r.IsOptionEnabled(OptionMatchCase))
+ 	}
+ 
+@@ -657,6 +657,17 @@ func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
+ 	return r.regexp.MatchString(req.URL)
+ }
+ 
++// isASCIIURL identifies the byte matcher fast path. Non-ASCII URL text
++// needs the pinned regexp's rune-aware case folding and separator handling.
++func isASCIIURL(url string) bool {
++	for i := range len(url) {
++		if url[i] >= 0x80 {
++			return false
++		}
++	}
++	return true
++}
++
+ // extractSimpleDomainPattern reports whether pattern has the simple form
+ // "||<domain>^" containing only ASCII letters, digits, '.', '-', and '_'.
+ // When true, it can be matched directly without compiling a regular expression.
+@@ -1387,6 +1398,10 @@ func findRegexpShortcut(pattern string) (shortcut string) {
+ 	walk = func(node *syntax.Regexp) {
+ 		switch node.Op {
+ 		case syntax.OpLiteral:
++			if node.Flags&syntax.FoldCase != 0 {
++				flush()
++				return
++			}
+ 			for _, r := range node.Rune {
+ 				if r < utf8.RuneSelf {
+ 					cur = append(cur, byte(r))
+diff --git a/rules/network_internal_test.go b/rules/network_internal_test.go
+index 356c6c4..6470b65 100644
+--- a/rules/network_internal_test.go
++++ b/rules/network_internal_test.go
+@@ -677,6 +677,7 @@ func TestMatchSimpleDomainPattern_equivalence(t *testing.T) {
+ 		"||sub.example.org^",
+ 		"||Example.Org^",
+ 		"||a_b-c.test^",
++		"||k^",
+ 	}
+ 
+ 	urls := []string{
+@@ -697,12 +698,17 @@ func TestMatchSimpleDomainPattern_equivalence(t *testing.T) {
+ 		"http://a_b-c.test/ok",
+ 		"http://x.a_b-c.test",
+ 		"http://example.org/path",
++		"http://example.orgſ/",
++		"http://ſ.example.org/",
++		"http://K.example.org/",
++		"http://K",
++		"http://example.orgK/",
+ 		"http://sub.sub.example.org/a",
+ 		"",
+ 	}
+ 
+ 	for _, pat := range patterns {
+-		domain, ok := extractSimpleDomainPattern(pat)
++		_, ok := extractSimpleDomainPattern(pat)
+ 		require.True(t, ok, pat)
+ 
+ 		for _, matchCase := range []bool{false, true} {
+@@ -713,10 +719,41 @@ func TestMatchSimpleDomainPattern_equivalence(t *testing.T) {
+ 
+ 			re := regexp.MustCompile(reStr)
+ 			for _, u := range urls {
+-				got := matchSimpleDomainPattern(u, domain, matchCase)
++				ruleText := pat
++				if matchCase {
++					ruleText += "$match-case"
++				}
++				nr, err := NewNetworkRule(ruleText, 1)
++				require.NoError(t, err)
++				got := nr.matchPattern(&Request{URL: u})
++
+ 				want := re.MatchString(u)
+ 				assert.Equalf(t, want, got, "pattern=%q matchCase=%v url=%q", pat, matchCase, u)
+ 			}
+ 		}
+ 	}
+ }
++
++func TestFoldedRegexpShortcut(t *testing.T) {
++	t.Parallel()
++	assert.Empty(t, findRegexpShortcut("/(?i)abcdes/"))
++	for _, url := range []string{"https://abcdes.example/", "https://abcdeſ.example/"} {
++		nr, err := NewNetworkRule("/(?i)abcdes/", 1)
++		require.NoError(t, err)
++		assert.True(t, nr.Match(NewRequest(url, "", TypeOther)), url)
++	}
++}
++
++func TestReviewUnicodeShortDomain(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct {
++		rule string
++		want bool
++	}{
++		{"||k^", true}, {"||k^$match-case", false},
++	} {
++		nr, err := NewNetworkRule(tc.rule, 1)
++		require.NoError(t, err)
++		assert.Equal(t, tc.want, nr.Match(&Request{URL: "http://K", URLLowerCase: "http://k", Hostname: "K", RequestType: TypeDocument}))
++	}
++}
+diff --git a/rules/request.go b/rules/request.go
+index 93d38f2..11fbdec 100644
+--- a/rules/request.go
++++ b/rules/request.go
+@@ -204,7 +204,7 @@ func FillRequestForHostname(r *Request, hostname string) {
+ 	// TODO(d.kolyshev): Make r.URL to be [url.URL], then [url.AppendBinary]
+ 	// on usages.
+ 	r.URL = urlStr
+-	r.URLLowerCase = urlStr
++	r.URLLowerCase = strings.ToLower(urlStr)
+ 	r.Hostname = hostname
+ 
+ 	r.RequestType = TypeDocument

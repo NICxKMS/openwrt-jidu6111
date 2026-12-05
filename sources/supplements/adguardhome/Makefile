@@ -8,9 +8,9 @@ PKG_NAME:=adguardhome
 PKG_VERSION:=1.0.1
 AGH_ENGINE_PROFILE:=$(strip $(shell cat "$(AGH_RECIPE_DIR)/engine-profile"))
 ifeq ($(AGH_ENGINE_PROFILE),optimized)
-  PKG_RELEASE:=3
+  PKG_RELEASE:=5
 else ifeq ($(AGH_ENGINE_PROFILE),experimental)
-  PKG_RELEASE:=4
+  PKG_RELEASE:=6
 else
   $(error Invalid AdGuard Home engine-profile)
 endif

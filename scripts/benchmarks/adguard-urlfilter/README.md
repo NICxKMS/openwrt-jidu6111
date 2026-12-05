@@ -13,7 +13,10 @@ for the upstream baseline and patched candidate. Do not use private query logs.
 5. Run `go test -run '^TestEmbeddedDifferential$' -v .` on both variants
    and compare the `DECISION` lines, including rule/list attribution.
 
-Record medians and maximum RSS; the decision digests must match. The
+Record medians and maximum RSS; the benchmark decision digests must match.
+For the differential fixture, expect only the documented mixed-case hostname
+normalization correction against the pinned release; both patched profiles
+must agree. The
 synthetic corpus contains 436,765 entries and 356,373 distinct domains.
 This is a focused x86/ARM64 filtering-engine screen, not a full daemon,
 network latency or hardware acceptance test. Also test real public filter

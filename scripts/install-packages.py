@@ -45,9 +45,31 @@ FEATURED = {
 
 
 ADGUARD_PROFILES = {
-    "optimized": ("AdGuard Home — Optimized", "1.0.1-r3"),
-    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1-r4"),
+    "optimized": ("AdGuard Home — Optimized", "1.0.1-r5"),
+    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1-r6"),
 }
+
+
+# Earlier signed releases were installed during hardware qualification. Keep
+# them identifiable for explicit transitions, but never select them as the
+# corrected profile feed or silently admit an experimental release.
+ADGUARD_ENGINE_VERSIONS = {
+    "1.0.1-r3": "optimized",
+    "1.0.1-r4": "experimental",
+    **{version: name for name, (_, version) in ADGUARD_PROFILES.items()},
+}
+
+
+def adguard_engine_switch_pair(installed_version, profile):
+    previous = ADGUARD_ENGINE_VERSIONS.get(installed_version)
+    if previous is None or previous == profile:
+        return None
+    target = ADGUARD_PROFILES[profile][1]
+    # This finite release family shares the same upstream version and has
+    # monotonically numbered decimal APK releases.
+    old_release = int(installed_version.rsplit("-r", 1)[1])
+    new_release = int(target.rsplit("-r", 1)[1])
+    return installed_version, target, "Upgrading" if old_release < new_release else "Downgrading"
 
 
 def adguard_profile_feed(identity, choice="auto", explicit=None, *, state_root=None):
@@ -410,7 +432,7 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
             if supplement == adguard_feed:
                 validate_adguard_profile(catalog, adguard_profile)
             elif "adguardhome" in catalog and (adguard_profile or
-                    catalog["adguardhome"]["version"] in {v for _, v in ADGUARD_PROFILES.values()}):
+                    catalog["adguardhome"]["version"] in ADGUARD_ENGINE_VERSIONS):
                 raise ValueError("Use a separate explicit AdGuard Home profile feed, not --supplement")
             feed_apk += repository
         if supplements:
@@ -419,19 +441,15 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                 raise RuntimeError("Combined package feed changes the kernel identity.")
         if adguard_profile:
             validate_adguard_profile({"adguardhome": available.get("adguardhome", {})}, adguard_profile)
-        elif available.get("adguardhome", {}).get("version") == ADGUARD_PROFILES["experimental"][1]:
+        elif ADGUARD_ENGINE_VERSIONS.get(available.get("adguardhome", {}).get("version")) == "experimental":
             raise ValueError("Experimental AdGuard Home requires explicit profile selection")
         if not adguard_profile:
             version = available.get("adguardhome", installed.get("adguardhome", {})).get("version")
-            for name, (title, profile_version) in ADGUARD_PROFILES.items():
-                if version == profile_version:
-                    featured["adguardhome"] = title
-        switch_pair = None
-        if adguard_profile:
-            if adguard_profile == "experimental":
-                switch_pair = (ADGUARD_PROFILES["optimized"][1], ADGUARD_PROFILES["experimental"][1], "Upgrading")
-            else:
-                switch_pair = (ADGUARD_PROFILES["experimental"][1], ADGUARD_PROFILES["optimized"][1], "Downgrading")
+            profile_name = ADGUARD_ENGINE_VERSIONS.get(version)
+            if profile_name:
+                featured["adguardhome"] = ADGUARD_PROFILES[profile_name][0]
+        switch_pair = (adguard_engine_switch_pair(installed.get("adguardhome", {}).get("version"), adguard_profile)
+                       if adguard_profile else None)
         if terminal:
             package_menu(connection, feed_apk, installed, available,
                          verify_identity=lambda: router_identity(connection) == identity, featured=featured,

@@ -20,7 +20,7 @@ func TestEmbeddedDifferential(t *testing.T) {
 func embeddedDifferential(t *testing.T, overlap bool) {
 	t.Helper()
 	lists := []string{
-		"||example.org^\n||a.com^\n||exception.example^\n@@||allow.exception.example^\n||important.example^$important\n||bad.example^\n||bad.example^$badfilter\n||rewrite.example^$dnsrewrite=127.0.0.1\n||type.example^$dnstype=A\n||case.example^$match-case\n||overlap.example^\n||example^\n/^regex[0-9]+\\.example$/\n0.0.0.0 host.example host2.example\n::1 host.example\n||xn--bcher-kva.example^\n||wild*.example^\n||same.example^\n||a.example^\n",
+		"||example.org^\n||a.com^\n||exception.example^\n@@||allow.exception.example^\n||important.example^$important\n||bad.example^\n||bad.example^$badfilter\n||rewrite.example^$dnsrewrite=127.0.0.1\n||type.example^$dnstype=A\n||case.example^$match-case\n||overlap.example^\n||example^\n/^regex[0-9]+\\.example$/\n0.0.0.0 host.example host2.example\n::1 host.example\n||xn--bcher-kva.example^\n||wild*.example^\n||same.example^\n||a.example^\n||tie-one.test/*\n||tie-one.test^\n||tie-two.test^\n||tie-two.test/*\n",
 		"@@||important.example^\n||overlap.example^$dnstype=A\n||same.example^\n||a.example^\n@@||allow.exception.example^\n0.0.0.0 host.example # comment\n||unicode.example^\n||mixed.example^\n",
 		"||example.org^\n@@||sub.example.org^\n||mixed.example^$important\n@@||rewrite.example^$dnsrewrite=127.0.0.1\n127.0.0.2 host.example\n",
 	}
@@ -37,7 +37,7 @@ func embeddedDifferential(t *testing.T, overlap bool) {
 	}
 	defer st.Close()
 	e := urlfilter.NewDNSEngine(st)
-	hosts := []string{"example.org", "sub.example.org", "a.com", "not-a.com", "exception.example", "allow.exception.example", "important.example", "bad.example", "rewrite.example", "type.example", "CASE.example", "case.example", "Case.Example", "overlap.example", "deep.overlap.example", "regex42.example", "host.example", "host2.example", "HOST.example", "xn--bcher-kva.example", "wild123.example", "same.example", "a.example", "a.example.", "mixed.example", "unicode.example", "notexample.org"}
+	hosts := []string{"example.org", "sub.example.org", "a.com", "not-a.com", "exception.example", "allow.exception.example", "important.example", "bad.example", "rewrite.example", "type.example", "CASE.example", "case.example", "Case.Example", "overlap.example", "deep.overlap.example", "regex42.example", "host.example", "host2.example", "HOST.example", "xn--bcher-kva.example", "wild123.example", "same.example", "a.example", "a.example.", "mixed.example", "unicode.example", "notexample.org", "tie-one.test", "tie-two.test"}
 	for _, host := range hosts {
 		for _, typ := range []uint16{dns.TypeA, dns.TypeAAAA} {
 			r, ok := e.MatchRequest(&urlfilter.DNSRequest{Hostname: host, DNSType: typ})

@@ -110,6 +110,31 @@
           "profiles": [
             "experimental"
           ]
+        },
+        {
+          "id": "urlfilter-optimized-review-correctness",
+          "path": "110-urlfilter-optimized-review-correctness.patch",
+          "sha256": "99a913f07956ce3e4d5cb35bc487b0baa5d8c17c4248628b0bf95de698839471",
+          "depends_on": [
+            "urlfilter-pr56",
+            "urlfilter-pr58",
+            "urlfilter-pr60",
+            "urlfilter-window-order"
+          ],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-experimental-review-correctness",
+          "path": "120-urlfilter-experimental-review-correctness.patch",
+          "sha256": "3db99bf521cc1bba8560ffebbd2e5ebf76d2cf444cd3e4e14305a25e7ef0cf21",
+          "depends_on": [
+            "urlfilter-experimental"
+          ],
+          "profiles": [
+            "experimental"
+          ]
         }
       ],
       "sum": "h1:3cwt5xj7lpK2t3sWtr9WI8mmsKP+RtpkdnEy7lrn8cg=",
