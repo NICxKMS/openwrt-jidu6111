@@ -159,16 +159,16 @@ rollback() {
                 if (managed "$s") && [ "$(get "$s.enabled" || echo missing)" = "$value" ]; then
                     old=$(cat "$tmp/$s")
                     if [ "$old" = missing ]; then
-                        uci -P "$tmp/rollback" -q delete "firewall.$s.enabled" || rollback_failed=1
+                        uci -t "$tmp/rollback" -q delete "firewall.$s.enabled" || rollback_failed=1
                     else
-                        uci -P "$tmp/rollback" set "firewall.$s.enabled=$old" || rollback_failed=1
+                        uci -t "$tmp/rollback" set "firewall.$s.enabled=$old" || rollback_failed=1
                     fi
                 else
                     echo "Concurrent or missing rule $s; inspect manually." >&2
                     rollback_failed=1
                 fi
             done
-            uci -P "$tmp/rollback" commit firewall && fw4 check && /etc/init.d/firewall reload &&
+            uci -t "$tmp/rollback" commit firewall && fw4 check && /etc/init.d/firewall reload &&
                 [ "$rollback_failed" = 0 ] ||
                 echo 'Rollback could not be verified; inspect firewall manually.' >&2
         fi
@@ -185,7 +185,7 @@ for s in $sections; do
     case "$old" in 0|1|missing) ;; *) die "Unexpected enabled value for $s.";; esac
     [ "$old" != "$value" ] || continue
     printf '%s\n' "$old" > "$tmp/$s"
-    uci -P "$tmp/delta" set "firewall.$s.enabled=$value"
+    uci -t "$tmp/delta" set "firewall.$s.enabled=$value"
     changed="$changed $s"
 done
 # Recheck before committing our isolated changes.
@@ -202,7 +202,7 @@ if [ "$value" = 1 ]; then
 fi
 if [ -n "$changed" ]; then
     committed=1
-    uci -P "$tmp/delta" commit firewall
+    uci -t "$tmp/delta" commit firewall
 fi
 fw4 check
 /etc/init.d/firewall reload

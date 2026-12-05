@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shlex
 import tempfile
 import unittest
 
@@ -18,8 +19,9 @@ def save(): state.write_text(json.dumps(d))
 def fail(): sys.exit(1)
 if name == 'uci':
     delta = None
-    if '-P' in a:
-        i = a.index('-P')
+    nocommit = '-P' in a
+    if '-P' in a or '-t' in a:
+        i = a.index('-P' if nocommit else '-t')
         delta = Path(a[i+1]) / 'changes.json'
         a[i:i+2] = []
     if '-q' in a: a.remove('-q')
@@ -42,6 +44,7 @@ if name == 'uci':
         delta.write_text(json.dumps(staged))
     elif op == 'commit':
         assert delta is not None
+        if nocommit: sys.exit(0)
         for key,value in staged.items():
             if value is None: d['config'].pop(key,None)
             else: d['config'][key]=value
@@ -97,7 +100,7 @@ class RecoveryTests(unittest.TestCase):
             .replace('/etc/init.d/firewall','firewall')
             .replace('/etc/init.d/adguardhome','adguardhome')
             .replace('root_owner=0',f'root_owner={os.getuid()}')
-            .replace('lock_parent=/var/run',f'lock_parent={self.root}'))
+            .replace('lock_parent=/var/run',f'lock_parent={shlex.quote(str(self.root))}'))
         self.names = ['DNS enforcement IPv4','DNS enforcement IPv6','DNS enforcement encrypted']
         self.keys = ['firewall.dns_enforce_v4','firewall.dns_enforce_v6','firewall.dns_enforce_853']
         config = {'firewall.unrelated.note':'original'}
@@ -129,6 +132,17 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(d['loaded'],[])
         self.assertEqual(d['config'][self.keys[2]+'.enabled'],'0')
         self.assertNotIn(self.keys[1],d['config'])
+    def test_off_already_disabled(self):
+        d=self.read()
+        for k in self.keys: d['config'][k+'.enabled']='0'
+        d['loaded']=[];self.write(d)
+        d=self.run_helper('off')
+        self.assertEqual(d['loaded'],[])
+        self.assertEqual(d['health_calls'],0)
+    def test_on_already_enabled(self):
+        d=self.read();d['healthy']=True;self.write(d)
+        d=self.run_helper('on')
+        self.assertEqual(d['loaded'],self.names)
     def test_on_refuses_unhealthy(self):
         d=self.run_helper('on',False)
         self.assertEqual(d['reloads'],0)
