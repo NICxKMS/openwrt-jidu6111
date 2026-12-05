@@ -44,6 +44,19 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual(main(), 0)
                 self.assertEqual(build.call_args.args[0].verbosity, expected)
 
+    def test_sdk_origin_normalization_is_scoped_and_fails_closed(self):
+        from package_build import normalize_sdk_origins
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            include = root / "include"
+            include.mkdir()
+            path = include / "package-defaults.mk"
+            path.write_text("  SOURCE:=$(patsubst $(TOPDIR)/%,%,$(if $(__pkg_source_makefile),$(__pkg_source_makefile),$(CURDIR)))\n")
+            normalize_sdk_origins(root)
+            self.assertIn("$(abspath $(TOPDIR)/../recipes)/%,recipes/%", path.read_text())
+            with self.assertRaisesRegex(ValueError, "Unsupported SDK"):
+                normalize_sdk_origins(root)
+
     def test_strict_base_pins_every_concrete_version(self):
         from package_build import base_package_constraints
         kernel = self.dev["kernel"]

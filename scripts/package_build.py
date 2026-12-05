@@ -452,6 +452,7 @@ def compile_package(args):
                     if not sdk.exists():
                         (reconstruction / expected["build_id"]).rename(sdk)
             check_sdk(sdk, expected)
+            args.sdk_artifacts = json.loads(safe_file(sdk, "identity.json").read_text())["artifacts"]
             archive_bytes = sum((sdk / name).stat().st_size for name in ("sdk.tar.zst", "recipes.tar.zst"))
             if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
                 print("Space advisory: SDK extraction may require additional disk space; live reserve protection remains active.",
@@ -479,6 +480,17 @@ def native_environment():
     return env
 
 
+def normalize_sdk_origins(source):
+    """SDK linked-feed recipes live outside TOPDIR; keep APK origins portable."""
+    path = source / "include/package-defaults.mk"
+    original = "SOURCE:=$(patsubst $(TOPDIR)/%,%,$(if $(__pkg_source_makefile),$(__pkg_source_makefile),$(CURDIR)))"
+    replacement = "SOURCE:=$(patsubst $(abspath $(TOPDIR)/../recipes)/%,recipes/%,$(patsubst $(TOPDIR)/%,%,$(if $(__pkg_source_makefile),$(__pkg_source_makefile),$(CURDIR))))"
+    text = path.read_text()
+    if text.count(original) != 1:
+        raise ValueError("Unsupported SDK package origin definition")
+    path.write_text(text.replace(original, replacement))
+
+
 def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed):
     source = staging / "openwrt"
     source.mkdir()
@@ -491,6 +503,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                         "-C", directory, *options], check=True)
     restore_luci_versions(recipes)
     restore_external_toolchain(source, recipes)
+    if getattr(args, "exact_base", False):
+        normalize_sdk_origins(source)
     # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
     for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
         shutil.move(builtin, source / builtin.relative_to(recipes))
@@ -514,7 +528,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     env = native_environment()
 
     def run(*arguments):
-        subprocess.run(arguments, cwd=source, env=env, check=True)
+        subprocess.run(arguments, cwd=source, env=env, umask=0o022, check=True)
 
     def prepare_feeds():
         run("./scripts/feeds", "update", "-a")
@@ -762,6 +776,8 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
         exact = getattr(args, "exact_base", False)
         if exact:
             entries = [entry for entry in entries if entry["name"] not in installed]
+            if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
+                raise ValueError("Supplement contains a non-portable package origin")
         selected = [entry for entry in entries if entry["name"] == args.package]
         if len(selected) != 1:
             raise ValueError("No new APK for the requested name. Keep the published APK or bump the recipe release.")
@@ -810,7 +826,9 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
                                    {"kernel": expected["kernel"], args.package: selected[0]["version"]})
         receipt = {"tag": tag, "build": expected,
                    "assets": {path.name: digest(path) for path in result.iterdir()},
-                   "recipes": getattr(args, "recipe_provenance", {}), "exact_base": exact}
+                   "recipes": getattr(args, "recipe_provenance", {}), "exact_base": exact,
+                   "builder_sha256": digest(Path(__file__)),
+                   "sdk_artifacts": getattr(args, "sdk_artifacts", {})}
         if qualification:
             receipt["qualification_only"] = True
             receipt["test_key_sha256"] = sha256(public).hexdigest()
