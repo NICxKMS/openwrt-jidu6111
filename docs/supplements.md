@@ -15,7 +15,7 @@ source revision that contains it; do not copy a recipe from an unknown build.
 
 | Optional component | Maintained source | Candidate version |
 | --- | --- | --- |
-| AdGuard Home | `sources/supplements/adguardhome/README.md` and native recipe | 1.0.0-r6 |
+| AdGuard Home | `sources/supplements/adguardhome/README.md` and native recipe | 1.0.1-r1 |
 | CAKE autorate | `sources/supplements/cake-autorate/README.md` and native recipe | 3.2.2-r2 |
 | Vantage core, theme, traffic, optional APS and Tailscale tiles | `sources/supplements/vantage/README.md` and pinned materializer | 1.3.0-r2 |
 | DNS enforcement operator helper | `scripts/router/README.md` and `scripts/router/dns-enforcement` | Source-revision managed |
@@ -78,8 +78,9 @@ AdGuard Home is optional: keep dnsmasq DHCP and local-name handling, validate
 actual IPv4/IPv6 resolver bindings and advertised DNS, and avoid listener
 conflicts. The opt-in persistent filter cache uses RAM staging with bounded
 input and atomic changed-list replacement. Unchanged list checks may update
-timestamps. Neighbor snapshots are optional statistics hints, not identity
-authentication. Preserve private configuration and filter contents, and
+timestamps. External persistent cache requires a mounted distinct filesystem.
+Neighbor snapshots are optional, service-group-readable statistics hints, not
+identity authentication. Preserve private configuration and filter contents, and
 follow the recipe guide for ownership, jail, migration and reboot behavior.
 Do not copy live YAML, leases, logs, tokens, addresses or client identifiers
 into public Git. Rate limits and IPv4/IPv6 subnet grouping are operator
@@ -171,7 +172,8 @@ merges, publication and live migration require their applicable approvals.
 Run the repository test suite and patch catalog checks. Supplemental source
 changes retain conservative full CI classification. Validate exact native
 SDK compilation and combined dependency closure, including all base package
-versions, before trusted signing. Green CI and test-key qualification do not
-prove runtime acceptance, flash safety, byte reproducibility or recovery
+versions, before trusted signing. The source update to AdGuard Home 1.0.1 and the revised builder require fresh
+exact-SDK qualification; historical receipts are not proof for the new source.
+Green CI and test-key qualification do not prove runtime acceptance, flash safety, byte reproducibility or recovery
 identity. Record authorized hardware results separately for the exact tested
 versions, including reboot/upgrade, DNS recovery and both address families.
