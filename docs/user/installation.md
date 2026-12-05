@@ -32,7 +32,7 @@ The board name must be `jiorouter,ax6000-jidu6111`. A matching board name alone 
 
 Open the [release list](https://github.com/NICxKMS/openwrt-jidu6111/releases). Stable is the confirmed production release; Development is a candidate for testing. Check the selected release's assets, known issues and hardware verification before proceeding.
 
-The following is the availability of two specific published releases, not a promise about future releases:
+The following table describes the named published releases, not a promise about future releases:
 
 | Release | Sysupgrade | RAM-boot images | Feed / verification |
 | --- | --- | --- | --- |
@@ -54,7 +54,7 @@ Managed releases use these artifact names:
 | `jidu6111-buildinfo.json` | Build identity and package inventories |
 | `jidu6111-feed.tar.gz` | Matching signed packages |
 
-Legacy-format Stable v1.0.0 has different filenames, a single dual-band image and `SHA256SUMS`. Do not assume a missing variant exists. Use the files published together for your chosen release.
+For legacy-format Stable v1.0.0, the upgrade image is `jidu6111-6.18.60-dual-band-sysupgrade.bin`, verified against its `SHA256SUMS`. Use the files published together for your chosen release.
 
 ## 3. Back up
 

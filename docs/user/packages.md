@@ -25,7 +25,9 @@ Availability depends on your installed firmware:
 - **Maintained recipe:** a compatible, trusted signed supplement must first be built and made available. No SDK is needed by users who already have such a feed.
 - **Independent release:** check the other project's dependencies and signing trust.
 
-The table describes the current source's intended selection, not a guarantee for every release. Never install test-key qualification outputs. In particular, legacy Stable v1.0.0 cannot use the managed supplemental-feed workflow. Its 6.18.60 feed also lacks `coreutils-stat`, required by the monitor APK pair described in the [technical monitor guide](../packages.md#monitoring). Use a separately verified compatible monitor release/dependency set or wait for compatible firmware; do not mix unrelated feeds.
+The table describes the current source's intended selection, not a guarantee for every release. Never install test-key qualification outputs.
+
+Legacy Stable v1.0.0 cannot use the managed supplemental-feed workflow. Its signed feed contains the older upstream AdGuard Home package (not the maintained supplemental recipe) and optional zram. Its feed lacks `coreutils-stat`, required by the monitor APK pair described in the [technical monitor guide](../packages.md#monitoring). Use a separately verified compatible monitor release/dependency set or wait for compatible firmware; do not mix unrelated feeds.
 
 Choose one DNS filtering arrangement and one autorate controller. Extra services consume RAM and flash space.
 
@@ -50,7 +52,7 @@ SSH authenticates both sides: the router's host key identifies the router; your 
 
 1. On the computer, use an existing SSH key or generate one with `ssh-keygen -t ed25519`. Do not overwrite an existing key.
 2. For the default key, display only its public part with `cat ~/.ssh/id_ed25519.pub`; use the actual public-key path if different. Add the public key through LuCI's SSH access settings. Keep the private key on the computer.
-3. Establish the router's host-key fingerprint from a trusted local console or already authenticated management session. Connect from the computer with `ssh root@ROUTER_IP`, compare the presented fingerprint with the trusted value, and accept only if it matches. Type `exit` when finished. If a key changes after a clean flash, establish the new identity independently before updating the saved entry. Do not disable host-key checking. If you cannot establish identity, stop.
+3. Establish the router's host-key fingerprint from a trusted local console or already authenticated management session. For example, on the router, `dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key` displays the public Ed25519 key and fingerprint if that host key exists; check the same key type offered by SSH. Do not copy private host-key files. Connect from the computer with `ssh root@ROUTER_IP`, compare the presented fingerprint with the trusted value, and accept only if it matches. Type `exit` when finished. If a key changes after a clean flash, establish the new identity independently before updating the saved entry. Do not disable host-key checking. If you cannot establish identity, stop.
 4. Test noninteractive authentication from the computer, replacing ROUTER_IP:
 
    ```sh
@@ -58,7 +60,6 @@ SSH authenticates both sides: the router's host key identifies the router; your 
    ```
 
    The command should finish without a router password prompt. If your key has a passphrase, load it into your SSH agent (for the default key, `ssh-add ~/.ssh/id_ed25519` after starting an agent if one is not running). The dashboard requires working noninteractive key access.
-
 
 ## Open the package dashboard
 
@@ -90,11 +91,11 @@ sha256sum jidu6111-6.18.60-apk-feed.tar.gz
 Compare the full hash with the entry for that archive in SHA256SUMS. Stop on any mismatch. Extract the verified archive into a new private directory:
 
 ```sh
-mkdir stable-feed
-tar -xzf jidu6111-6.18.60-apk-feed.tar.gz -C stable-feed
+mkdir -m 700 stable-feed &&
+  tar -xzf jidu6111-6.18.60-apk-feed.tar.gz -C stable-feed
 ```
 
-Locate the `packages/` directory containing `packages.adb` and its APK files. From the repository, launch the installer using its absolute path:
+The published archive extracts to `stable-feed/packages/`, containing `packages.adb` and the APK files. Obtain its absolute path with `realpath stable-feed/packages`. From the repository, launch the installer using that path:
 
 ```sh
 python3 scripts/install-packages.py --router ROUTER_IP --feed /path/to/stable-feed/packages
@@ -104,9 +105,24 @@ Verify the exact installed release first; the directory alone does not prove com
 
 ### Save a feed for offline use
 
-For a managed release, while internet access works, download its exact `jidu6111-feed.tar.gz` and `release-manifest.json` from that release. Verify the archive hash against the manifest and extract to a new private directory. Alternatively use the [verified download command](../packages.md#manual-and-offline-installation), which identifies your installed build. Keep the verified archive, metadata and extracted feed for the same build. A retired release may no longer be downloadable.
+For a managed release, while the router and internet are reachable, save the exact matching feed using the verified download tool. On the computer, from the repository:
 
-Launch with `--feed /absolute/path/to/packages` using the directory that actually contains `packages.adb` and the APK files. Use only the known matching signed feed. Local-feed mode cannot establish an exact release match by itself.
+```sh
+mkdir -m 700 "$HOME/jidu-feed-backup"
+python3 scripts/release_feed.py download --router ROUTER_IP \
+  --output "$HOME/jidu-feed-backup"
+```
+
+Use a new backup directory for each build. The command selects the exact installed managed release, verifies and extracts the archive into `feed/` (it does not retain the downloaded archive). Save the selected release's manifest and original feed archive separately from its release page if you also want the original distribution files; check the archive's SHA-256 against the manifest. Keep the feed with the verified installation image and build identity. A retired release may no longer be downloadable.
+
+To use the saved managed feed, from the repository:
+
+```sh
+python3 scripts/install-packages.py --router ROUTER_IP \
+  --feed "$HOME/jidu-feed-backup/feed"
+```
+
+For legacy feeds use the actual extracted directory instead. Use only the known matching signed feed; local-feed mode cannot establish an exact release match by itself. If installing supplements against a saved managed feed, add the applicable `--supplement` option as below.
 
 ### Use the dashboard
 

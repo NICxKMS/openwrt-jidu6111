@@ -62,7 +62,7 @@ On a 512 MiB router, add services gradually and observe memory before and after 
 | Swap / zram | Logical swap space; compressed zram itself uses physical RAM |
 | OOM messages | Evidence that the kernel encountered memory exhaustion and may have killed a process |
 
-If memory becomes tight, review optional services, filter-list sizes, query/log retention and monitoring frequency first. Use smaller lists before increasing resource-intensive settings. Check the actual release before relying on zram; legacy Stable does not include it by default. If 2.4 GHz is unnecessary, a compatible WCSS-off build removes the 43 MiB radio reservation. Do not treat this as guaranteed free RAM or change kernel memory knobs blindly.
+If memory becomes tight, review optional services, filter-list sizes, query/log retention and monitoring frequency first. Use smaller lists before increasing resource-intensive settings. Check the actual release before relying on zram; legacy Stable offers it as an optional package, not in the base image. If 2.4 GHz is unnecessary, a compatible WCSS-off build removes the 43 MiB radio reservation. Do not treat this as guaranteed free RAM or change kernel memory knobs blindly.
 
 See [memory troubleshooting](troubleshooting.md#router-is-running-out-of-memory) for diagnostic checks and [hardware measurements](../hardware-testing.md#memory-and-radio-variants) for controlled comparisons.
 

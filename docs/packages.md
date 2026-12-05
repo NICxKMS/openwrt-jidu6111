@@ -106,14 +106,7 @@ The [patch catalog](patches.md) also documents collectd's shared RRD mutex and t
 
 ## Manual and offline installation
 
-To extract a verified release feed into an existing directory:
-
-```sh
-python3 scripts/release_feed.py download --router 192.168.50.1 \
-  --output /linux/path/downloads
-```
-
-The tool writes a `feed/` subdirectory. It checks the read-only firmware marker, board, target, architecture, complete kernel package version, public-key fingerprint and asset digests. If no exact managed release matches, do not substitute a newer feed.
+Follow [save a feed for offline use](user/packages.md#save-a-feed-for-offline-use) for the managed download command. The tool writes a `feed/` subdirectory and checks the read-only firmware marker, board, target, architecture, complete kernel package version, public-key fingerprint and asset digests. If no exact managed release matches, do not substitute a newer feed.
 
 ### Legacy releases and local feeds
 

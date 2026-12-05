@@ -13,7 +13,7 @@ This project supports **JIDU6111 only**. Check the model printed on the router b
 | Hardware | Specification |
 | --- | --- |
 | Router | JioRouter AX6000 JIDU6111 |
-| Platform | Qualcomm IPQ9554 (IPQ9574-family OpenWrt target), QCN9074 5 GHz radio |
+| Platform | Qualcomm IPQ9554 SoC, QCN9074 5 GHz radio |
 | RAM | 512 MiB |
 | Storage | 256 MB SPI NAND (nominal) |
 | Ethernet / USB | 1 WAN + 4 LAN Gigabit ports; USB 3.0 |
@@ -45,7 +45,7 @@ Check the [release and image selection guide](docs/user/installation.md#2-select
 
 - OpenWrt and LuCI, wired/wireless networking, firewall, DHCP and DNS.
 - USB storage and Android tethering drivers, network diagnostics and downstream Qualcomm fixes.
-- Current managed configuration: zram compressed swap and both radio profiles. Legacy Stable does not include all these additions.
+- Current managed configuration: zram compressed swap in the base image and both radio profiles. Legacy Stable includes zram only in its optional package feed and has one radio profile.
 
 Check the selected release notes and package manifest for the actual included software.
 

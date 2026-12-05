@@ -1,5 +1,7 @@
 # Optional DNS enforcement: setup and recovery
 
+<a id="optional-dns-enforcement-recovery"></a>
+
 [User recovery](../../docs/user/recovery.md#dns-service-recovery) · [Supplements](../../docs/supplements.md)
 
 ## Purpose and provisioning
