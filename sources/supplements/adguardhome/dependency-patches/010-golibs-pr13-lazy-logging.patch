@@ -1,0 +1,179 @@
+diff --git a/logutil/slogutil/slogutil.go b/logutil/slogutil/slogutil.go
+index e4cca82a8ae23cfe1a1e0a836ee7603c26f7bdb5..b0bb937acca332152b81c0a28e6ec93fc5530ea1 100644
+--- a/logutil/slogutil/slogutil.go
++++ b/logutil/slogutil/slogutil.go
+@@ -6,6 +6,7 @@ import (
+ 	"bytes"
+ 	"cmp"
+ 	"context"
++	"fmt"
+ 	"io"
+ 	"log"
+ 	"log/slog"
+@@ -161,8 +162,13 @@ func RemoveTime(groups []string, a slog.Attr) (res slog.Attr) {
+ 	return a
+ }
+ 
+-// PrintStack logs the stacktrace into l on the given level.
++// PrintStack logs the stacktrace into l on the given level.  It doesn't collect
++// the stacktrace if l doesn't log lvl.
+ func PrintStack(ctx context.Context, l *slog.Logger, lvl slog.Level) {
++	if !l.Enabled(ctx, lvl) {
++		return
++	}
++
+ 	stack := bytes.Split(debug.Stack(), []byte{'\n'})
+ 	for i, line := range stack {
+ 		line = bytes.TrimSpace(line)
+@@ -173,8 +179,12 @@ func PrintStack(ctx context.Context, l *slog.Logger, lvl slog.Level) {
+ }
+ 
+ // PrintLines splits s and logs the lines to l using the given level, including
+-// empty lines.
++// empty lines.  It doesn't split s if l doesn't log lvl.
+ func PrintLines(ctx context.Context, l *slog.Logger, lvl slog.Level, msg, s string) {
++	if !l.Enabled(ctx, lvl) {
++		return
++	}
++
+ 	lines := strings.Split(s, "\n")
+ 	for i, line := range lines {
+ 		l.Log(ctx, lvl, msg, "line_num", i+1, "line", line)
+@@ -182,14 +192,35 @@ func PrintLines(ctx context.Context, l *slog.Logger, lvl slog.Level, msg, s stri
+ }
+ 
+ // PrintByteLines splits b and logs the lines to l using the given level,
+-// including empty lines.
++// including empty lines.  It doesn't split b if l doesn't log lvl.
+ func PrintByteLines(ctx context.Context, l *slog.Logger, lvl slog.Level, msg string, b []byte) {
++	if !l.Enabled(ctx, lvl) {
++		return
++	}
++
+ 	lines := bytes.Split(b, []byte{'\n'})
+ 	for i, line := range lines {
+ 		l.Log(ctx, lvl, msg, "line_num", i+1, "line", line)
+ 	}
+ }
+ 
++// PrintStringerLines is like [PrintLines], but it calls s.String only if l
++// logs lvl, so callers don't pay for formatting values that are expensive to
++// format, such as DNS messages, when the level is disabled.  s must not be nil.
++func PrintStringerLines(
++	ctx context.Context,
++	l *slog.Logger,
++	lvl slog.Level,
++	msg string,
++	s fmt.Stringer,
++) {
++	if !l.Enabled(ctx, lvl) {
++		return
++	}
++
++	PrintLines(ctx, l, lvl, msg, s.String())
++}
++
+ // bufferedTextHandler is a combination of one bytes buffer and a text handler
+ // that writes to it.
+ type bufferedTextHandler struct {
+diff --git a/logutil/slogutil/slogutil_example_test.go b/logutil/slogutil/slogutil_example_test.go
+index ccc39d3849ac33eaf567d9b0244f730e4d4f9ed6..c21ffe87f2b1c28caf6ec8c503cdfe3acde1e85e 100644
+--- a/logutil/slogutil/slogutil_example_test.go
++++ b/logutil/slogutil/slogutil_example_test.go
+@@ -6,6 +6,7 @@ import (
+ 	"os"
+ 
+ 	"github.com/AdguardTeam/golibs/logutil/slogutil"
++	"github.com/AdguardTeam/golibs/testutil/fakefmt"
+ )
+ 
+ func ExampleNew_default() {
+@@ -94,6 +95,25 @@ This is a very long text with many lines.`
+ 	// INFO my text line_num=3 line="This is a very long text with many lines."
+ }
+ 
++func ExamplePrintStringerLines() {
++	l := slogutil.New(nil)
++
++	stringer := fakefmt.NewStringer()
++	stringer.OnString = func() (s string) {
++		return "first line\nsecond line"
++	}
++
++	ctx := context.Background()
++	slogutil.PrintStringerLines(ctx, l, slog.LevelInfo, "my value", stringer)
++
++	// String is not called, because the level is disabled.
++	slogutil.PrintStringerLines(ctx, l, slog.LevelDebug, "my value", fakefmt.NewStringer())
++
++	// Output:
++	// INFO my value line_num=1 line="first line"
++	// INFO my value line_num=2 line="second line"
++}
++
+ func ExampleNew_trace() {
+ 	l := slogutil.New(&slogutil.Config{
+ 		Format: slogutil.FormatText,
+diff --git a/logutil/slogutil/slogutil_test.go b/logutil/slogutil/slogutil_test.go
+index 3895e4bb47ee071e604ab0fe7cc5419f7bd01e0d..22305c30e1976b1ece191deb04b72072d77eae2d 100644
+--- a/logutil/slogutil/slogutil_test.go
++++ b/logutil/slogutil/slogutil_test.go
+@@ -1 +1,58 @@
+ package slogutil_test
++
++import (
++	"context"
++	"io"
++	"log/slog"
++	"testing"
++
++	"github.com/AdguardTeam/golibs/logutil/slogutil"
++	"github.com/AdguardTeam/golibs/testutil/fakefmt"
++	"github.com/stretchr/testify/assert"
++)
++
++func TestPrint_disabledLevel(t *testing.T) {
++	const N = 1_000
++
++	l := slogutil.New(&slogutil.Config{
++		Output: io.Discard,
++		Level:  slog.LevelInfo,
++	})
++
++	ctx := context.Background()
++
++	const (
++		lvl = slog.LevelDebug
++		msg = "test message"
++	)
++
++	text := "line 1\nline 2\nline 3"
++	textBytes := []byte(text)
++
++	// The stringer panics if String is called.
++	stringer := fakefmt.NewStringer()
++
++	testCases := []struct {
++		f    func()
++		name string
++	}{{
++		f:    func() { slogutil.PrintLines(ctx, l, lvl, msg, text) },
++		name: "PrintLines",
++	}, {
++		f:    func() { slogutil.PrintByteLines(ctx, l, lvl, msg, textBytes) },
++		name: "PrintByteLines",
++	}, {
++		f:    func() { slogutil.PrintStack(ctx, l, lvl) },
++		name: "PrintStack",
++	}, {
++		f:    func() { slogutil.PrintStringerLines(ctx, l, lvl, msg, stringer) },
++		name: "PrintStringerLines",
++	}}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			got := testing.AllocsPerRun(N, tc.f)
++			assert.Zero(t, got)
++		})
++	}
++}

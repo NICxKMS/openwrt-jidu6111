@@ -1,0 +1,145 @@
+--- a/internal/filtering/filtering.go
++++ b/internal/filtering/filtering.go
+@@ -284,6 +284,11 @@
+ 	// import cycle into account.
+ 	applyClientFiltering func(clientID string, cliAddr netip.Addr, setts *Settings)
+ 
++	// initMu serializes engine construction and shutdown.  Acquire it
++	// before engineLock; DNS readers only take engineLock.
++	initMu sync.Mutex
++	closed bool
++
+ 	engineLock sync.RWMutex
+ 
+ 	// confMu protects conf.
+@@ -395,14 +400,23 @@
+ 
+ // Close - close the object
+ func (d *DNSFilter) Close() {
++	d.initMu.Lock()
++	defer d.initMu.Unlock()
++	if d.closed {
++		return
++	}
++	d.closed = true
++
+ 	d.engineLock.Lock()
+ 	defer d.engineLock.Unlock()
+ 
+ 	if d.done != nil {
+-		d.done <- struct{}{}
++		close(d.done)
+ 	}
+ 
+ 	d.reset(context.TODO())
++	d.rulesStorage, d.rulesStorageAllow = nil, nil
++	d.filteringEngine, d.filteringEngineAllow = nil, nil
+ }
+ 
+ func (d *DNSFilter) reset(ctx context.Context) {
+@@ -675,6 +689,14 @@
+ 
+ func newRuleStorage(filters []Filter) (rs *filterlist.RuleStorage, err error) {
+ 	lists := make([]filterlist.Interface, 0, len(filters))
++	// A storage owns its lists only after successful construction.
++	defer func() {
++		if err != nil {
++			for _, l := range lists {
++				_ = l.Close()
++			}
++		}
++	}()
+ 	for _, f := range filters {
+ 		var rl filterlist.Interface
+ 		var skip bool
+@@ -747,6 +769,12 @@
+ 
+ // Initialize urlfilter objects.
+ func (d *DNSFilter) initFiltering(ctx context.Context, allowFilters, blockFilters []Filter) (err error) {
++	d.initMu.Lock()
++	defer d.initMu.Unlock()
++	if d.closed {
++		return errors.Error("filtering engine is closed")
++	}
++
+ 	rulesStorage, err := newRuleStorage(blockFilters)
+ 	if err != nil {
+ 		return err
+@@ -754,7 +782,9 @@
+ 
+ 	rulesStorageAllow, err := newRuleStorage(allowFilters)
+ 	if err != nil {
+-		return err
++		// No new engine was published.  Keep the old engines and close the
++		// unpublished block storage instead of leaking its file descriptors.
++		return errors.WithDeferred(err, rulesStorage.Close())
+ 	}
+ 
+ 	filteringEngine := urlfilter.NewDNSEngine(rulesStorage)
+--- /dev/null
++++ b/internal/filtering/openwrt_rebuild_internal_test.go
+@@ -0,0 +1,64 @@
++package filtering
++
++import (
++	"context"
++	"os"
++	"path/filepath"
++	"runtime"
++	"sync"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestOpenWrtRebuildFailurePreservesOldEngine(t *testing.T) {
++	d := newDNSFilter(t)
++	t.Cleanup(d.Close)
++	ctx := context.Background()
++	old := []Filter{{ID: 1, Data: []byte("||old.example^")}}
++	require.NoError(t, d.initFiltering(ctx, nil, old))
++	engine := d.filteringEngine
++	path := filepath.Join(t.TempDir(), "candidate.txt")
++	require.NoError(t, os.WriteFile(path, []byte("||new.example^\n"), 0600))
++	block := []Filter{{ID: 2, FilePath: path}}
++	allow := []Filter{{ID: 3, Data: []byte("||one.example^")}, {ID: 3, Data: []byte("||two.example^")}}
++	require.Error(t, d.initFiltering(ctx, allow, block))
++	require.Same(t, engine, d.filteringEngine)
++	_, ok := d.filteringEngine.Match("old.example")
++	require.True(t, ok)
++
++	// Failed construction must not retain the uniquely named file.
++	if runtime.GOOS == "linux" {
++		entries, err := os.ReadDir("/proc/self/fd")
++		require.NoError(t, err)
++		for _, entry := range entries {
++			target, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
++			if linkErr == nil {
++				require.NotEqual(t, path, target)
++			}
++		}
++	}
++}
++
++func TestOpenWrtRebuildClose(t *testing.T) {
++	d := newDNSFilter(t)
++	ctx := context.Background()
++	filters := []Filter{{ID: 1, Data: []byte("||example.org^")}}
++	require.NoError(t, d.initFiltering(ctx, nil, filters))
++	var wg sync.WaitGroup
++	for range 4 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for range 5 {
++				_ = d.initFiltering(ctx, nil, filters)
++			}
++		}()
++	}
++	d.Close()
++	wg.Wait()
++	d.Close()
++	require.Error(t, d.initFiltering(ctx, nil, filters))
++	require.Nil(t, d.filteringEngine)
++	require.Nil(t, d.rulesStorage)
++}

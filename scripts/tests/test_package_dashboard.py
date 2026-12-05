@@ -105,6 +105,56 @@ class PackageDashboardTests(unittest.TestCase):
         self.plan += "(5/5) Installing libc (1)\n"
         self.assertEqual(self.dashboard.review({"names": ["htop", "nano"]})[0], 422)
 
+    def test_explicit_engine_switch_both_directions(self):
+        for old, new, action in (("1.0.1-r3", "1.0.1-r4", "Upgrading"),
+                                  ("1.0.1-r4", "1.0.1-r3", "Downgrading")):
+            with self.subTest(action=action):
+                self.installed["adguardhome"] = {"version": old}
+                self.available["adguardhome"] = {"version": new, "installed-size": 50}
+                self.dashboard.engine_switch_pair = (old, new, action)
+                self.comparison = "<" if action == "Upgrading" else ">"
+                self.plan = f"(1/1) {action} adguardhome ({old} -> {new})\n"
+                self.dashboard.sync()
+                entry = next(p for p in self.dashboard.catalog()["packages"]
+                             if p["name"] == "adguardhome")
+                self.assertTrue(entry["engine_switch_available"])
+                self.assertFalse(entry["update_available"])
+                self.assertEqual(self.dashboard.review({"names": ["adguardhome"], "upgrade": True})[0], 400)
+                status, body = self.dashboard.review({"names": ["adguardhome"], "engine_switch": True})
+                self.assertEqual(status, 200)
+                self.assertTrue(body["engine_switch"])
+                self.assertEqual(body["changes"][0]["action"], action)
+                self.assertEqual(self.remote_calls[-1][-1], "adguardhome=" + new)
+                self.assertIn("--simulate", self.remote_calls[-1])
+
+    def test_engine_switch_refuses_unrelated_actions_and_wrong_versions(self):
+        self.installed["adguardhome"] = {"version": "1.0.1-r4"}
+        self.available["adguardhome"] = {"version": "1.0.1-r3", "installed-size": 50}
+        self.dashboard.engine_switch_pair = ("1.0.1-r4", "1.0.1-r3", "Downgrading")
+        self.comparison = ">"
+        for plan in (
+            "(1/2) Downgrading adguardhome (1.0.1-r4 -> 1.0.1-r3)\n(2/2) Installing htop (1.0-r1)\n",
+            "(1/1) Downgrading adguardhome (1.0.1-r5 -> 1.0.1-r3)\n",
+            "(1/1) Downgrading adguardhome (1.0.1-r4 -> 1.0.1-r2)\n",
+            "(1/1) Upgrading adguardhome (1.0.1-r4 -> 1.0.1-r3)\n",
+        ):
+            with self.subTest(plan=plan):
+                self.plan = plan
+                self.assertEqual(self.dashboard.review({"names": ["adguardhome"], "engine_switch": True})[0], 422)
+                self.assertIsNone(self.dashboard.preview)
+        self.assertEqual(self.dashboard.review({"names": ["adguardhome", "htop"], "engine_switch": True})[0], 400)
+        self.dashboard.engine_switch_pair = None
+        self.assertEqual(self.dashboard.review({"names": ["adguardhome"], "engine_switch": True})[0], 400)
+
+    def test_engine_changes_require_explicit_selection(self):
+        self.dashboard.explicit_packages = frozenset({"adguardhome"})
+        self.available["adguardhome"] = {"version": "1.0.1-r4", "installed-size": 1}
+        self.free = 101
+        self.plan = "(1/2) Installing htop (1.0-r1)\n(2/2) Installing adguardhome (1.0.1-r4)\n"
+        self.assertEqual(self.dashboard.review({"names": ["htop"]})[0], 422)
+        self.assertIsNone(self.dashboard.preview)
+        self.assertEqual(self.dashboard.review({"names": ["htop", "adguardhome"]})[0], 200)
+
     def test_rejects_preview_when_package_will_not_fit(self):
         self.free = 99
         status, body = self.dashboard.review({"names": ["htop"]})

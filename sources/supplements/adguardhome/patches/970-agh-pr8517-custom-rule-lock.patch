@@ -1,0 +1,88 @@
+diff --git a/internal/filtering/http.go b/internal/filtering/http.go
+index a7ffd462e51676020f43c037e9b5ec5b6109e7ac..b2eb7ebe59c89bfd3145e816653141667ac3c71f 100644
+--- a/internal/filtering/http.go
++++ b/internal/filtering/http.go
+@@ -358,7 +358,10 @@ func (d *DNSFilter) handleFilteringSetRules(w http.ResponseWriter, r *http.Reque
+ 		return
+ 	}
+ 
++	d.conf.filtersMu.Lock()
+ 	d.conf.UserRules = req.Rules
++	d.conf.filtersMu.Unlock()
++
+ 	d.conf.ConfModifier.Apply(ctx)
+ 	d.EnableFilters(true)
+ }
+diff --git a/internal/filtering/http_internal_test.go b/internal/filtering/http_internal_test.go
+index f6e82ae7159c89848cb2f9e371f5e76a9cd3d5eb..8446c591282fe787e0cfcf31c8b60de3e86aea38 100644
+--- a/internal/filtering/http_internal_test.go
++++ b/internal/filtering/http_internal_test.go
+@@ -8,7 +8,9 @@ import (
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"net/netip"
++	"runtime"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+ 
+@@ -20,6 +22,58 @@ import (
+ 	"github.com/stretchr/testify/require"
+ )
+ 
++func TestDNSFilter_handleFilteringSetRulesConcurrent(t *testing.T) {
++	confModifier := &aghtest.ConfigModifier{
++		OnApply: func(_ context.Context) {},
++	}
++	d, err := New(&Config{
++		Logger:       testLogger,
++		ConfModifier: confModifier,
++		DataDir:      t.TempDir(),
++	}, nil)
++	require.NoError(t, err)
++	t.Cleanup(d.Close)
++
++	// Avoid starting background work while allowing EnableFilters to enqueue
++	// its asynchronous update.
++	d.filtersInitializerChan = make(chan filtersInitializerParams, 1)
++
++	const iterations = 1_000
++
++	start := make(chan struct{})
++	wg := &sync.WaitGroup{}
++	wg.Add(2)
++
++	go func() {
++		defer wg.Done()
++		<-start
++
++		for range iterations {
++			r := httptest.NewRequest(
++				http.MethodPost,
++				"http://example.org/control/filtering/set_rules",
++				strings.NewReader(`{"rules":["||example.org^"]}`),
++			)
++
++			d.handleFilteringSetRules(httptest.NewRecorder(), r)
++			runtime.Gosched()
++		}
++	}()
++
++	go func() {
++		defer wg.Done()
++		<-start
++
++		for range iterations {
++			d.EnableFilters(true)
++			runtime.Gosched()
++		}
++	}()
++
++	close(start)
++	wg.Wait()
++}
++
+ func TestDNSFilter_handleFilteringSetURL(t *testing.T) {
+ 	filtersDir := t.TempDir()
+ 

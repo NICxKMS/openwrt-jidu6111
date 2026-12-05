@@ -1,0 +1,83 @@
+diff --git a/filterlist/rulescanner.go b/filterlist/rulescanner.go
+index fa42296226949e116fe627948cd76b68e6b32df9..a79c4bd49bcbf53ba733fe4402ff3fae5cd1d0d9 100644
+--- a/filterlist/rulescanner.go
++++ b/filterlist/rulescanner.go
+@@ -70,20 +70,39 @@ func (s *RuleScanner) Rule() (r rules.Rule, idx int64) {
+ func (s *RuleScanner) readNextLine() (line string, idx int64, err error) {
+ 	lineIndex := s.currentPos
+ 
+-	for {
+-		var bytes []byte
+-		bytes, err = s.reader.ReadBytes('\n')
+-		if len(bytes) > 0 {
+-			s.currentPos += int64(len(bytes))
++	chunk, err := s.reader.ReadSlice('\n')
++	if err != bufio.ErrBufferFull {
++		if err != nil && err != io.EOF {
++			return "", lineIndex, err
++		}
++
++		if len(chunk) > 0 {
++			s.currentPos += int64(len(chunk))
+ 
+-			return string(bytes), lineIndex, nil
++			return string(chunk), lineIndex, nil
+ 		}
+ 
+-		// TODO(d.kolyshev):  Do not overwrite error?
+ 		if err != nil {
+ 			return "", lineIndex, io.EOF
+ 		}
++
++		return "", lineIndex, nil
++	}
++
++	full := make([]byte, len(chunk), len(chunk)*2)
++	copy(full, chunk)
++	for err == bufio.ErrBufferFull {
++		chunk, err = s.reader.ReadSlice('\n')
++		full = append(full, chunk...)
++	}
++
++	if err != nil && err != io.EOF {
++		return "", lineIndex, err
+ 	}
++
++	s.currentPos += int64(len(full))
++
++	return string(full), lineIndex, nil
+ }
+ 
+ // isIgnored checks if the rule should be ignored by this scanner.
+diff --git a/filterlist/rulescanner_test.go b/filterlist/rulescanner_test.go
+index ab493d74d3122a370fd2c3b92e069981da240fe6..23bd9bf0e82154d16ef288a4ddf6370687d9c3dc 100644
+--- a/filterlist/rulescanner_test.go
++++ b/filterlist/rulescanner_test.go
+@@ -58,6 +58,27 @@ func TestRuleScanner_fileReader(t *testing.T) {
+ 	assert.False(t, scanner.Scan())
+ }
+ 
++func TestRuleScanner_longLine(t *testing.T) {
++	t.Parallel()
++
++	longRule := "||" + strings.Repeat("a", 5000) + ".example^"
++	nextRule := "||next.example^"
++	r := strings.NewReader(longRule + "\n" + nextRule)
++	scanner := filterlist.NewRuleScanner(r, uftest.ListID1, false)
++
++	require.True(t, scanner.Scan())
++	f, idx := scanner.Rule()
++	assert.Equal(t, longRule, f.Text())
++	assert.Equal(t, int64(0), idx)
++
++	require.True(t, scanner.Scan())
++	f, idx = scanner.Rule()
++	assert.Equal(t, nextRule, f.Text())
++	assert.Equal(t, int64(len(longRule)+1), idx)
++
++	assert.False(t, scanner.Scan())
++}
++
+ func BenchmarkRuleScanner_Scan(b *testing.B) {
+ 	r := strings.NewReader(testRuleText)
+ 	s := filterlist.NewRuleScanner(r, uftest.ListID1, false)

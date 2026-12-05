@@ -1,0 +1,3578 @@
+diff --git a/dnsengine.go b/dnsengine.go
+index ea42ba8e74f696b676023efefb2fb4d38646e48d..bb16805c607f40b9281273d847f083caba17d426 100644
+--- a/dnsengine.go
++++ b/dnsengine.go
+@@ -1,9 +1,12 @@
+ package urlfilter
+ 
+ import (
++	"bytes"
++
+ 	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/syncutil"
+ 	"github.com/AdguardTeam/urlfilter/filterlist"
++	"github.com/AdguardTeam/urlfilter/internal/lookup"
+ 	"github.com/AdguardTeam/urlfilter/rules"
+ )
+ 
+@@ -12,9 +15,22 @@ import (
+ // First, it looks over network rules and returns first rule found.
+ // Then, if nothing found, it looks up the host rules.
+ type DNSEngine struct {
+-	// ruleIndex is a map for hosts mapped to the list of rule indexes.
++	// ruleIndex is a fallback map for host rules not stored in hostDomains
++	// (e.g. lines with inline comments or exceeding index limits).
+ 	ruleIndex map[string][]filterlist.StorageID
+ 
++	// hostDomains indexes exact-match host rules ("example.com",
++	// "0.0.0.0 example.com") in a compact pointer-free hash table.
++	hostDomains *lookup.SimpleDomainIndex
++
++	// simpleDomains indexes pure domain rules ("||domain^", "@@||domain^") in a
++	// compact pointer-free hash table.
++	simpleDomains *lookup.SimpleDomainIndex
++
++	// simpleIDsPool reuses candidate StorageID slices for simpleDomains
++	// lookups.
++	simpleIDsPool *syncutil.Pool[[]filterlist.StorageID]
++
+ 	// networkEngine is the network engine constructed from the network rules.
+ 	networkEngine *NetworkEngine
+ 
+@@ -31,29 +47,60 @@ type DNSEngine struct {
+ 	rulesCount uint64
+ }
+ 
+-// bytesPerRuleEst is the estimate of how many bytes a single rule generally
+-// takes.  It is based on the AdGuard Base DNS list.
+-const bytesPerRuleEst = 64
+-
+ // NewDNSEngine parses the specified filter lists and returns a *DNSEngine built
+ // from them.  s must not be nil.
+ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
+-	numRulesEst := s.SizeEstimate() / bytesPerRuleEst
+-
+ 	e = &DNSEngine{
+-		rulesStorage: s,
+-		ruleIndex:    make(map[string][]filterlist.StorageID, numRulesEst),
+-		rulesCount:   0,
+-		reqPool:      syncutil.NewPool(func() (v *rules.Request) { return &rules.Request{} }),
+-		rulesPool:    syncutil.NewSlicePool[*rules.HostRule](1),
++		rulesStorage:  s,
++		simpleIDsPool: syncutil.NewSlicePool[filterlist.StorageID](1),
++		rulesCount:    0,
++		reqPool:       syncutil.NewPool(func() (v *rules.Request) { return &rules.Request{} }),
++		rulesPool:     syncutil.NewSlicePool[*rules.HostRule](1),
++	}
++
++	// Pass 1: count simple domain rules and host rule hostnames without
++	// allocating so both indexes are allocated once at their exact final size.
++	simpleCount, hostCount := s.NewRuleStorageScanner().CountFastDomains()
++	listCount := s.ListCount()
++	maxListSize := s.MaxListSizeEstimate()
++	if simpleCount > 0 {
++		e.simpleDomains = lookup.NewSimpleDomainIndex(simpleCount, listCount, maxListSize)
++	}
++	if hostCount > 0 {
++		e.hostDomains = lookup.NewSimpleDomainIndex(hostCount, listCount, maxListSize)
+ 	}
+ 
+ 	netEng := NewNetworkEngineSkipStorageScan(s)
+ 	set := container.NewMapSet[string]()
+ 
+ 	scanner := s.NewRuleStorageScanner()
+-	for scanner.Scan() {
+-		f, id := scanner.Rule()
++	for {
++		dom, hostLine, f, listID, ruleIdx, ok := scanner.ScanFast()
++		if !ok {
++			break
++		}
++
++		if dom != nil {
++			if e.simpleDomains != nil && e.simpleDomains.AddBytes(dom, listID, ruleIdx) {
++				e.rulesCount++
++
++				continue
++			}
++
++			// Fallback if ruleIdx, list count, or capacity exceeds
++			// SimpleDomainIndex limits.
++			var err error
++			f, err = s.RetrieveRule(filterlist.NewStorageID(listID, ruleIdx))
++			if err != nil || f == nil {
++				continue
++			}
++		} else if hostLine != nil {
++			e.addHostLine(hostLine, listID, ruleIdx)
++
++			continue
++		}
++
++		id := filterlist.NewStorageID(listID, ruleIdx)
+ 		switch f := f.(type) {
+ 		case *rules.HostRule:
+ 			e.addRule(f, id)
+@@ -97,7 +144,14 @@ func (e *DNSEngine) getRequestFromPool(dReq *DNSRequest) (req *rules.Request) {
+ 	req.DNSType = dReq.DNSType
+ 	req.IsAnswer = dReq.Answer
+ 
+-	rules.FillRequestForHostname(req, dReq.Hostname)
++	urlStr := "http://" + dReq.Hostname
++	req.URL = urlStr
++	req.URLLowerCase = urlStr
++	req.Hostname = dReq.Hostname
++	req.Domain = ""
++	req.RequestType = rules.TypeDocument
++	req.ThirdParty = false
++	req.IsHostnameRequest = true
+ 
+ 	return req
+ }
+@@ -118,15 +172,46 @@ func (e *DNSEngine) MatchRequestInto(req *DNSRequest, res *DNSResult) (matched b
+ 		return false
+ 	}
+ 
+-	r := e.getRequestFromPool(req)
+-	defer e.reqPool.Put(r)
++	var idsPtr *[]filterlist.StorageID
++	var simpleIDs []filterlist.StorageID
++	if e.simpleDomains != nil {
++		idsPtr = e.simpleIDsPool.Get()
++		*idsPtr = e.simpleDomains.AppendMatching((*idsPtr)[:0], req.Hostname)
++		simpleIDs = *idsPtr
++	}
++
++	if len(simpleIDs) > 0 || e.networkEngine.RulesCount() > 0 {
++		r := e.getRequestFromPool(req)
++		defer e.reqPool.Put(r)
+ 
+-	res.NetworkRules = e.networkEngine.AppendAllMatching(res.NetworkRules, r)
+-	resultRule := rules.GetDNSBasicRule(res.NetworkRules)
+-	if resultRule != nil {
+-		res.NetworkRule = resultRule
++		for _, id := range simpleIDs {
++			nr := e.rulesStorage.RetrieveNetworkRule(id)
++			if nr != nil && nr.Match(r) {
++				res.NetworkRules = append(res.NetworkRules, nr)
++			}
++		}
++
++		if idsPtr != nil {
++			e.simpleIDsPool.Put(idsPtr)
++			idsPtr = nil
++		}
++
++		if e.networkEngine.RulesCount() > 0 {
++			res.NetworkRules = e.networkEngine.AppendAllMatching(res.NetworkRules, r)
++		}
+ 
+-		return true
++		resultRule := rules.GetDNSBasicRule(res.NetworkRules)
++		if resultRule != nil {
++			res.NetworkRule = resultRule
++
++			return true
++		}
++	} else if idsPtr != nil {
++		e.simpleIDsPool.Put(idsPtr)
++	}
++
++	if e.hostDomains == nil && len(e.ruleIndex) == 0 {
++		return false
+ 	}
+ 
+ 	hostRulesPtr := e.rulesPool.Get()
+@@ -164,16 +249,65 @@ func (e *DNSEngine) appendFromIndex(
+ ) (res []*rules.HostRule) {
+ 	res = matching
+ 
+-	ids := e.ruleIndex[hostname]
+-	for _, id := range ids {
+-		res = append(res, e.rulesStorage.RetrieveHostRule(id))
++	if e.hostDomains != nil {
++		idsPtr := e.simpleIDsPool.Get()
++		defer e.simpleIDsPool.Put(idsPtr)
++
++		*idsPtr = e.hostDomains.AppendExactMatching((*idsPtr)[:0], hostname)
++		for _, id := range *idsPtr {
++			hr := e.rulesStorage.RetrieveHostRule(id)
++			if hr != nil && hr.Match(hostname) {
++				res = append(res, hr)
++			}
++		}
++	}
++
++	if len(e.ruleIndex) > 0 {
++		for _, id := range e.ruleIndex[hostname] {
++			if hr := e.rulesStorage.RetrieveHostRule(id); hr != nil {
++				res = append(res, hr)
++			}
++		}
+ 	}
+ 
+ 	return res
+ }
+ 
+-// addRule adds rule to the index
++// addHostLine indexes all whitespace-separated hostnames from a fast-path host
++// rule line into hostDomains, falling back to ruleIndex per hostname if needed.
++func (e *DNSEngine) addHostLine(hostLine []byte, listID rules.ListID, ruleIdx int64) {
++	id := filterlist.NewStorageID(listID, ruleIdx)
++	for len(hostLine) > 0 {
++		sep := bytes.IndexAny(hostLine, " \t")
++		var tok []byte
++		if sep < 0 {
++			tok = hostLine
++			hostLine = nil
++		} else {
++			tok = hostLine[:sep]
++			hostLine = bytes.TrimLeft(hostLine[sep+1:], " \t")
++		}
++
++		if e.hostDomains != nil && e.hostDomains.AddBytes(tok, listID, ruleIdx) {
++			continue
++		}
++
++		if e.ruleIndex == nil {
++			e.ruleIndex = map[string][]filterlist.StorageID{}
++		}
++		key := string(tok)
++		e.ruleIndex[key] = append(e.ruleIndex[key], id)
++	}
++
++	e.rulesCount++
++}
++
++// addRule adds rule to the index.
+ func (e *DNSEngine) addRule(hostRule *rules.HostRule, id filterlist.StorageID) {
++	if e.ruleIndex == nil {
++		e.ruleIndex = map[string][]filterlist.StorageID{}
++	}
++
+ 	for _, hostname := range hostRule.Hostnames {
+ 		e.ruleIndex[hostname] = append(e.ruleIndex[hostname], id)
+ 	}
+diff --git a/dnsengine_test.go b/dnsengine_test.go
+index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..11ee375e079f7dd3a8c77fb9f6c063aec5fb8a44 100644
+--- a/dnsengine_test.go
++++ b/dnsengine_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"regexp"
+ 	"runtime"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 
+ 	"github.com/AdguardTeam/golibs/container"
+@@ -147,6 +148,92 @@ func TestMultipleIPPerHost(t *testing.T) {
+ 	require.Equal(t, 2, len(res.HostRulesV4))
+ }
+ 
++func TestDNSEngine_hostRulesFastPath(t *testing.T) {
++	t.Parallel()
++
++	text := strings.Join([]string{
++		"# comment line",
++		"bare.example.org",
++		"0.0.0.0 multi1.example.org multi2.example.org",
++		"127.0.0.1 CaseSensitive.Test",
++		"0.0.0.0 commented.example.org # inline comment",
++		"||simple.example.org^",
++	}, "\n")
++
++	ruleStorage := newTestRuleStorage(t, uftest.ListID1, text)
++	dnsEngine := urlfilter.NewDNSEngine(ruleStorage)
++
++	assert.Equal(t, uint64(5), dnsEngine.RulesCount())
++
++	res, ok := dnsEngine.Match("bare.example.org")
++	require.True(t, ok)
++	require.Len(t, res.HostRulesV4, 1)
++	assert.Equal(t, netip.IPv4Unspecified(), res.HostRulesV4[0].IP)
++
++	// Subdomain does not match exact host rule.
++	_, ok = dnsEngine.Match("sub.bare.example.org")
++	assert.False(t, ok)
++
++	for _, host := range []string{"multi1.example.org", "multi2.example.org"} {
++		res, ok = dnsEngine.Match(host)
++		require.True(t, ok)
++		require.Len(t, res.HostRulesV4, 1)
++	}
++
++	// Host rules remain case-sensitive.
++	_, ok = dnsEngine.Match("CaseSensitive.Test")
++	assert.True(t, ok)
++	_, ok = dnsEngine.Match("casesensitive.test")
++	assert.False(t, ok)
++
++	// Inline-commented host line still matches via fallback ruleIndex.
++	res, ok = dnsEngine.Match("commented.example.org")
++	require.True(t, ok)
++	require.Len(t, res.HostRulesV4, 1)
++}
++
++func TestDNSEngine_concurrentMatch(t *testing.T) {
++	t.Parallel()
++
++	text := strings.Join([]string{
++		"||blocked.example.org^",
++		"@@||allowed.blocked.example.org^",
++		"bare-host.example.org",
++		"0.0.0.0 ip-host.example.org",
++		"/^139\\.45\\.197\\.2(4[0-9]|5[0-4]):/",
++	}, "\n")
++
++	ruleStorage := newTestRuleStorage(t, uftest.ListID1, text)
++	dnsEngine := urlfilter.NewDNSEngine(ruleStorage)
++
++	domains := []string{
++		"blocked.example.org",
++		"sub.blocked.example.org",
++		"allowed.blocked.example.org",
++		"bare-host.example.org",
++		"ip-host.example.org",
++		"unmatched.example.net",
++	}
++
++	var wg sync.WaitGroup
++	for range 8 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			req := &urlfilter.DNSRequest{}
++			res := &urlfilter.DNSResult{}
++			for range 200 {
++				for _, d := range domains {
++					req.Hostname = d
++					res.Reset()
++					_ = dnsEngine.MatchRequestInto(req, res)
++				}
++			}
++		}()
++	}
++	wg.Wait()
++}
++
+ func TestClientTags(t *testing.T) {
+ 	t.Parallel()
+ 
+diff --git a/filterlist/file.go b/filterlist/file.go
+index 605bdb58b450cfd3b99b83ae78bf7409aa14d7e9..cdbff17f51174155d32a42f73a7f8fce5841f9e1 100644
+--- a/filterlist/file.go
++++ b/filterlist/file.go
+@@ -136,21 +136,27 @@ func (f *File) readLine(offset int64) (line string, err error) {
+ 	bufPtr := f.bytesPool.Get()
+ 	defer f.bytesPool.Put(bufPtr)
+ 
+-	var n int
++	buf := *bufPtr
+ 	var read int
+ 	for {
+-		n, err = f.file.ReadAt((*bufPtr)[read:], offset+int64(n))
+-		if n == 0 {
+-			return string(*bufPtr), err
++		if read == len(buf) {
++			grown := make([]byte, len(buf)*2)
++			copy(grown, buf)
++			buf = grown
+ 		}
+ 
+-		idx := bytes.IndexByte((*bufPtr)[read:read+n], '\n')
+-		if idx == -1 {
+-			read += n
++		var n int
++		n, err = f.file.ReadAt(buf[read:], offset+int64(read))
++		if n > 0 {
++			if idx := bytes.IndexByte(buf[read:read+n], '\n'); idx != -1 {
++				return string(buf[:read+idx]), nil
++			}
+ 
+-			continue
++			read += n
+ 		}
+ 
+-		return string((*bufPtr)[:read+idx]), nil
++		if err != nil {
++			return string(buf[:read]), err
++		}
+ 	}
+ }
+diff --git a/filterlist/file_test.go b/filterlist/file_test.go
+index b124c1902bb7dc5bcc57a83d8ea17db1ad2d67e1..ec58de8207b062db1a406846b41f979fc10ec0c2 100644
+--- a/filterlist/file_test.go
++++ b/filterlist/file_test.go
+@@ -1,7 +1,9 @@
+ package filterlist_test
+ 
+ import (
++	"os"
+ 	"path/filepath"
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/AdguardTeam/golibs/testutil"
+@@ -62,6 +64,34 @@ func TestFile_RuleListScanner(t *testing.T) {
+ 	assert.Equal(t, uftest.ListID1, f.GetFilterListID())
+ }
+ 
++func TestFile_RetrieveRule_longAndEOF(t *testing.T) {
++	t.Parallel()
++
++	// Build a rule longer than the 4 KiB read buffer followed by a final rule
++	// with no trailing newline.
++	longRule := "||" + strings.Repeat("a", 5000) + ".example^"
++	eofRule := "||eof.example^"
++	content := longRule + "\n" + eofRule
++
++	p := filepath.Join(t.TempDir(), "rules.txt")
++	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
++
++	fl, err := filterlist.NewFile(&filterlist.FileConfig{
++		Path: p,
++		ID:   uftest.ListID1,
++	})
++	require.NoError(t, err)
++	testutil.CleanupAndRequireSuccess(t, fl.Close)
++
++	r1, err := fl.RetrieveRule(0)
++	require.NoError(t, err)
++	assert.Equal(t, longRule, r1.Text())
++
++	r2, err := fl.RetrieveRule(int64(len(longRule) + 1))
++	require.NoError(t, err)
++	assert.Equal(t, eofRule, r2.Text())
++}
++
+ func BenchmarkFile_RetrieveRule(b *testing.B) {
+ 	conf := &filterlist.FileConfig{
+ 		Path: testFileRuleList,
+diff --git a/filterlist/rulescanner.go b/filterlist/rulescanner.go
+index fa42296226949e116fe627948cd76b68e6b32df9..ae6f5bb83a044479d3c092b8410fc2b590db6968 100644
+--- a/filterlist/rulescanner.go
++++ b/filterlist/rulescanner.go
+@@ -2,8 +2,11 @@ package filterlist
+ 
+ import (
+ 	"bufio"
++	"bytes"
+ 	"io"
++	"net/netip"
+ 
++	"github.com/AdguardTeam/urlfilter/internal/ufnet"
+ 	"github.com/AdguardTeam/urlfilter/rules"
+ )
+ 
+@@ -65,25 +68,240 @@ func (s *RuleScanner) Rule() (r rules.Rule, idx int64) {
+ 	return s.currentRule, s.currentRuleIndex
+ }
+ 
+-// readNextLine reads the next line and returns it and the index of the
+-// beginning of the string.
+-func (s *RuleScanner) readNextLine() (line string, idx int64, err error) {
+-	lineIndex := s.currentPos
++// CountFastDomains scans s to EOF and returns the number of pure simple domain
++// rules ("||domain^" / "@@||domain^") and fast-path host rule hostnames without
++// allocating rules.
++func (s *RuleScanner) CountFastDomains() (simpleCount, hostCount int) {
++	for {
++		chunk, _, err := s.readNextLineBytes()
++		if err != nil {
++			return simpleCount, hostCount
++		}
++
++		trimmed := bytes.TrimSpace(chunk)
++		if len(trimmed) == 0 || trimmed[0] == '!' || trimmed[0] == '#' {
++			continue
++		}
++
++		if trimmed[0] == '#' {
++			// Skip non-cosmetic '#' comment lines without allocating a string.
++			if len(trimmed) == 1 {
++				continue
++			}
++			switch trimmed[1] {
++			case '#', '@', '?', '$', '%':
++			default:
++				continue
++			}
++		}
+ 
++		if _, ok := parseSimpleDomainRuleBytes(trimmed); ok {
++			simpleCount++
++
++			continue
++		}
++
++		if hosts, ok := parseHostRuleBytes(trimmed); ok {
++			hostCount += countHostTokens(hosts)
++		}
++	}
++}
++
++// ScanFast advances s to the next rule, returning either a zero-allocation
++// simple pure-domain slice (for "||domain^" or "@@||domain^" lines), a
++// zero-allocation hostnames slice (for bare-domain or "IP host..." lines), or a
++// parsed [rules.Rule].  The returned byte slices are only valid until the next
++// scan call.
++func (s *RuleScanner) ScanFast() (
++	simpleDomain []byte,
++	hostLine []byte,
++	rule rules.Rule,
++	listID rules.ListID,
++	idx int64,
++	ok bool,
++) {
+ 	for {
+-		var bytes []byte
+-		bytes, err = s.reader.ReadBytes('\n')
+-		if len(bytes) > 0 {
+-			s.currentPos += int64(len(bytes))
++		chunk, lineIdx, err := s.readNextLineBytes()
++		if err != nil {
++			return nil, nil, nil, 0, 0, false
++		}
++
++		trimmed := bytes.TrimSpace(chunk)
++		if len(trimmed) == 0 || trimmed[0] == '!' {
++			continue
++		}
++
++		if trimmed[0] == '#' {
++			// Skip non-cosmetic '#' comment lines without allocating a string.
++			if len(trimmed) == 1 {
++				continue
++			}
++			switch trimmed[1] {
++			case '#', '@', '?', '$', '%':
++			default:
++				continue
++			}
++		}
++
++		if dom, isSimple := parseSimpleDomainRuleBytes(trimmed); isSimple {
++			return dom, nil, nil, s.listID, lineIdx, true
++		}
++
++		if hosts, isHost := parseHostRuleBytes(trimmed); isHost {
++			return nil, hosts, nil, s.listID, lineIdx, true
++		}
++
++		r, parseErr := rules.NewRule(string(trimmed), s.listID)
++		if r != nil && parseErr == nil && !s.isIgnored(r) {
++			return nil, nil, r, s.listID, lineIdx, true
++		}
++	}
++}
++
++// parseHostRuleBytes checks whether line is a fast-path host rule (either a
++// bare domain or "IP host1 [host2 ...]" with no '#' or '$' characters) and
++// returns the whitespace-separated hostname tokens without allocating.
++func parseHostRuleBytes(line []byte) (hosts []byte, ok bool) {
++	if bytes.IndexByte(line, '#') >= 0 || bytes.IndexByte(line, '$') >= 0 {
++		return nil, false
++	}
++
++	sep := bytes.IndexAny(line, " \t")
++	if sep < 0 {
++		if ufnet.IsDomainNameBytes(line) {
++			return line, true
++		}
++
++		return nil, false
++	}
++
++	c0 := line[0]
++	isIPStart := (c0 >= '0' && c0 <= '9') ||
++		(c0 >= 'a' && c0 <= 'f') ||
++		(c0 >= 'A' && c0 <= 'F') ||
++		c0 == ':'
++	if !isIPStart {
++		return nil, false
++	}
++
++	if _, err := netip.ParseAddr(string(line[:sep])); err != nil {
++		return nil, false
++	}
++
++	rest := bytes.TrimLeft(line[sep+1:], " \t")
++	if len(rest) == 0 {
++		return nil, false
++	}
++
++	return rest, true
++}
++
++func countHostTokens(hosts []byte) (n int) {
++	for len(hosts) > 0 {
++		sep := bytes.IndexAny(hosts, " \t")
++		n++
++		if sep < 0 {
++			break
++		}
++
++		hosts = bytes.TrimLeft(hosts[sep+1:], " \t")
++	}
++
++	return n
++}
++
++// readNextLineBytes reads the next line using ReadSlice to avoid allocating a
++// byte slice copy on the common path.
++func (s *RuleScanner) readNextLineBytes() (chunk []byte, idx int64, err error) {
++	lineIndex := s.currentPos
+ 
+-			return string(bytes), lineIndex, nil
++	chunk, err = s.reader.ReadSlice('\n')
++	if err != bufio.ErrBufferFull {
++		if err != nil && err != io.EOF {
++			return nil, lineIndex, err
++		}
++
++		if len(chunk) > 0 {
++			s.currentPos += int64(len(chunk))
++
++			return chunk, lineIndex, nil
+ 		}
+ 
+-		// TODO(d.kolyshev):  Do not overwrite error?
+ 		if err != nil {
+-			return "", lineIndex, io.EOF
++			return nil, lineIndex, io.EOF
+ 		}
++
++		return nil, lineIndex, nil
++	}
++
++	full := make([]byte, len(chunk), len(chunk)*2)
++	copy(full, chunk)
++	for err == bufio.ErrBufferFull {
++		chunk, err = s.reader.ReadSlice('\n')
++		full = append(full, chunk...)
+ 	}
++
++	if err != nil && err != io.EOF {
++		return nil, lineIndex, err
++	}
++
++	s.currentPos += int64(len(full))
++
++	return full, lineIndex, nil
++}
++
++// parseSimpleDomainRuleBytes checks whether line is a pure domain rule of the
++// form "||<domain>^" or "@@||<domain>^" containing only ASCII domain characters
++// and at least one dot.
++func parseSimpleDomainRuleBytes(line []byte) (domain []byte, ok bool) {
++	// Optional allowlist prefix: "@@".
++	b, _ := bytes.CutPrefix(line, []byte("@@"))
++
++	// Required domain-anchor prefix: "||".
++	b, ok = bytes.CutPrefix(b, []byte("||"))
++	if !ok {
++		return nil, false
++	}
++
++	// Required separator suffix: "^".
++	b, ok = bytes.CutSuffix(b, []byte("^"))
++	if !ok || len(b) == 0 {
++		return nil, false
++	}
++
++	hasDot := false
++	for _, c := range b {
++		if c == '.' {
++			hasDot = true
++
++			continue
++		}
++
++		isValid := (c >= 'a' && c <= 'z') ||
++			(c >= 'A' && c <= 'Z') ||
++			(c >= '0' && c <= '9') ||
++			c == '-' || c == '_'
++		if !isValid {
++			return nil, false
++		}
++	}
++
++	if !hasDot {
++		return nil, false
++	}
++
++	return b, true
++}
++
++// readNextLine reads the next line and returns it and the index of the
++// beginning of the string.
++func (s *RuleScanner) readNextLine() (line string, idx int64, err error) {
++	chunk, idx, err := s.readNextLineBytes()
++	if err != nil {
++		return "", idx, err
++	}
++
++	return string(chunk), idx, nil
+ }
+ 
+ // isIgnored checks if the rule should be ignored by this scanner.
+diff --git a/filterlist/rulescanner_test.go b/filterlist/rulescanner_test.go
+index ab493d74d3122a370fd2c3b92e069981da240fe6..d8bf6bce9050aa0c7ea45d84d6dc85bccef2c79d 100644
+--- a/filterlist/rulescanner_test.go
++++ b/filterlist/rulescanner_test.go
+@@ -58,6 +58,74 @@ func TestRuleScanner_fileReader(t *testing.T) {
+ 	assert.False(t, scanner.Scan())
+ }
+ 
++func TestRuleScanner_longLine(t *testing.T) {
++	t.Parallel()
++
++	longRule := "||" + strings.Repeat("a", 5000) + ".example^"
++	nextRule := "||next.example^"
++	r := strings.NewReader(longRule + "\n" + nextRule)
++	scanner := filterlist.NewRuleScanner(r, uftest.ListID1, false)
++
++	require.True(t, scanner.Scan())
++	f, idx := scanner.Rule()
++	assert.Equal(t, longRule, f.Text())
++	assert.Equal(t, int64(0), idx)
++
++	require.True(t, scanner.Scan())
++	f, idx = scanner.Rule()
++	assert.Equal(t, nextRule, f.Text())
++	assert.Equal(t, int64(len(longRule)+1), idx)
++
++	assert.False(t, scanner.Scan())
++}
++
++func TestRuleScanner_ScanFast(t *testing.T) {
++	t.Parallel()
++
++	content := strings.Join([]string{
++		"! comment",
++		"# hash comment",
++		"  ||simple.example^  ",
++		"@@||allow.example^",
++		"bare.example.org",
++		"0.0.0.0 host1.example host2.example",
++		"0.0.0.0 inline.example # comment",
++		"||unsupported.example^$all",
++		"example.org##.ad",
++		"||modifier.example^$important",
++	}, "\n")
++
++	countScanner := filterlist.NewRuleScanner(strings.NewReader(content), uftest.ListID1, true)
++	simpleCount, hostCount := countScanner.CountFastDomains()
++	assert.Equal(t, 2, simpleCount)
++	assert.Equal(t, 3, hostCount)
++
++	s := filterlist.NewRuleScanner(strings.NewReader(content), uftest.ListID1, true)
++
++	var simpleDomains []string
++	var hostLines []string
++	var parsedRules []string
++	for {
++		dom, hostLine, r, listID, _, ok := s.ScanFast()
++		if !ok {
++			break
++		}
++		assert.Equal(t, uftest.ListID1, listID)
++		switch {
++		case dom != nil:
++			simpleDomains = append(simpleDomains, string(dom))
++		case hostLine != nil:
++			hostLines = append(hostLines, string(hostLine))
++		default:
++			parsedRules = append(parsedRules, r.Text())
++		}
++	}
++
++	assert.Equal(t, []string{"simple.example", "allow.example"}, simpleDomains)
++	assert.Equal(t, []string{"bare.example.org", "host1.example host2.example"}, hostLines)
++	assert.Equal(t, []string{"0.0.0.0 inline.example # comment", "||modifier.example^$important"}, parsedRules)
++}
++
+ func BenchmarkRuleScanner_Scan(b *testing.B) {
+ 	r := strings.NewReader(testRuleText)
+ 	s := filterlist.NewRuleScanner(r, uftest.ListID1, false)
+diff --git a/filterlist/rulestorage.go b/filterlist/rulestorage.go
+index 391436f5a17ef853be2df6ea27d415152f36b29f..c9adfdbeea9619851e26d827f2afcde553eb991c 100644
+--- a/filterlist/rulestorage.go
++++ b/filterlist/rulestorage.go
+@@ -4,6 +4,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/AdguardTeam/golibs/errors"
+ 	"github.com/AdguardTeam/golibs/logutil/slogutil"
+@@ -11,6 +12,154 @@ import (
+ 	"github.com/c2h5oh/datasize"
+ )
+ 
++// DefaultRuleCacheSize is the default maximum number of parsed rules retained
++// in [RuleStorage.cache].  Bounding the cache prevents unbounded heap growth
++// over long uptimes while keeping hot rules in memory.
++const DefaultRuleCacheSize = 16384
++
++const (
++	// ruleCacheWays is the associativity of each set in [ruleCache].
++	ruleCacheWays    = 8
++	ruleCacheWayMask = ruleCacheWays - 1
++
++	// maxRuleCacheSets caps the number of 8-way sets to prevent int overflow on
++	// 32-bit platforms (1<<20 sets = 8,388,608 entries).
++	maxRuleCacheSets = 1 << 20
++
++	ruleCacheHashMul1 = uint64(0x9e3779b97f4a7c15)
++	ruleCacheHashMul2 = uint64(0xbf58476d1ce4e5b9)
++)
++
++// ruleCacheSet is an 8-way set-associative CLOCK cache set with its own lock
++// so concurrent lookups across different sets do not contend.
++type ruleCacheSet struct {
++	ids     [ruleCacheWays]StorageID
++	rules   [ruleCacheWays]rules.Rule
++	visited [ruleCacheWays]atomic.Bool
++	mu      sync.RWMutex
++	hand    uint8
++}
++
++// ruleCache is a bounded, concurrency-safe 8-way set-associative CLOCK cache
++// mapping [StorageID] to parsed [rules.Rule] values without a Go map.
++type ruleCache struct {
++	sets     atomic.Pointer[[]ruleCacheSet]
++	initOnce sync.Once
++	mask     uint64
++	numSets  int
++}
++
++// newRuleCache creates a bounded 8-way set-associative rule cache sized to at
++// least capacity entries (rounded up to a power-of-2 number of 8-way sets).
++// Returns nil if capacity <= 0.
++func newRuleCache(capacity int) (c *ruleCache) {
++	if capacity <= 0 {
++		return nil
++	}
++
++	numSets := 1
++	for numSets < maxRuleCacheSets && numSets*ruleCacheWays < capacity {
++		numSets <<= 1
++	}
++
++	// #nosec G115 -- numSets is a positive power of two >= 1.
++	return &ruleCache{
++		mask:    uint64(numSets - 1),
++		numSets: numSets,
++	}
++}
++
++func (c *ruleCache) ensureSets() (sets []ruleCacheSet) {
++	if ptr := c.sets.Load(); ptr != nil {
++		return *ptr
++	}
++
++	c.initOnce.Do(func() {
++		s := make([]ruleCacheSet, c.numSets)
++		c.sets.Store(&s)
++	})
++
++	return *c.sets.Load()
++}
++
++func hashStorageID(id StorageID) (h uint64) {
++	// #nosec G115 -- Mixing bits of non-negative ruleIdx for hash distribution.
++	h = uint64(id.listID)*ruleCacheHashMul1 ^ uint64(id.ruleIdx)*ruleCacheHashMul2
++	h ^= h >> 33
++
++	return h
++}
++
++// load returns the cached rule for id, if present.
++func (c *ruleCache) load(id StorageID) (r rules.Rule, ok bool) {
++	ptr := c.sets.Load()
++	if ptr == nil {
++		return nil, false
++	}
++
++	set := &(*ptr)[hashStorageID(id)&c.mask]
++	set.mu.RLock()
++	for i := range ruleCacheWays {
++		if set.ids[i] == id && set.rules[i] != nil {
++			r = set.rules[i]
++			if !set.visited[i].Load() {
++				set.visited[i].Store(true)
++			}
++			set.mu.RUnlock()
++
++			return r, true
++		}
++	}
++	set.mu.RUnlock()
++
++	return nil, false
++}
++
++// store inserts r under id, evicting an unvisited entry in its set if full.
++func (c *ruleCache) store(id StorageID, r rules.Rule) {
++	sets := c.ensureSets()
++	set := &sets[hashStorageID(id)&c.mask]
++
++	set.mu.Lock()
++	emptyIdx := -1
++	for i := range ruleCacheWays {
++		if set.rules[i] == nil {
++			if emptyIdx < 0 {
++				emptyIdx = i
++			}
++
++			continue
++		}
++
++		if set.ids[i] == id {
++			set.rules[i] = r
++			set.visited[i].Store(true)
++			set.mu.Unlock()
++
++			return
++		}
++	}
++
++	if emptyIdx >= 0 {
++		set.ids[emptyIdx] = id
++		set.rules[emptyIdx] = r
++		set.visited[emptyIdx].Store(true)
++		set.mu.Unlock()
++
++		return
++	}
++
++	for set.visited[set.hand].Swap(false) {
++		set.hand = (set.hand + 1) & ruleCacheWayMask
++	}
++
++	set.ids[set.hand] = id
++	set.rules[set.hand] = r
++	set.visited[set.hand].Store(true)
++	set.hand = (set.hand + 1) & ruleCacheWayMask
++	set.mu.Unlock()
++}
++
+ // RuleStorage is an abstraction that combines several rule lists.  It can be
+ // scanned using a [RuleStorageScanner], and also it allows retrieving rules by
+ // its index.
+@@ -23,11 +172,8 @@ import (
+ // [RuleStorage.RetrieveRule]) only when there's a chance that it's needed.
+ type RuleStorage struct {
+ 	// cache with the rules which were retrieved.  The key is the storage index
+-	// and the value is the rule.  cache can be nil only in tests.
+-	//
+-	// TODO(a.garipov):  Use a type-generic map when one is added and is as
+-	// performant.
+-	cache *sync.Map
++	// and the value is the rule.  cache is nil when caching is disabled.
++	cache *ruleCache
+ 
+ 	// listIdxByListID is the index of lists by their indexes in
+ 	// [RuleStorage.lists].
+@@ -41,9 +187,31 @@ type RuleStorage struct {
+ 	sizeEst datasize.ByteSize
+ }
+ 
++// RuleStorageConfig is the configuration for [NewRuleStorageWithConfig].
++type RuleStorageConfig struct {
++	// Lists is the slice of rule lists managed by the storage.
++	Lists []Interface
++
++	// CacheSize is the approximate maximum number of parsed rules retained in
++	// the internal 8-way set-associative CLOCK cache (rounded up to a
++	// power-of-2 number of 8-way sets, capped at 8,388,608 entries).  Zero uses
++	// [DefaultRuleCacheSize]; a negative value disables caching.
++	CacheSize int
++}
++
+ // NewRuleStorage creates a new instance of the [*RuleStorage] and validates the
+ // list of rules specified.
+ func NewRuleStorage(lists []Interface) (s *RuleStorage, err error) {
++	return NewRuleStorageWithConfig(&RuleStorageConfig{
++		Lists:     lists,
++		CacheSize: DefaultRuleCacheSize,
++	})
++}
++
++// NewRuleStorageWithConfig creates a new [*RuleStorage] from conf.  conf must
++// not be nil.
++func NewRuleStorageWithConfig(conf *RuleStorageConfig) (s *RuleStorage, err error) {
++	lists := conf.Lists
+ 	var sizeEst datasize.ByteSize
+ 	index := make(map[rules.ListID]uint64, len(lists))
+ 	for i, l := range lists {
+@@ -57,8 +225,13 @@ func NewRuleStorage(lists []Interface) (s *RuleStorage, err error) {
+ 		sizeEst += l.SizeEstimate()
+ 	}
+ 
++	cacheSize := conf.CacheSize
++	if cacheSize == 0 {
++		cacheSize = DefaultRuleCacheSize
++	}
++
+ 	return &RuleStorage{
+-		cache:           &sync.Map{},
++		cache:           newRuleCache(cacheSize),
+ 		listIdxByListID: index,
+ 		lists:           lists,
+ 		sizeEst:         sizeEst,
+@@ -83,9 +256,10 @@ func (s *RuleStorage) NewRuleStorageScanner() (sc *RuleStorageScanner) {
+ // ID as received from the scanner.
+ func (s *RuleStorage) RetrieveRule(id StorageID) (r rules.Rule, err error) {
+ 	if s.cache != nil {
+-		ruleVal, ok := s.cache.Load(id)
++		var ok bool
++		r, ok = s.cache.load(id)
+ 		if ok {
+-			return ruleVal.(rules.Rule), nil
++			return r, nil
+ 		}
+ 	}
+ 
+@@ -96,8 +270,8 @@ func (s *RuleStorage) RetrieveRule(id StorageID) (r rules.Rule, err error) {
+ 
+ 	list := s.lists[listIdx]
+ 	r, err = list.RetrieveRule(id.ruleIdx)
+-	if r != nil && s.cache != nil {
+-		s.cache.Store(id, r)
++	if err == nil && r != nil && s.cache != nil {
++		s.cache.store(id, r)
+ 	}
+ 
+ 	return r, err
+@@ -148,6 +322,23 @@ func (s *RuleStorage) SizeEstimate() (est datasize.ByteSize) {
+ 	return s.sizeEst
+ }
+ 
++// ListCount returns the number of rule lists in the storage.
++func (s *RuleStorage) ListCount() (n int) {
++	return len(s.lists)
++}
++
++// MaxListSizeEstimate returns the maximum size estimate among all rule lists in
++// the storage.
++func (s *RuleStorage) MaxListSizeEstimate() (est datasize.ByteSize) {
++	for _, l := range s.lists {
++		if lEst := l.SizeEstimate(); lEst > est {
++			est = lEst
++		}
++	}
++
++	return est
++}
++
+ // Close closes the storage instance.
+ func (s *RuleStorage) Close() (err error) {
+ 	if len(s.lists) == 0 {
+diff --git a/filterlist/rulestorage_test.go b/filterlist/rulestorage_test.go
+index 4b6ee5d926ac20f703738d3d2513480ccf3a301b..8f147267c09d0b3d31ca40cd37befb027f05648c 100644
+--- a/filterlist/rulestorage_test.go
++++ b/filterlist/rulestorage_test.go
+@@ -1,6 +1,7 @@
+ package filterlist_test
+ 
+ import (
++	"sync"
+ 	"testing"
+ 
+ 	"github.com/AdguardTeam/golibs/testutil"
+@@ -117,6 +118,92 @@ func TestRuleStorage_invalid(t *testing.T) {
+ 	testutil.AssertErrorMsg(t, `at index 1: id: duplicated value: 1`, err)
+ }
+ 
++func TestRuleStorage_boundedCache(t *testing.T) {
++	t.Parallel()
++
++	// Build a list with more rules than the configured cache size to exercise
++	// 8-way set-associative CLOCK eviction and concurrent retrieval under -race.
++	const numRules = 2000
++	var b []byte
++	for i := range numRules {
++		b = append(b, "||domain"...)
++		b = append(b, byte('a'+i%26), byte('a'+(i/26)%26), byte('a'+(i/676)%26))
++		b = append(b, ".example^\n"...)
++	}
++
++	l := filterlist.NewBytes(&filterlist.BytesConfig{
++		RulesText: b,
++		ID:        uftest.ListID1,
++	})
++	storage, err := filterlist.NewRuleStorageWithConfig(&filterlist.RuleStorageConfig{
++		Lists:     []filterlist.Interface{l},
++		CacheSize: 256,
++	})
++	require.NoError(t, err)
++
++	var ids []filterlist.StorageID
++	var wantText []string
++	sc := storage.NewRuleStorageScanner()
++	for sc.Scan() {
++		r, id := sc.Rule()
++		ids = append(ids, id)
++		wantText = append(wantText, r.Text())
++	}
++	require.Len(t, ids, numRules)
++
++	// Retrieve every rule concurrently across multiple goroutines to exercise
++	// CLOCK eviction and concurrent load/store under -race, verifying exact
++	// rule identity (zero false positives).
++	var wg sync.WaitGroup
++	for g := range 4 {
++		wg.Add(1)
++		go func(offset int) {
++			defer wg.Done()
++
++			for i := range len(ids) {
++				idx := (i + offset*500) % len(ids)
++				r, retrieveErr := storage.RetrieveRule(ids[idx])
++				if assert.NoError(t, retrieveErr) && assert.NotNil(t, r) {
++					assert.Equal(t, wantText[idx], r.Text())
++				}
++			}
++		}(g)
++	}
++	wg.Wait()
++
++	// Zero StorageID (listID=0, ruleIdx=0) must not collide with empty slots.
++	zeroList := filterlist.NewString(&filterlist.StringConfig{
++		RulesText: "||zero.example^\n",
++		ID:        rules.ListID(0),
++	})
++	zeroStorage, err := filterlist.NewRuleStorageWithConfig(&filterlist.RuleStorageConfig{
++		Lists:     []filterlist.Interface{zeroList},
++		CacheSize: 0, // default size
++	})
++	require.NoError(t, err)
++	zeroID := filterlist.NewStorageID(rules.ListID(0), 0)
++	r, err := zeroStorage.RetrieveRule(zeroID)
++	require.NoError(t, err)
++	require.NotNil(t, r)
++	assert.Equal(t, "||zero.example^", r.Text())
++	// Second retrieval exercises cache hit on StorageID{0, 0}.
++	r, err = zeroStorage.RetrieveRule(zeroID)
++	require.NoError(t, err)
++	require.NotNil(t, r)
++	assert.Equal(t, "||zero.example^", r.Text())
++
++	// Negative CacheSize disables caching while still retrieving rules cleanly.
++	noCache, err := filterlist.NewRuleStorageWithConfig(&filterlist.RuleStorageConfig{
++		Lists:     []filterlist.Interface{l},
++		CacheSize: -1,
++	})
++	require.NoError(t, err)
++	r, err = noCache.RetrieveRule(ids[0])
++	require.NoError(t, err)
++	require.NotNil(t, r)
++	assert.Equal(t, wantText[0], r.Text())
++}
++
+ func BenchmarkStorage_RetrieveRule(b *testing.B) {
+ 	l1 := filterlist.NewString(&filterlist.StringConfig{
+ 		RulesText: testRuleText,
+diff --git a/filterlist/rulestoragescanner.go b/filterlist/rulestoragescanner.go
+index a3816f8c8af982eff33f0900fe406dc2ab93f5d9..560d8f0d1ec7c1be70098217b8002a0c7817caed 100644
+--- a/filterlist/rulestoragescanner.go
++++ b/filterlist/rulestoragescanner.go
+@@ -59,3 +59,49 @@ func (s *RuleStorageScanner) Rule() (r rules.Rule, id StorageID) {
+ 
+ 	return f, NewStorageID(rules.ListID(f.GetFilterListID()), idx)
+ }
++
++// CountFastDomains counts pure simple domain rules and fast-path host rule
++// hostnames across all underlying scanners without allocating rules.
++func (s *RuleStorageScanner) CountFastDomains() (simpleCount, hostCount int) {
++	for _, sc := range s.Scanners {
++		scSimple, scHost := sc.CountFastDomains()
++		simpleCount += scSimple
++		hostCount += scHost
++	}
++
++	return simpleCount, hostCount
++}
++
++// ScanFast advances s to the next rule across all underlying scanners using
++// [RuleScanner.ScanFast].
++func (s *RuleStorageScanner) ScanFast() (
++	simpleDomain []byte,
++	hostLine []byte,
++	rule rules.Rule,
++	listID rules.ListID,
++	ruleIdx int64,
++	ok bool,
++) {
++	if len(s.Scanners) == 0 {
++		return nil, nil, nil, 0, 0, false
++	}
++
++	if s.currentScanner == nil {
++		s.currentScannerIdx = 0
++		s.currentScanner = s.Scanners[s.currentScannerIdx]
++	}
++
++	for {
++		simpleDomain, hostLine, rule, listID, ruleIdx, ok = s.currentScanner.ScanFast()
++		if ok {
++			return simpleDomain, hostLine, rule, listID, ruleIdx, true
++		}
++
++		if s.currentScannerIdx == len(s.Scanners)-1 {
++			return nil, nil, nil, 0, 0, false
++		}
++
++		s.currentScannerIdx++
++		s.currentScanner = s.Scanners[s.currentScannerIdx]
++	}
++}
+diff --git a/filterlist/storageid.go b/filterlist/storageid.go
+index 18639c1d129abd0c3de3e6e201295ca47748731d..35e3becf98a5010cd1680da51c5d32dc5f0c1908 100644
+--- a/filterlist/storageid.go
++++ b/filterlist/storageid.go
+@@ -25,6 +25,16 @@ func NewStorageID(listID rules.ListID, ruleIdx int64) (id StorageID) {
+ 	}
+ }
+ 
++// ListID returns the rule-list identifier of id.
++func (id StorageID) ListID() (listID rules.ListID) {
++	return id.listID
++}
++
++// RuleIdx returns the rule-list index of id.
++func (id StorageID) RuleIdx() (ruleIdx int64) {
++	return id.ruleIdx
++}
++
+ // type check
+ var _ encoding.BinaryAppender = StorageID{}
+ 
+diff --git a/internal/lookup/shortcut.go b/internal/lookup/shortcut.go
+index 5121d11f6cc4f4057ca5700eea4a865364ced695..d1e5dedcc2eec327c49c8b7ca8434746d5f42189 100644
+--- a/internal/lookup/shortcut.go
++++ b/internal/lookup/shortcut.go
+@@ -18,8 +18,83 @@ import (
+ // shortcutLength is the fixed length used to form URL "shortcuts".
+ const shortcutLength = 5
+ 
+-// shortcut is a single shortcut.
+-type shortcut string
++// shortcut is a fixed-length 5-byte shortcut packed big-endian into the lower
++// 40 bits of a uint64.  Using uint64 enables Go's mapaccess2_fast64 fast path,
++// keeps the map completely pointer-free (noscan), and preserves lexicographical
++// byte ordering under numeric comparison.
++type shortcut uint64
++
++// packShortcut packs 5 bytes from s[i:i+5] big-endian into a [shortcut].
++// Callers must ensure i+shortcutLength <= len(s).
++func packShortcut(s string, i int) (sc shortcut) {
++	return shortcut(uint64(s[i])<<32 |
++		uint64(s[i+1])<<24 |
++		uint64(s[i+2])<<16 |
++		uint64(s[i+3])<<8 |
++		uint64(s[i+4]))
++}
++
++// packShortcutBytes packs a 5-byte slice big-endian into a [shortcut].
++func packShortcutBytes(b []byte) (sc shortcut) {
++	return shortcut(uint64(b[0])<<32 |
++		uint64(b[1])<<24 |
++		uint64(b[2])<<16 |
++		uint64(b[3])<<8 |
++		uint64(b[4]))
++}
++
++// bytes unpacks sc into a 5-byte array.
++func (sc shortcut) bytes() (b [shortcutLength]byte) {
++	// #nosec G115 -- Intentional byte extraction from packed 40-bit value.
++	return [shortcutLength]byte{
++		byte(sc >> 32),
++		byte(sc >> 24),
++		byte(sc >> 16),
++		byte(sc >> 8),
++		byte(sc),
++	}
++}
++
++// Bit-packing layout for entries stored in [ShortcutIndex.shortcuts]:
++//
++//   - Bit 63 == 0 (single inline rule, the common case):
++//     bits 47..62: 16-bit dense index into [ShortcutIndex.listIDs]
++//     bits  0..46: 47-bit non-negative rule offset
++//   - Bit 63 == 1 (multi-rule bucket in [ShortcutIndex.nodes]):
++//     bits 32..62: 31-bit bucket length
++//     bits  0..31: 32-bit 1-based head index into [ShortcutIndex.nodes]
++const (
++	multiEntryFlag = uint64(1) << 63
++
++	ruleIdxBits  = 47
++	ruleIdxMask  = (uint64(1) << ruleIdxBits) - 1
++	listIdxBits  = 16
++	listIdxMask  = (uint64(1) << listIdxBits) - 1
++	maxRuleIdx   = int64(ruleIdxMask)
++	maxListCount = 1 << listIdxBits
++
++	// L1-resident 1 KB (8192-bit) 2-hash Bloom filter to reject non-matching
++	// 5-byte sliding windows before probing idx.shortcuts.  Bypassed when
++	// len(shortcuts) exceeds shortcutBloomMaxKeys to avoid overhead once
++	// saturated on very large NetworkEngine tables.
++	shortcutBloomLog2    = 13
++	shortcutBloomBits    = 1 << shortcutBloomLog2
++	shortcutBloomWords   = shortcutBloomBits / 64
++	shortcutBloomMaxKeys = shortcutBloomBits / 2
++	shortcutHashMul1     = uint64(0x9e3779b97f4a7c15)
++	shortcutHashMul2     = uint64(0xbf58476d1ce4e5b9)
++	shortcutMask         = (uint64(1) << (shortcutLength * 8)) - 1
++)
++
++// shortcutNode is a 12-byte, pointer-free linked-list node stored in
++// [ShortcutIndex.nodes] for shortcuts that map to more than one rule.
++// Splitting the packed 64-bit ID into two uint32 fields keeps the struct
++// 4-byte aligned (12 bytes instead of 16 bytes on 64-bit platforms).
++type shortcutNode struct {
++	idLo uint32
++	idHi uint32
++	next uint32
++}
+ 
+ // ShortcutIndex is an index that relies on the rule shortcuts to quickly find
+ // matching rules:
+@@ -28,7 +103,7 @@ type shortcut string
+ //     characters; this string is the [shortcut].
+ //  2. It uses a sliding window of [shortcutLength] and puts it into its map.
+ //  3. When it matches a request, it takes all substrings of length
+-//     [shortcutsLength] from it and checks if there are any rules in the map.
++//     [shortcutLength] from it and checks if there are any rules in the map.
+ //
+ // NOTE: only the rules with a shortcut are eligible for this index.
+ //
+@@ -37,8 +112,40 @@ type ShortcutIndex struct {
+ 	// shortcutsPool contains slices of shortcuts for reuse.
+ 	shortcutsPool *syncutil.Pool[[]shortcut]
+ 
+-	// shortcuts is the index of a shortcut to its data.
+-	shortcuts map[shortcut][]filterlist.StorageID
++	// shortcuts maps a 5-byte shortcut to either an inline packed StorageID
++	// (when bit 63 is 0) or a (count, head) descriptor into nodes (when bit 63
++	// is 1).  Both key and value are pointer-free so Go's GC marks the map
++	// noscan.
++	shortcuts map[shortcut]uint64
++
++	// nodes is a flat, pointer-free arena of linked-list nodes for shortcuts
++	// that hold more than one rule.
++	nodes []shortcutNode
++
++	// listIDs maps compact 16-bit list indexes back to full [rules.ListID]
++	// values.
++	listIDs []rules.ListID
++
++	// bloom is a 1 KB 2-hash Bloom filter over all keys in shortcuts.
++	bloom [shortcutBloomWords]uint64
++}
++
++func (idx *ShortcutIndex) bloomAdd(sc shortcut) {
++	h1 := (uint64(sc) * shortcutHashMul1) >> (64 - shortcutBloomLog2)
++	h2 := (uint64(sc) * shortcutHashMul2) >> (64 - shortcutBloomLog2)
++	idx.bloom[h1>>6] |= 1 << (h1 & 63)
++	idx.bloom[h2>>6] |= 1 << (h2 & 63)
++}
++
++func (idx *ShortcutIndex) bloomMayContain(sc shortcut) (ok bool) {
++	h1 := (uint64(sc) * shortcutHashMul1) >> (64 - shortcutBloomLog2)
++	if idx.bloom[h1>>6]&(1<<(h1&63)) == 0 {
++		return false
++	}
++
++	h2 := (uint64(sc) * shortcutHashMul2) >> (64 - shortcutBloomLog2)
++
++	return idx.bloom[h2>>6]&(1<<(h2&63)) != 0
+ }
+ 
+ // shortcutsInARuleEst is the estimate for the number of shortcuts in a rule
+@@ -49,8 +156,99 @@ const shortcutsInARuleEst = 16
+ func NewShortcutIndex() (idx *ShortcutIndex) {
+ 	return &ShortcutIndex{
+ 		shortcutsPool: syncutil.NewSlicePool[shortcut](shortcutsInARuleEst),
+-		shortcuts:     map[shortcut][]filterlist.StorageID{},
++		shortcuts:     map[shortcut]uint64{},
++	}
++}
++
++// packID packs id into a 63-bit representation (bit 63 is always 0).
++func (idx *ShortcutIndex) packID(id filterlist.StorageID) (packed uint64, err error) {
++	ruleIdx := id.RuleIdx()
++	if ruleIdx < 0 || ruleIdx > maxRuleIdx {
++		return 0, fmt.Errorf("rule index %d out of range [0, %d]", ruleIdx, maxRuleIdx)
++	}
++
++	listID := id.ListID()
++	listIdx := slices.Index(idx.listIDs, listID)
++	if listIdx < 0 {
++		listIdx = len(idx.listIDs)
++		if listIdx >= maxListCount {
++			return 0, fmt.Errorf("too many distinct list IDs (max %d)", maxListCount)
++		}
++
++		idx.listIDs = append(idx.listIDs, listID)
++	}
++
++	// #nosec G115 -- Bounds are validated above.
++	return (uint64(listIdx) << ruleIdxBits) | uint64(ruleIdx), nil
++}
++
++// unpackID unpacks a 63-bit packed ID back into a [filterlist.StorageID].
++func (idx *ShortcutIndex) unpackID(packed uint64) (id filterlist.StorageID) {
++	listIdx := (packed >> ruleIdxBits) & listIdxMask
++	// #nosec G115 -- ruleIdx fits in 47 bits and is non-negative.
++	ruleIdx := int64(packed & ruleIdxMask)
++
++	return filterlist.NewStorageID(idx.listIDs[listIdx], ruleIdx)
++}
++
++// bucketLen returns the number of rules stored for a map value v.
++func bucketLen(v uint64) (n uint64) {
++	if v&multiEntryFlag == 0 {
++		return 1
+ 	}
++
++	return (v &^ multiEntryFlag) >> 32
++}
++
++// insertPacked inserts packed into the bucket for sc.
++func (idx *ShortcutIndex) insertPacked(sc shortcut, packed uint64) {
++	idx.bloomAdd(sc)
++	v, ok := idx.shortcuts[sc]
++	if !ok {
++		idx.shortcuts[sc] = packed
++
++		return
++	}
++
++	if v&multiEntryFlag == 0 {
++		// Promote inline single entry into a 2-node list in idx.nodes.
++		// #nosec G115 -- Bit-splitting a uint64 into two uint32 halves.
++		idx.nodes = append(idx.nodes, shortcutNode{
++			idLo: uint32(v),
++			idHi: uint32(v >> 32),
++			next: 0,
++		})
++		// #nosec G115 -- Node count is bounded by memory and checked by uint32.
++		firstIdx := uint32(len(idx.nodes))
++
++		// #nosec G115 -- Bit-splitting a uint64 into two uint32 halves.
++		idx.nodes = append(idx.nodes, shortcutNode{
++			idLo: uint32(packed),
++			idHi: uint32(packed >> 32),
++			next: firstIdx,
++		})
++		// #nosec G115 -- Node count is bounded by memory and checked by uint32.
++		headIdx := uint32(len(idx.nodes))
++
++		idx.shortcuts[sc] = multiEntryFlag | (uint64(2) << 32) | uint64(headIdx)
++
++		return
++	}
++
++	count := (v &^ multiEntryFlag) >> 32
++	// #nosec G115 -- Lower 32 bits store the 1-based head index.
++	headIdx := uint32(v)
++
++	// #nosec G115 -- Bit-splitting a uint64 into two uint32 halves.
++	idx.nodes = append(idx.nodes, shortcutNode{
++		idLo: uint32(packed),
++		idHi: uint32(packed >> 32),
++		next: headIdx,
++	})
++	// #nosec G115 -- Node count is bounded by memory and checked by uint32.
++	newHead := uint32(len(idx.nodes))
++
++	idx.shortcuts[sc] = multiEntryFlag | ((count + 1) << 32) | uint64(newHead)
+ }
+ 
+ // Add adds r to the index if r is eligible.  r must not be nil.
+@@ -66,21 +264,25 @@ func (idx *ShortcutIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok
+ 	var minSC shortcut
+ 	minLen := uint64(math.MaxUint64)
+ 	for _, sc := range *shortcutsPtr {
+-		scIDs := idx.shortcuts[sc]
+-
+-		if scIDs == nil {
++		v, exists := idx.shortcuts[sc]
++		if !exists {
+ 			minSC = sc
+ 			break
+ 		}
+ 
+-		lenSCIds := uint64(len(scIDs))
++		lenSCIds := bucketLen(v)
+ 		if lenSCIds < minLen {
+ 			minLen = lenSCIds
+ 			minSC = sc
+ 		}
+ 	}
+ 
+-	idx.shortcuts[minSC] = append(idx.shortcuts[minSC], id)
++	packed, err := idx.packID(id)
++	if err != nil {
++		return false
++	}
++
++	idx.insertPacked(minSC, packed)
+ 
+ 	return true
+ }
+@@ -98,8 +300,9 @@ func appendRuleShortcuts(orig []shortcut, r *rules.NetworkRule) (res []shortcut)
+ 		return res
+ 	}
+ 
+-	for i := range len(r.Shortcut) - shortcutLength {
+-		res = append(res, shortcut(r.Shortcut[i:i+shortcutLength]))
++	s := r.Shortcut
++	for i := range len(s) - shortcutLength + 1 {
++		res = append(res, packShortcut(s, i))
+ 	}
+ 
+ 	return res
+@@ -157,15 +360,32 @@ func (idx *ShortcutIndex) AppendBinary(orig []byte) (res []byte, err error) {
+ 
+ 	res = enc.EncodeMapStart(res, uint64(len(idx.shortcuts)))
+ 	for _, sc := range slices.Sorted(maps.Keys(idx.shortcuts)) {
+-		res = enc.EncodeBytes(res, []byte(sc))
++		scBytes := sc.bytes()
++		res = enc.EncodeBytes(res, scBytes[:])
++
++		v := idx.shortcuts[sc]
++		res = enc.EncodeArrayStart(res, bucketLen(v))
++
++		if v&multiEntryFlag == 0 {
++			res, err = idx.unpackID(v).AppendBinary(res)
++			if err != nil {
++				return res, fmt.Errorf("shortcut %q: encoding id at index 0: %w", scBytes[:], err)
++			}
++
++			continue
++		}
+ 
+-		ids := idx.shortcuts[sc]
+-		res = enc.EncodeArrayStart(res, uint64(len(ids)))
+-		for i, id := range ids {
+-			res, err = id.AppendBinary(res)
++		i := 0
++		// #nosec G115 -- Lower 32 bits store the 1-based head index.
++		for nodeIdx := uint32(v); nodeIdx != 0; i++ {
++			n := idx.nodes[nodeIdx-1]
++			packed := uint64(n.idLo) | (uint64(n.idHi) << 32)
++			res, err = idx.unpackID(packed).AppendBinary(res)
+ 			if err != nil {
+-				return res, fmt.Errorf("shortcut %q: encoding id at index %d: %w", sc, i, err)
++				return res, fmt.Errorf("shortcut %q: encoding id at index %d: %w", scBytes[:], i, err)
+ 			}
++
++			nodeIdx = n.next
+ 		}
+ 	}
+ 
+@@ -179,20 +399,44 @@ func (idx *ShortcutIndex) AppendMatching(
+ 	r *rules.Request,
+ ) (res []filterlist.StorageID) {
+ 	res = orig
++	if len(idx.shortcuts) == 0 {
++		return res
++	}
+ 
+-	l := len(r.URLLowerCase)
++	s := r.URLLowerCase
++	l := len(s)
+ 	if l < shortcutLength {
+ 		return res
+ 	}
+ 
+-	for i := range l - shortcutLength {
+-		sc := shortcut(r.URLLowerCase[i : i+shortcutLength])
+-		ids := idx.shortcuts[sc]
+-		if len(ids) == 0 {
++	useBloom := len(idx.shortcuts) <= shortcutBloomMaxKeys
++	sc := uint64(s[0])<<24 | uint64(s[1])<<16 | uint64(s[2])<<8 | uint64(s[3])
++	for i := shortcutLength - 1; i < l; i++ {
++		sc = ((sc << 8) | uint64(s[i])) & shortcutMask
++		if useBloom && !idx.bloomMayContain(shortcut(sc)) {
++			continue
++		}
++
++		v, ok := idx.shortcuts[shortcut(sc)]
++		if !ok {
++			continue
++		}
++
++		if v&multiEntryFlag == 0 {
++			res = append(res, idx.unpackID(v))
++
+ 			continue
+ 		}
+ 
+-		res = append(res, ids...)
++		start := len(res)
++		// #nosec G115 -- Lower 32 bits store the 1-based head index.
++		for nodeIdx := uint32(v); nodeIdx != 0; {
++			n := idx.nodes[nodeIdx-1]
++			packed := uint64(n.idLo) | (uint64(n.idHi) << 32)
++			res = append(res, idx.unpackID(packed))
++			nodeIdx = n.next
++		}
++		slices.Reverse(res[start:])
+ 	}
+ 
+ 	return res
+@@ -201,6 +445,9 @@ func (idx *ShortcutIndex) AppendMatching(
+ // Reset prepares idx for reuse.
+ func (idx *ShortcutIndex) Reset() {
+ 	clear(idx.shortcuts)
++	clear(idx.bloom[:])
++	idx.nodes = idx.nodes[:0]
++	idx.listIDs = idx.listIDs[:0]
+ }
+ 
+ // type check
+@@ -229,14 +476,56 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
+ 	l, rest := dec.DecodeMapStart(rest)
+ 
+ 	var keyBuffer []byte
+-	idx.shortcuts = make(map[shortcut][]filterlist.StorageID, l)
++	var idsBuf []uint64
++	idx.shortcuts = make(map[shortcut]uint64, l)
++	clear(idx.bloom[:])
++	idx.nodes = idx.nodes[:0]
++	idx.listIDs = idx.listIDs[:0]
++
+ 	for range l {
+ 		keyBuffer, rest = dec.AppendBytes(keyBuffer[:0], rest)
++		if err = dec.Err(); err != nil {
++			return b, err
++		}
++
++		if len(keyBuffer) != shortcutLength {
++			return b, fmt.Errorf("decoding shortcut %q: invalid length %d", keyBuffer, len(keyBuffer))
++		}
++
++		sc := packShortcutBytes(keyBuffer)
+ 
+ 		var idsLen uint64
+ 		idsLen, rest = dec.DecodeArrayStart(rest)
++		if err = dec.Err(); err != nil {
++			return b, err
++		}
++
++		if idsLen == 0 {
++			delete(idx.shortcuts, sc)
++
++			continue
++		}
++
++		if idsLen == 1 {
++			var id filterlist.StorageID
++			rest, err = id.UnmarshalBinaryRest(rest)
++			if err != nil {
++				return b, fmt.Errorf("decoding shortcut %q: id at index 0: %w", keyBuffer, err)
++			}
+ 
+-		ids := make([]filterlist.StorageID, 0, idsLen)
++			var packed uint64
++			packed, err = idx.packID(id)
++			if err != nil {
++				return b, fmt.Errorf("decoding shortcut %q: id at index 0: %w", keyBuffer, err)
++			}
++
++			idx.shortcuts[sc] = packed
++			idx.bloomAdd(sc)
++
++			continue
++		}
++
++		idsBuf = idsBuf[:0]
+ 		for i := range idsLen {
+ 			var id filterlist.StorageID
+ 			rest, err = id.UnmarshalBinaryRest(rest)
+@@ -244,10 +533,21 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
+ 				return b, fmt.Errorf("decoding shortcut %q: id at index %d: %w", keyBuffer, i, err)
+ 			}
+ 
+-			ids = append(ids, id)
++			var packed uint64
++			packed, err = idx.packID(id)
++			if err != nil {
++				return b, fmt.Errorf("decoding shortcut %q: id at index %d: %w", keyBuffer, i, err)
++			}
++
++			idsBuf = append(idsBuf, packed)
+ 		}
+ 
+-		idx.shortcuts[shortcut(keyBuffer)] = ids
++		// Overwrite any prior bucket for duplicate keys, and insert in reverse
++		// so head-to-tail traversal matches the encoded order.
++		delete(idx.shortcuts, sc)
++		for i := len(idsBuf) - 1; i >= 0; i-- {
++			idx.insertPacked(sc, idsBuf[i])
++		}
+ 	}
+ 
+ 	err = dec.Err()
+diff --git a/internal/lookup/shortcut_test.go b/internal/lookup/shortcut_test.go
+index 545c16d07d3baa555dbbd9fd13e80679bedcc0f5..8a7374347d39a4cd71feba7bafe0e4db3bc9cd1f 100644
+--- a/internal/lookup/shortcut_test.go
++++ b/internal/lookup/shortcut_test.go
+@@ -30,6 +30,10 @@ func TestShortcutIndex_Add(t *testing.T) {
+ 		want: assert.False,
+ 		name: "no_shortcuts_url",
+ 		text: testRuleTextNoShortcutsURL,
++	}, {
++		want: assert.True,
++		name: "exact_shortcut_length",
++		text: "||a.com^",
+ 	}, {
+ 		want: assert.True,
+ 		name: "success",
+@@ -160,6 +164,42 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
+ 			assertMatch(t, idx, r, tc.wantID)
+ 		})
+ 	}
++
++	t.Run("multi_rule_fifo_order", func(t *testing.T) {
++		t.Parallel()
++
++		// Two rules sharing the same 6-char shortcut must be returned in FIFO
++		// insertion order both before and after binary round-trip.
++		rulesText := "||abcdef^$script\n||abcdef^$image\n"
++		sMulti := newStorage(t, rulesText)
++		idxMulti := lookup.NewShortcutIndex()
++		loadIndex(t, idxMulti, sMulti)
++
++		r := rules.NewRequestForHostname("abcdef")
++		want := []filterlist.StorageID{
++			filterlist.NewStorageID(1, 0),
++			filterlist.NewStorageID(1, 17),
++		}
++		assert.Equal(t, want, idxMulti.AppendMatching(nil, r))
++
++		data, err := idxMulti.AppendBinary(nil)
++		require.NoError(t, err)
++
++		decoded := lookup.NewShortcutIndex()
++		require.NoError(t, decoded.UnmarshalBinary(data))
++		assert.Equal(t, want, decoded.AppendMatching(nil, r))
++	})
++
++	t.Run("trailing_exact_length", func(t *testing.T) {
++		t.Parallel()
++
++		sExact := newStorage(t, "||a.com^")
++		idxExact := lookup.NewShortcutIndex()
++		loadIndex(t, idxExact, sExact)
++
++		r := rules.NewRequestForHostname("a.com")
++		assertMatch(t, idxExact, r, filterlist.NewStorageID(1, 0))
++	})
+ }
+ 
+ func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
+diff --git a/internal/lookup/simpledomain.go b/internal/lookup/simpledomain.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a936d2716f78e4af89a7c703b0257e2f33384f6
+--- /dev/null
++++ b/internal/lookup/simpledomain.go
+@@ -0,0 +1,378 @@
++package lookup
++
++import (
++	"encoding/binary"
++	"math"
++	"math/bits"
++	"slices"
++	"strings"
++
++	"github.com/AdguardTeam/urlfilter/filterlist"
++	"github.com/AdguardTeam/urlfilter/rules"
++	"github.com/c2h5oh/datasize"
++)
++
++// SimpleDomainIndex is a compact, pointer-free (noscan) open-addressed hash
++// table for pure domain-blocking rules (such as "||example.com^" and
++// "@@||example.com^").
++//
++// It uses a Structure-of-Arrays (SoA) layout with parallel tags ([]uint16) and
++// ruleIdx ([]uint32) slices so misses only touch the dense 2-byte tag array.
++// In compact mode (<=16 lists and <256 MiB per list), the 4-bit list index is
++// packed into the upper bits of ruleIdx (6 bytes/slot).  Otherwise, a parallel
++// slotListIdx ([]uint8) stores the list index (7 bytes/slot).  Callers MUST
++// verify every returned [filterlist.StorageID] against [filterlist.RuleStorage]
++// to guarantee zero false positives and exact rule/list attribution.
++type SimpleDomainIndex struct {
++	// tags stores the 16-bit hash tag for each slot.  0 means empty; tag 0 is
++	// remapped to 1.
++	tags []uint16
++
++	// ruleIdx stores either (listIdx4 << 28) | ruleIdx28 in compact mode
++	// (slotListIdx == nil), or the full uint32 rule byte offset in fallback
++	// mode (slotListIdx != nil).
++	ruleIdx []uint32
++
++	// slotListIdx stores the dense index into listIDs in fallback mode, and is
++	// nil in compact mode.
++	slotListIdx []uint8
++
++	// listIDs maps dense list indexes back to full [rules.ListID] values.
++	listIDs []rules.ListID
++
++	// count is the number of occupied slots.
++	count int
++}
++
++const (
++	simpleDomainInitialCap = 64
++
++	// simpleDomainMaxLoadNum / simpleDomainMaxLoadDen sizes the table at 80%
++	// load (4/5) to keep linear-probing chains short while staying compact.
++	simpleDomainMaxLoadNum = 4
++	simpleDomainMaxLoadDen = 5
++
++	// Compact 6 B/slot mode: 4-bit list index + 28-bit rule offset (< 256 MiB).
++	compactRuleIdxBits          = 28
++	compactMaxRuleOffset        = 1 << compactRuleIdxBits
++	compactRuleIdxMask          = compactMaxRuleOffset - 1
++	compactMaxSimpleDomainLists = 1 << (32 - compactRuleIdxBits)
++
++	// Fallback 7 B/slot mode: 8-bit list index + 32-bit rule offset (< 4 GiB).
++	maxSimpleDomainLists = math.MaxUint8 + 1
++
++	wySecret0 = 0xa0761d6478bd642f
++	wySecret1 = 0xe7037ed1a0b428db
++)
++
++func NewSimpleDomainIndex(
++	expectedCount int,
++	listCount int,
++	maxListSize datasize.ByteSize,
++) (idx *SimpleDomainIndex) {
++	if expectedCount <= 0 {
++		return &SimpleDomainIndex{}
++	}
++
++	// #nosec G115 -- expectedCount is positive.
++	capSlotsU64 := (uint64(expectedCount)*simpleDomainMaxLoadDen + simpleDomainMaxLoadNum - 1) / simpleDomainMaxLoadNum
++	if capSlotsU64 > math.MaxInt {
++		return &SimpleDomainIndex{}
++	}
++
++	capSlots := int(capSlotsU64)
++	if capSlots < simpleDomainInitialCap {
++		capSlots = simpleDomainInitialCap
++	}
++
++	idx = &SimpleDomainIndex{
++		tags:    make([]uint16, capSlots),
++		ruleIdx: make([]uint32, capSlots),
++	}
++
++	if listCount > compactMaxSimpleDomainLists || maxListSize >= datasize.ByteSize(compactMaxRuleOffset) {
++		idx.slotListIdx = make([]uint8, capSlots)
++	}
++
++	return idx
++}
++
++// AddBytes inserts a pure domain rule into idx.  domain must contain ASCII
++// domain bytes (case-insensitive).  If ruleIdx, the distinct list count, or
++// table capacity exceeds the supported limits, AddBytes returns false and the
++// caller should fall back to the general index.
++func (idx *SimpleDomainIndex) AddBytes(
++	domain []byte,
++	listID rules.ListID,
++	ruleIdx int64,
++) (ok bool) {
++	if len(domain) == 0 || ruleIdx < 0 || idx.count+1 >= len(idx.tags) {
++		return false
++	}
++
++	compact := idx.slotListIdx == nil
++	if compact {
++		if ruleIdx > compactRuleIdxMask {
++			return false
++		}
++	} else if ruleIdx > math.MaxUint32 {
++		return false
++	}
++
++	listIdx := slices.Index(idx.listIDs, listID)
++	if listIdx < 0 {
++		maxLists := maxSimpleDomainLists
++		if compact {
++			maxLists = compactMaxSimpleDomainLists
++		}
++		if len(idx.listIDs) >= maxLists {
++			return false
++		}
++
++		listIdx = len(idx.listIDs)
++		idx.listIDs = append(idx.listIDs, listID)
++	}
++
++	hv := hashDomainBytes(domain)
++	tag := hashTag(hv)
++	n := uint64(len(idx.tags))
++	// #nosec G115 -- Lower 32 bits of the 64-bit hash.
++	pos := lemireRange(uint32(hv), n)
++	for idx.tags[pos] != 0 {
++		pos++
++		if pos == n {
++			pos = 0
++		}
++	}
++
++	idx.tags[pos] = tag
++	if compact {
++		// #nosec G115 -- listIdx (< 16) and ruleIdx (< 2^28) are validated above.
++		idx.ruleIdx[pos] = (uint32(listIdx) << compactRuleIdxBits) | uint32(ruleIdx)
++	} else {
++		// #nosec G115 -- ruleIdx (<= MaxUint32) and listIdx (< 256) are validated above.
++		idx.ruleIdx[pos] = uint32(ruleIdx)
++		// #nosec G115 -- listIdx (< 256) is validated above.
++		idx.slotListIdx[pos] = uint8(listIdx)
++	}
++	idx.count++
++
++	return true
++}
++
++// AppendMatching appends candidate [filterlist.StorageID] values matching
++// hostname or any of its parent domains to orig.
++func (idx *SimpleDomainIndex) AppendMatching(
++	orig []filterlist.StorageID,
++	hostname string,
++) (res []filterlist.StorageID) {
++	res = orig
++	n := uint64(len(idx.tags))
++	if n == 0 || hostname == "" {
++		return res
++	}
++
++	tags := idx.tags
++	h := hostname
++	for {
++		hv := hashDomainString(h)
++		tag := hashTag(hv)
++		// #nosec G115 -- Lower 32 bits of the 64-bit hash.
++		pos := lemireRange(uint32(hv), n)
++		for {
++			t := tags[pos]
++			if t == 0 {
++				break
++			}
++
++			if t == tag {
++				res = append(res, idx.storageIDAt(pos))
++			}
++
++			pos++
++			if pos == n {
++				pos = 0
++			}
++		}
++
++		dot := strings.IndexByte(h, '.')
++		if dot < 0 || dot+1 >= len(h) {
++			break
++		}
++
++		h = h[dot+1:]
++	}
++
++	return res
++}
++
++// AppendExactMatching appends candidate [filterlist.StorageID] values matching
++// hostname exactly (without walking parent domains) to orig.
++func (idx *SimpleDomainIndex) AppendExactMatching(
++	orig []filterlist.StorageID,
++	hostname string,
++) (res []filterlist.StorageID) {
++	res = orig
++	n := uint64(len(idx.tags))
++	if n == 0 || hostname == "" {
++		return res
++	}
++
++	hv := hashDomainString(hostname)
++	tag := hashTag(hv)
++	// #nosec G115 -- Lower 32 bits of the 64-bit hash.
++	pos := lemireRange(uint32(hv), n)
++	tags := idx.tags
++	for {
++		t := tags[pos]
++		if t == 0 {
++			break
++		}
++
++		if t == tag {
++			res = append(res, idx.storageIDAt(pos))
++		}
++
++		pos++
++		if pos == n {
++			pos = 0
++		}
++	}
++
++	return res
++}
++
++func (idx *SimpleDomainIndex) storageIDAt(pos uint64) (id filterlist.StorageID) {
++	if idx.slotListIdx == nil {
++		packed := idx.ruleIdx[pos]
++		listID := idx.listIDs[packed>>compactRuleIdxBits]
++
++		return filterlist.NewStorageID(listID, int64(packed&compactRuleIdxMask))
++	}
++
++	listID := idx.listIDs[idx.slotListIdx[pos]]
++
++	return filterlist.NewStorageID(listID, int64(idx.ruleIdx[pos]))
++}
++
++// Len returns the number of rules stored in idx.
++func (idx *SimpleDomainIndex) Len() (n int) {
++	return idx.count
++}
++
++// hashDomainBytes computes a case-insensitive 64-bit wyhash-style hash over
++// ASCII domain bytes without allocating.
++func hashDomainBytes(b []byte) (h uint64) {
++	n := len(b)
++	seed := uint64(wySecret0)
++	var x, y uint64
++
++	switch {
++	case n > 16:
++		p := b
++		for len(p) > 16 {
++			w0 := lowerASCII64(binary.LittleEndian.Uint64(p))
++			w1 := lowerASCII64(binary.LittleEndian.Uint64(p[8:]))
++			seed = wymix(w0^wySecret1, w1^seed)
++			p = p[16:]
++		}
++		x = lowerASCII64(binary.LittleEndian.Uint64(b[n-16:]))
++		y = lowerASCII64(binary.LittleEndian.Uint64(b[n-8:]))
++	case n > 8:
++		x = lowerASCII64(binary.LittleEndian.Uint64(b))
++		y = lowerASCII64(binary.LittleEndian.Uint64(b[n-8:]))
++	case n >= 4:
++		x = lowerASCII64(uint64(binary.LittleEndian.Uint32(b)))
++		y = lowerASCII64(uint64(binary.LittleEndian.Uint32(b[n-4:])))
++	case n > 0:
++		x = lowerASCII64(uint64(b[0])<<16 | uint64(b[n>>1])<<8 | uint64(b[n-1]))
++	}
++
++	// #nosec G115 -- n is non-negative.
++	return wymix(wySecret1^uint64(n), wymix(x^wySecret1, y^seed))
++}
++
++// hashDomainString computes the same case-insensitive 64-bit hash over a
++// string without allocating.
++func hashDomainString(s string) (h uint64) {
++	n := len(s)
++	seed := uint64(wySecret0)
++	var x, y uint64
++
++	switch {
++	case n > 16:
++		p := s
++		for len(p) > 16 {
++			w0 := lowerASCII64(readU64String(p))
++			w1 := lowerASCII64(readU64String(p[8:]))
++			seed = wymix(w0^wySecret1, w1^seed)
++			p = p[16:]
++		}
++		x = lowerASCII64(readU64String(s[n-16:]))
++		y = lowerASCII64(readU64String(s[n-8:]))
++	case n > 8:
++		x = lowerASCII64(readU64String(s))
++		y = lowerASCII64(readU64String(s[n-8:]))
++	case n >= 4:
++		x = lowerASCII64(readU32String(s))
++		y = lowerASCII64(readU32String(s[n-4:]))
++	case n > 0:
++		x = lowerASCII64(uint64(s[0])<<16 | uint64(s[n>>1])<<8 | uint64(s[n-1]))
++	}
++
++	// #nosec G115 -- n is non-negative.
++	return wymix(wySecret1^uint64(n), wymix(x^wySecret1, y^seed))
++}
++
++// lowerASCII64 converts ASCII uppercase bytes ('A'..'Z') in w to lowercase
++// without affecting any other byte values.
++func lowerASCII64(w uint64) (l uint64) {
++	m := w & 0x7f7f7f7f7f7f7f7f
++	a := m + 0x3f3f3f3f3f3f3f3f
++	z := m + 0x2525252525252525
++	mask := (a &^ z &^ w) & 0x8080808080808080
++
++	return w | (mask >> 2)
++}
++
++func readU64String(s string) (v uint64) {
++	return uint64(s[0]) |
++		uint64(s[1])<<8 |
++		uint64(s[2])<<16 |
++		uint64(s[3])<<24 |
++		uint64(s[4])<<32 |
++		uint64(s[5])<<40 |
++		uint64(s[6])<<48 |
++		uint64(s[7])<<56
++}
++
++func readU32String(s string) (v uint64) {
++	return uint64(s[0]) |
++		uint64(s[1])<<8 |
++		uint64(s[2])<<16 |
++		uint64(s[3])<<24
++}
++
++func wymix(a, b uint64) (h uint64) {
++	hi, lo := bits.Mul64(a, b)
++
++	return hi ^ lo
++}
++
++// hashTag extracts a non-zero 16-bit tag from the upper bits of h (0 is
++// reserved for empty slots).
++func hashTag(h uint64) (tag uint16) {
++	// #nosec G115 -- Intentional extraction of the upper 16 bits.
++	tag = uint16(h >> 48)
++	if tag == 0 {
++		return 1
++	}
++
++	return tag
++}
++
++// lemireRange maps a 32-bit hash x uniformly into [0, n) using one multiply
++// and shift (no division).
++func lemireRange(x uint32, n uint64) (pos uint64) {
++	return (uint64(x) * n) >> 32
++}
+diff --git a/internal/lookup/simpledomain_internal_test.go b/internal/lookup/simpledomain_internal_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5cb9cfc1bec478d00e390893de7dd8656d8bc89
+--- /dev/null
++++ b/internal/lookup/simpledomain_internal_test.go
+@@ -0,0 +1,69 @@
++package lookup
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++)
++
++func TestLowerASCII64_allBytesAndLanes(t *testing.T) {
++	t.Parallel()
++
++	for b := range 256 {
++		wantByte := byte(b)
++		if wantByte >= 'A' && wantByte <= 'Z' {
++			wantByte += 'a' - 'A'
++		}
++
++		// Test every byte value in every one of the 8 lanes, surrounded by
++		// high-bit and boundary bytes to catch any cross-lane carry.
++		for lane := range 8 {
++			in := uint64(0xff807f5b5a414000)
++			shift := uint(lane * 8)
++			in = (in &^ (0xff << shift)) | (uint64(b) << shift)
++
++			got := lowerASCII64(in)
++			gotByte := byte(got >> shift)
++			assert.Equalf(t, wantByte, gotByte, "byte=0x%02x lane=%d", b, lane)
++		}
++	}
++}
++
++func TestHashDomain_bytesStringParity(t *testing.T) {
++	t.Parallel()
++
++	// Exercise all length buckets (0..255) with mixed ASCII case and non-ASCII
++	// bytes to verify hashDomainBytes == hashDomainString == lowercased hash.
++	for n := range 256 {
++		buf := make([]byte, n)
++		for i := range n {
++			switch i % 5 {
++			case 0:
++				buf[i] = byte('A' + (i+n)%26)
++			case 1:
++				buf[i] = byte('a' + (i+n)%26)
++			case 2:
++				buf[i] = byte('0' + (i+n)%10)
++			case 3:
++				buf[i] = '.'
++			default:
++				buf[i] = byte(0x80 + (i+n)%0x7f)
++			}
++		}
++
++		lower := make([]byte, n)
++		for i, c := range buf {
++			if c >= 'A' && c <= 'Z' {
++				c += 'a' - 'A'
++			}
++			lower[i] = c
++		}
++
++		hb := hashDomainBytes(buf)
++		hs := hashDomainString(string(buf))
++		hl := hashDomainBytes(lower)
++
++		assert.Equalf(t, hb, hs, "len=%d bytes vs string mismatch", n)
++		assert.Equalf(t, hl, hb, "len=%d case-folding mismatch", n)
++	}
++}
+diff --git a/internal/lookup/simpledomain_test.go b/internal/lookup/simpledomain_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..462048353468b37e152cbe83e94a10e349ed92fd
+--- /dev/null
++++ b/internal/lookup/simpledomain_test.go
+@@ -0,0 +1,219 @@
++package lookup_test
++
++import (
++	"math"
++	"strings"
++	"testing"
++
++	"github.com/AdguardTeam/urlfilter/filterlist"
++	"github.com/AdguardTeam/urlfilter/internal/lookup"
++	"github.com/AdguardTeam/urlfilter/internal/uftest"
++	"github.com/AdguardTeam/urlfilter/rules"
++	"github.com/c2h5oh/datasize"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func TestSimpleDomainIndex_AppendMatching(t *testing.T) {
++	t.Parallel()
++
++	idx := lookup.NewSimpleDomainIndex(16, 2, 1*datasize.MB)
++	require.True(t, idx.AddBytes([]byte("example.org"), uftest.ListID1, 10))
++	require.True(t, idx.AddBytes([]byte("sub.example.org"), uftest.ListID2, 42))
++	require.True(t, idx.AddBytes([]byte("MixedCase.Test"), uftest.ListID1, 99))
++	require.True(t, idx.AddBytes([]byte("a"), uftest.ListID1, 1))
++	require.True(t, idx.AddBytes([]byte("ab.c"), uftest.ListID1, 2))
++	require.True(t, idx.AddBytes([]byte("long-domain-name-over-16-bytes.example.org"), uftest.ListID2, 123))
++
++	// Exact match.
++	got := idx.AppendMatching(nil, "example.org")
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 10),
++	}, got)
++
++	// Subdomain matches both child and parent rules.
++	got = idx.AppendMatching(nil, "a.sub.example.org")
++	assert.ElementsMatch(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 10),
++		filterlist.NewStorageID(uftest.ListID2, 42),
++	}, got)
++
++	// Case-insensitive match across short, medium, and >16-byte domains.
++	got = idx.AppendMatching(nil, "www.mixedcase.test")
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 99),
++	}, got)
++
++	got = idx.AppendMatching(nil, "A")
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 1),
++	}, got)
++
++	got = idx.AppendMatching(nil, "AB.C")
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 2),
++	}, got)
++
++	got = idx.AppendMatching(nil, "LONG-DOMAIN-NAME-OVER-16-BYTES.EXAMPLE.ORG")
++	assert.ElementsMatch(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 10),
++		filterlist.NewStorageID(uftest.ListID2, 123),
++	}, got)
++
++	// Non-matching domain.
++	got = idx.AppendMatching(nil, "notexample.org")
++	assert.Empty(t, got)
++}
++
++func TestSimpleDomainIndex_AppendExactMatching(t *testing.T) {
++	t.Parallel()
++
++	idx := lookup.NewSimpleDomainIndex(16, 2, 1*datasize.MB)
++	require.True(t, idx.AddBytes([]byte("example.org"), uftest.ListID1, 10))
++	require.True(t, idx.AddBytes([]byte("example.org"), uftest.ListID2, 20))
++	require.True(t, idx.AddBytes([]byte("sub.example.org"), uftest.ListID1, 30))
++
++	// Exact match returns both rules in insertion order.
++	got := idx.AppendExactMatching(nil, "example.org")
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 10),
++		filterlist.NewStorageID(uftest.ListID2, 20),
++	}, got)
++
++	// Subdomain does not match parent rule.
++	got = idx.AppendExactMatching(nil, "a.sub.example.org")
++	assert.Empty(t, got)
++
++	got = idx.AppendExactMatching(nil, "sub.example.org")
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, 30),
++	}, got)
++}
++
++func TestSimpleDomainIndex_bulk(t *testing.T) {
++	t.Parallel()
++
++	const n = 5000
++	idx := lookup.NewSimpleDomainIndex(n, 1, 1*datasize.MB)
++	for i := range n {
++		dom := []byte{
++			'd',
++			byte('a' + i%26),
++			byte('a' + (i/26)%26),
++			byte('a' + (i/676)%26),
++			'.', 't', 'e', 's', 't',
++		}
++		require.True(t, idx.AddBytes(dom, uftest.ListID1, int64(i*20)))
++	}
++
++	assert.Equal(t, n, idx.Len())
++
++	for i := range n {
++		dom := string([]byte{
++			'd',
++			byte('a' + i%26),
++			byte('a' + (i/26)%26),
++			byte('a' + (i/676)%26),
++			'.', 't', 'e', 's', 't',
++		})
++		got := idx.AppendMatching(nil, dom)
++		assert.Contains(t, got, filterlist.NewStorageID(uftest.ListID1, int64(i*20)))
++	}
++}
++
++func TestSimpleDomainIndex_compactMode(t *testing.T) {
++	t.Parallel()
++
++	const maxCompactOffset = (1 << 28) - 1
++
++	idx := lookup.NewSimpleDomainIndex(32, 16, maxCompactOffset)
++
++	// Max offset and 16 distinct lists succeed in compact mode.
++	for i := range 16 {
++		dom := []byte{byte('a' + i), '.', 't', 'e', 's', 't'}
++		offset := int64(i)
++		if i == 15 {
++			offset = maxCompactOffset
++		}
++		require.True(t, idx.AddBytes(dom, rules.ListID(i+1), offset))
++	}
++
++	for i := range 16 {
++		dom := string([]byte{byte('a' + i), '.', 't', 'e', 's', 't'})
++		offset := int64(i)
++		if i == 15 {
++			offset = maxCompactOffset
++		}
++		got := idx.AppendMatching(nil, dom)
++		assert.Contains(t, got, filterlist.NewStorageID(rules.ListID(i+1), offset))
++	}
++
++	// 17th distinct list and offset >= 256 MiB return false in compact mode.
++	assert.False(t, idx.AddBytes([]byte("extra.test"), rules.ListID(17), 0))
++	assert.False(t, idx.AddBytes([]byte("big.test"), rules.ListID(1), maxCompactOffset+1))
++}
++
++func TestSimpleDomainIndex_fallbackMode_lists(t *testing.T) {
++	t.Parallel()
++
++	idx := lookup.NewSimpleDomainIndex(300, 256, 1*datasize.MB)
++
++	for i := range 256 {
++		require.True(t, idx.AddBytes([]byte("example.org"), rules.ListID(i+1), int64(i)))
++	}
++
++	// 257th distinct list returns false.
++	assert.False(t, idx.AddBytes([]byte("example.org"), rules.ListID(257), 256))
++
++	got := idx.AppendMatching(nil, "example.org")
++	assert.Len(t, got, 256)
++	assert.Contains(t, got, filterlist.NewStorageID(rules.ListID(1), 0))
++	assert.Contains(t, got, filterlist.NewStorageID(rules.ListID(256), 255))
++}
++
++func TestSimpleDomainIndex_fallbackMode_largeOffset(t *testing.T) {
++	t.Parallel()
++
++	const largeOffset = 1 << 28
++
++	idx := lookup.NewSimpleDomainIndex(16, 1, largeOffset)
++	require.True(t, idx.AddBytes([]byte("big1.test"), uftest.ListID1, largeOffset))
++	require.True(t, idx.AddBytes([]byte("big2.test"), uftest.ListID2, math.MaxUint32))
++	assert.False(t, idx.AddBytes([]byte("too-big.test"), uftest.ListID1, int64(math.MaxUint32)+1))
++
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID1, largeOffset),
++	}, idx.AppendMatching(nil, "big1.test"))
++
++	assert.Equal(t, []filterlist.StorageID{
++		filterlist.NewStorageID(uftest.ListID2, math.MaxUint32),
++	}, idx.AppendMatching(nil, "big2.test"))
++}
++
++func TestSimpleDomainIndex_AddBytes_fallback(t *testing.T) {
++	t.Parallel()
++
++	// Zero-capacity index rejects all inserts.
++	empty := lookup.NewSimpleDomainIndex(0, 1, 0)
++	assert.False(t, empty.AddBytes([]byte("example.org"), uftest.ListID1, 0))
++	assert.Empty(t, empty.AppendMatching(nil, "example.org"))
++
++	// Invalid arguments.
++	idx := lookup.NewSimpleDomainIndex(16, 1, 1*datasize.MB)
++	assert.False(t, idx.AddBytes(nil, uftest.ListID1, 0))
++	assert.False(t, idx.AddBytes([]byte("example.org"), uftest.ListID1, -1))
++
++	// Table full returns false instead of looping forever.
++	full := lookup.NewSimpleDomainIndex(1, 1, 1*datasize.MB)
++	inserted := 0
++	for i := range 100 {
++		dom := []byte(strings.Repeat("a", i%10+1) + ".test")
++		if full.AddBytes(dom, uftest.ListID1, int64(i)) {
++			inserted++
++		} else {
++			break
++		}
++	}
++	assert.Equal(t, 63, inserted)
++	assert.False(t, full.AddBytes([]byte("overflow.test"), uftest.ListID1, 999))
++}
+diff --git a/internal/ufnet/ufnet.go b/internal/ufnet/ufnet.go
+index 580869fecbf6baabf55c06fa9fce03fe0b642e8c..d5fbc25eca68e855d24063d7713ecca22a07f08b 100644
+--- a/internal/ufnet/ufnet.go
++++ b/internal/ufnet/ufnet.go
+@@ -2,6 +2,7 @@
+ package ufnet
+ 
+ import (
++	"bytes"
+ 	"strings"
+ 
+ 	"github.com/AdguardTeam/golibs/netutil"
+@@ -78,6 +79,59 @@ func IsDomainName(name string) (ok bool) {
+ 	return isValidTLDLabel(label)
+ }
+ 
++// IsDomainNameBytes is like [IsDomainName] but operates on a byte slice without
++// allocating.
++func IsDomainNameBytes(name []byte) (ok bool) {
++	if len(name) > netutil.MaxDomainNameLen {
++		return false
++	}
++
++	label, tail, found := bytes.Cut(name, []byte{'.'})
++	for ; found; label, tail, found = bytes.Cut(tail, []byte{'.'}) {
++		if !isValidLabelBytes(label) {
++			return false
++		}
++	}
++
++	return isValidTLDLabelBytes(label)
++}
++
++func isValidLabelBytes(label []byte) (ok bool) {
++	l := len(label)
++	if l == 0 || l > netutil.MaxDomainLabelLen {
++		return false
++	}
++
++	if bytes.HasPrefix(label, []byte(xnPrefix)) && l < minXNLabelLen {
++		return false
++	}
++
++	for i, c := range label {
++		if isLetter(c) || isDigit(c) {
++			continue
++		}
++
++		if c != '-' || i == 0 || i == l-1 {
++			return false
++		}
++	}
++
++	return true
++}
++
++func isValidTLDLabelBytes(label []byte) (ok bool) {
++	if !isValidLabelBytes(label) {
++		return false
++	}
++
++	l := len(label)
++	if l < 2 {
++		return false
++	}
++
++	return isLetter(label[0]) && isLetter(label[l-1])
++}
++
+ const (
+ 	// xnPrefix is the prefix of an IDNA label.
+ 	xnPrefix = "xn--"
+diff --git a/internal/ufnet/ufnet_test.go b/internal/ufnet/ufnet_test.go
+index 98a15f5d4cda9d3d194a9cc403e16182d310df92..575d431b9822f65108aff800ab7f5998139850c8 100644
+--- a/internal/ufnet/ufnet_test.go
++++ b/internal/ufnet/ufnet_test.go
+@@ -264,6 +264,18 @@ func TestIsDomainName(t *testing.T) {
+ 	}
+ }
+ 
++func TestIsDomainNameBytes(t *testing.T) {
++	t.Parallel()
++
++	for _, tc := range domainNameTestCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++
++			tc.want(t, ufnet.IsDomainNameBytes([]byte(tc.in)))
++		})
++	}
++}
++
+ func FuzzIsDomainName(f *testing.F) {
+ 	f.Skip("Skip because current implementation is performance oriented")
+ 
+diff --git a/rules/network.go b/rules/network.go
+index 43b8710ffe56eb9f34c24aa1dac48d43d4286b5f..8707951d0515cda0a952837c84da626f36a2e086 100644
+--- a/rules/network.go
++++ b/rules/network.go
+@@ -5,9 +5,11 @@ import (
+ 	"math/bits"
+ 	"net/netip"
+ 	"regexp"
++	"regexp/syntax"
+ 	"slices"
+ 	"strings"
+ 	"sync"
++	"unicode/utf8"
+ 
+ 	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/mathutil"
+@@ -28,14 +30,7 @@ const (
+ )
+ 
+ // Common regular expressions.
+-var (
+-	regexpBracketsCurly           = regexp.MustCompile(`([^\\])\{.*[^\\]\}`)
+-	regexpBracketsRound           = regexp.MustCompile(`([^\\])\(.*[^\\]\)`)
+-	regexpBracketsSquare          = regexp.MustCompile(`([^\\])\[.*[^\\]\]`)
+-	regexpEscapedCharacters       = regexp.MustCompile(`([^\\])\[a-zA-Z]`)
+-	regexpEscapedOptionsDelimiter = regexp.MustCompile(regexp.QuoteMeta("\\$"))
+-	regexpSpecialCharacters       = regexp.MustCompile(`[\\^$*+?.()|[\]{}]`)
+-)
++var regexpEscapedOptionsDelimiter = regexp.MustCompile(regexp.QuoteMeta("\\$"))
+ 
+ // minPatternLen is the minimum valid pattern length for network rule.
+ const minPatternLen = 4
+@@ -143,10 +138,10 @@ func (o NetworkRuleOption) Count() (n int) {
+ 	return bits.OnesCount64(uint64(o))
+ }
+ 
+-// NetworkRule is a basic filtering rule.
+-//
+-// See https://adguard.com/kb/general/ad-filtering/create-own-filters/#basic-rules.
+-type NetworkRule struct {
++// networkRuleModifiers holds optional modifier fields for [NetworkRule] so
++// rules without domain, client, ctag, dnstype, or respgeo modifiers do not pay
++// for those 13 fields in memory or GC scanning.
++type networkRuleModifiers struct {
+ 	// permittedClients are permitted clients from the $client modifier.
+ 	//
+ 	// See https://github.com/AdguardTeam/AdGuardHome/issues/1761.
+@@ -157,12 +152,6 @@ type NetworkRule struct {
+ 	// See https://github.com/AdguardTeam/AdGuardHome/issues/1761.
+ 	restrictedClients *clients
+ 
+-	// DNSRewrite is the DNS rewrite rule, if any.
+-	DNSRewrite *DNSRewrite
+-
+-	// regexp is the regular expression compiled from the pattern.
+-	regexp *regexp.Regexp
+-
+ 	// permittedClientTags is a sorted list of permitted client tags from the
+ 	// $ctag modifier.
+ 	//
+@@ -175,9 +164,6 @@ type NetworkRule struct {
+ 	// See https://github.com/AdguardTeam/AdGuardHome/issues/1081#issuecomment-575142737.
+ 	restrictedClientTags *container.SortedSliceSet[string]
+ 
+-	// text is the original rule text.
+-	text string
+-
+ 	// permittedASNs is a sorted list of permitted ASNs from the $respgeo
+ 	// modifier.
+ 	permittedASNs *container.SortedSliceSet[geoip.ASN]
+@@ -194,13 +180,6 @@ type NetworkRule struct {
+ 	// $respgeo modifier.  It must contain only lowercase values.
+ 	restrictedCountries *container.SortedSliceSet[geoip.Country]
+ 
+-	// Shortcut is the longest substring of the rule pattern with no special
+-	// characters.
+-	Shortcut string
+-
+-	// pattern is the basic rule pattern ready to be compiled to regex.
+-	pattern string
+-
+ 	// permittedDomains is a list of permitted domains from the $domain
+ 	// modifier.
+ 	permittedDomains []string
+@@ -220,6 +199,58 @@ type NetworkRule struct {
+ 	// restrictedDNSTypes is the list of restricted DNS record type names from
+ 	// the $dnstype modifier.
+ 	restrictedDNSTypes []RRType
++}
++
++// equal reports whether m and other have identical badfilter-relevant modifier
++// restrictions (domains, client tags, clients, and GeoIP).
++func (m *networkRuleModifiers) equal(other *networkRuleModifiers) (ok bool) {
++	if m == other {
++		return true
++	}
++
++	var a, b networkRuleModifiers
++	if m != nil {
++		a = *m
++	}
++	if other != nil {
++		b = *other
++	}
++
++	return slices.Equal(a.permittedDomains, b.permittedDomains) &&
++		slices.Equal(a.restrictedDomains, b.restrictedDomains) &&
++		a.permittedClientTags.Equal(b.permittedClientTags) &&
++		a.restrictedClientTags.Equal(b.restrictedClientTags) &&
++		a.permittedClients.equal(b.permittedClients) &&
++		a.restrictedClients.equal(b.restrictedClients) &&
++		a.permittedASNs.Equal(b.permittedASNs) &&
++		a.restrictedASNs.Equal(b.restrictedASNs) &&
++		a.permittedCountries.Equal(b.permittedCountries) &&
++		a.restrictedCountries.Equal(b.restrictedCountries)
++}
++
++// NetworkRule is a basic filtering rule.
++//
++// See https://adguard.com/kb/general/ad-filtering/create-own-filters/#basic-rules.
++type NetworkRule struct {
++	// DNSRewrite is the DNS rewrite rule, if any.
++	DNSRewrite *DNSRewrite
++
++	// regexp is the regular expression compiled from the pattern.
++	regexp *regexp.Regexp
++
++	// modifiers holds optional modifier restrictions; nil on rules without
++	// $domain, $denyallow, $dnstype, $ctag, $client, or $respgeo.
++	modifiers *networkRuleModifiers
++
++	// text is the original rule text.
++	text string
++
++	// Shortcut is the longest substring of the rule pattern with no special
++	// characters.
++	Shortcut string
++
++	// pattern is the basic rule pattern ready to be compiled to regex.
++	pattern string
+ 
+ 	// id is a filter list identifier.
+ 	id ListID
+@@ -257,6 +288,15 @@ type NetworkRule struct {
+ 	matchesNothing bool
+ }
+ 
++// ensureModifiers lazily allocates and returns r.modifiers.
++func (r *NetworkRule) ensureModifiers() (m *networkRuleModifiers) {
++	if r.modifiers == nil {
++		r.modifiers = &networkRuleModifiers{}
++	}
++
++	return r.modifiers
++}
++
+ // NewNetworkRule parses the rule text and returns a filter rule.
+ func NewNetworkRule(ruleText string, id ListID) (r *NetworkRule, err error) {
+ 	pattern, options, whitelist, err := parseRuleText(ruleText)
+@@ -314,25 +354,35 @@ func isPatternTooWide(pattern string) (ok bool) {
+ //
+ // TODO(f.setrakov): Invert the condition.
+ func (r *NetworkRule) hasNoRestrictions() (ok bool) {
+-	return len(r.permittedDomains) == 0 &&
+-		len(r.restrictedDomains) == 0 &&
+-		r.permittedClients.len() == 0 &&
+-		r.restrictedClients.len() == 0 &&
+-		r.permittedClientTags.Len() == 0 &&
+-		r.restrictedClientTags.Len() == 0 &&
+-		len(r.permittedDNSTypes) == 0 &&
+-		len(r.restrictedDNSTypes) == 0 &&
+-		len(r.denyAllowDomains) == 0 &&
++	m := r.modifiers
++	if m == nil {
++		return true
++	}
++
++	return len(m.permittedDomains) == 0 &&
++		len(m.restrictedDomains) == 0 &&
++		m.permittedClients.len() == 0 &&
++		m.restrictedClients.len() == 0 &&
++		m.permittedClientTags.Len() == 0 &&
++		m.restrictedClientTags.Len() == 0 &&
++		len(m.permittedDNSTypes) == 0 &&
++		len(m.restrictedDNSTypes) == 0 &&
++		len(m.denyAllowDomains) == 0 &&
+ 		!r.hasGeoIPRestrictions()
+ }
+ 
+ // hasGeoIPRestrictions returns true if the rule has ASN or Country
+ // restrictions.
+ func (r *NetworkRule) hasGeoIPRestrictions() (ok bool) {
+-	return r.restrictedASNs.Len() > 0 ||
+-		r.permittedASNs.Len() > 0 ||
+-		r.restrictedCountries.Len() > 0 ||
+-		r.permittedCountries.Len() > 0
++	m := r.modifiers
++	if m == nil {
++		return false
++	}
++
++	return m.restrictedASNs.Len() > 0 ||
++		m.permittedASNs.Len() > 0 ||
++		m.restrictedCountries.Len() > 0 ||
++		m.permittedCountries.Len() > 0
+ }
+ 
+ // type check
+@@ -361,18 +411,24 @@ func (r *NetworkRule) Match(req *Request) (ok bool) {
+ 		!r.matchShortcut(req),
+ 		r.IsOptionEnabled(OptionThirdParty) && !req.ThirdParty,
+ 		r.IsOptionDisabled(OptionThirdParty) && req.ThirdParty,
+-		!r.matchRequestType(req.RequestType),
+-		!r.matchRequestDomain(req.Hostname, req.IsHostnameRequest),
+-		!r.matchSourceDomain(req.SourceHostname),
+-		!r.matchDNSType(req.DNSType),
+-		!r.matchClientTags(req.ClientTags),
+-		!r.matchClient(req.ClientIdentifiers, req.ClientIP),
+-		!r.matchGeoIP(req.ResponseASN, req.ResponseCountry, req.IsAnswer),
+-		!r.matchPattern(req):
++		!r.matchRequestType(req.RequestType):
+ 		return false
+ 	}
+ 
+-	return true
++	if r.modifiers != nil {
++		switch {
++		case
++			!r.matchRequestDomain(req.Hostname, req.IsHostnameRequest),
++			!r.matchSourceDomain(req.SourceHostname),
++			!r.matchDNSType(req.DNSType),
++			!r.matchClientTags(req.ClientTags),
++			!r.matchClient(req.ClientIdentifiers, req.ClientIP),
++			!r.matchGeoIP(req.ResponseASN, req.ResponseCountry, req.IsAnswer):
++			return false
++		}
++	}
++
++	return r.matchPattern(req)
+ }
+ 
+ // IsOptionEnabled returns true if the specified option is enabled.
+@@ -387,13 +443,17 @@ func (r *NetworkRule) IsOptionDisabled(option NetworkRuleOption) (ok bool) {
+ 
+ // GetPermittedDomains returns the domains this rule is allowed on.
+ func (r *NetworkRule) GetPermittedDomains() (domains []string) {
+-	return r.permittedDomains
++	if r.modifiers == nil {
++		return nil
++	}
++
++	return r.modifiers.permittedDomains
+ }
+ 
+ // IsHostLevelNetworkRule checks if this rule can be used for hosts-level
+ // blocking.
+ func (r *NetworkRule) IsHostLevelNetworkRule() (ok bool) {
+-	if len(r.permittedDomains) > 0 || len(r.restrictedDomains) > 0 {
++	if m := r.modifiers; m != nil && (len(m.permittedDomains) > 0 || len(m.restrictedDomains) > 0) {
+ 		return false
+ 	}
+ 
+@@ -428,7 +488,7 @@ func (r *NetworkRule) IsRegexRule() (ok bool) {
+ // not restricted to a set of domains.  Note that it might be forbidden on some
+ // domains, though.
+ func (r *NetworkRule) IsGeneric() (ok bool) {
+-	return len(r.permittedDomains) == 0
++	return r.modifiers == nil || len(r.modifiers.permittedDomains) == 0
+ }
+ 
+ // IsHigherPriority checks if the rule has higher priority than the specified
+@@ -504,22 +564,20 @@ func (r *NetworkRule) isHigherPrioritySpec(other *NetworkRule) (ok bool) {
+ // calcRuleSpecs returns the number of the rule's dedicated specifiers.  The
+ // number of the rule's specifiers is used to determine the rule's priority.
+ func (r *NetworkRule) calcRuleSpecs() (prio int) {
+-	return r.enabledOptions.Count() +
++	prio = r.enabledOptions.Count() +
+ 		r.disabledOptions.Count() +
+ 		r.permittedRequestTypes.Count() +
+-		r.restrictedRequestTypes.Count() +
+-		mathutil.BoolToNumber[int](len(r.permittedDomains) != 0 || len(r.restrictedDomains) != 0) +
+-		mathutil.BoolToNumber[int](
+-			len(r.permittedDNSTypes) != 0 || len(r.restrictedDNSTypes) != 0,
+-		) +
+-		mathutil.BoolToNumber[int](
+-			r.permittedClientTags.Len() != 0 || r.restrictedClientTags.Len() != 0,
+-		) +
+-		mathutil.BoolToNumber[int](
+-			r.permittedClients.len() != 0 || r.restrictedClients.len() != 0,
+-		) +
+-		mathutil.BoolToNumber[int](len(r.denyAllowDomains) != 0) +
+-		mathutil.BoolToNumber[int](r.hasGeoIPRestrictions())
++		r.restrictedRequestTypes.Count()
++	if m := r.modifiers; m != nil {
++		prio += mathutil.BoolToNumber[int](len(m.permittedDomains) != 0 || len(m.restrictedDomains) != 0) +
++			mathutil.BoolToNumber[int](len(m.permittedDNSTypes) != 0 || len(m.restrictedDNSTypes) != 0) +
++			mathutil.BoolToNumber[int](m.permittedClientTags.Len() != 0 || m.restrictedClientTags.Len() != 0) +
++			mathutil.BoolToNumber[int](m.permittedClients.len() != 0 || m.restrictedClients.len() != 0) +
++			mathutil.BoolToNumber[int](len(m.denyAllowDomains) != 0) +
++			mathutil.BoolToNumber[int](r.hasGeoIPRestrictions())
++	}
++
++	return prio
+ }
+ 
+ // negatesBadfilter only makes sense when r has a `badfilter` modifier.  It
+@@ -534,16 +592,7 @@ func (r *NetworkRule) negatesBadfilter(other *NetworkRule) (ok bool) {
+ 		r.restrictedRequestTypes != other.restrictedRequestTypes,
+ 		(r.enabledOptions ^ OptionBadfilter) != other.enabledOptions,
+ 		r.disabledOptions != other.disabledOptions,
+-		!slices.Equal(r.permittedDomains, other.permittedDomains),
+-		!slices.Equal(r.restrictedDomains, other.restrictedDomains),
+-		!r.permittedClientTags.Equal(other.permittedClientTags),
+-		!r.restrictedClientTags.Equal(other.restrictedClientTags),
+-		!r.permittedClients.equal(other.permittedClients),
+-		!r.restrictedClients.equal(other.restrictedClients),
+-		!r.permittedASNs.Equal(other.permittedASNs),
+-		!r.restrictedASNs.Equal(other.restrictedASNs),
+-		!r.permittedCountries.Equal(other.permittedCountries),
+-		!r.restrictedCountries.Equal(other.restrictedCountries):
++		!r.modifiers.equal(other.modifiers):
+ 		return false
+ 	}
+ 
+@@ -590,6 +639,10 @@ func (r *NetworkRule) preparePattern() {
+ // matchPattern uses the regex pattern to match the request URL.  req must not
+ // be nil.
+ func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
++	if domain, ok := extractSimpleDomainPattern(r.pattern); ok {
++		return matchSimpleDomainPattern(req.URL, domain, r.IsOptionEnabled(OptionMatchCase))
++	}
++
+ 	r.initOnce.Do(r.preparePattern)
+ 	if r.matchesNothing {
+ 		return false
+@@ -604,6 +657,112 @@ func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
+ 	return r.regexp.MatchString(req.URL)
+ }
+ 
++// extractSimpleDomainPattern reports whether pattern has the simple form
++// "||<domain>^" containing only ASCII letters, digits, '.', '-', and '_'.
++// When true, it can be matched directly without compiling a regular expression.
++func extractSimpleDomainPattern(pattern string) (domain string, ok bool) {
++	if len(pattern) <= len(MaskStartURL)+len(MaskSeparator) ||
++		!strings.HasPrefix(pattern, MaskStartURL) ||
++		!strings.HasSuffix(pattern, MaskSeparator) {
++		return "", false
++	}
++
++	domain = pattern[len(MaskStartURL) : len(pattern)-len(MaskSeparator)]
++	for i := range len(domain) {
++		c := domain[i]
++		isValid := (c >= 'a' && c <= 'z') ||
++			(c >= 'A' && c <= 'Z') ||
++			(c >= '0' && c <= '9') ||
++			c == '.' || c == '-' || c == '_'
++		if !isValid {
++			return "", false
++		}
++	}
++
++	return domain, true
++}
++
++// matchSimpleDomainPattern matches url against the equivalent of
++// `^(http|https|ws|wss)://([a-z0-9-_.]+\.)?<domain>([^ a-zA-Z0-9.%_-]|$)`
++// (case-insensitively when matchCase is false) without compiling a regexp.
++func matchSimpleDomainPattern(url, domain string, matchCase bool) (matched bool) {
++	rest, ok := stripURLScheme(url, matchCase)
++	if !ok {
++		return false
++	}
++
++	if hasDomainPrefixAt(rest, domain, matchCase) {
++		return true
++	}
++
++	for i := range len(rest) {
++		c := rest[i]
++		if c == '.' && i > 0 && hasDomainPrefixAt(rest[i+1:], domain, matchCase) {
++			return true
++		}
++
++		if !isSubdomainByte(c, matchCase) {
++			return false
++		}
++	}
++
++	return false
++}
++
++// stripURLScheme strips a leading http://, https://, ws://, or wss:// prefix
++// from url.
++func stripURLScheme(url string, matchCase bool) (rest string, ok bool) {
++	for _, scheme := range [...]string{"http://", "https://", "ws://", "wss://"} {
++		if len(url) < len(scheme) {
++			continue
++		}
++
++		prefix := url[:len(scheme)]
++		if (matchCase && prefix == scheme) || (!matchCase && strings.EqualFold(prefix, scheme)) {
++			return url[len(scheme):], true
++		}
++	}
++
++	return "", false
++}
++
++// hasDomainPrefixAt reports whether s starts with domain followed by either
++// end-of-string or a separator byte matching [RegexSeparator].
++func hasDomainPrefixAt(s, domain string, matchCase bool) (ok bool) {
++	if len(s) < len(domain) {
++		return false
++	}
++
++	prefix := s[:len(domain)]
++	if matchCase {
++		if prefix != domain {
++			return false
++		}
++	} else if !strings.EqualFold(prefix, domain) {
++		return false
++	}
++
++	return len(s) == len(domain) || isSeparatorByte(s[len(domain)])
++}
++
++// isSubdomainByte reports whether c belongs to the subdomain character class in
++// [RegexStartURL] (`[a-z0-9-_.]`, plus `A-Z` when case-insensitive).
++func isSubdomainByte(c byte, matchCase bool) (ok bool) {
++	return (c >= 'a' && c <= 'z') ||
++		(!matchCase && c >= 'A' && c <= 'Z') ||
++		(c >= '0' && c <= '9') ||
++		c == '-' || c == '_' || c == '.'
++}
++
++// isSeparatorByte reports whether c matches [RegexSeparator]
++// (`[^ a-zA-Z0-9.%_-]`).
++func isSeparatorByte(c byte) (ok bool) {
++	return !((c >= 'a' && c <= 'z') ||
++		(c >= 'A' && c <= 'Z') ||
++		(c >= '0' && c <= '9') ||
++		c == ' ' || c == '.' || c == '%' || c == '_' || c == '-')
++}
++
+ // shouldMatchHostname checks if we should match hostname and not the URL.  This
+ // is important for DNS-level blocking.
+ //
+@@ -650,7 +809,8 @@ func (r *NetworkRule) matchShortcut(req *Request) (ok bool) {
+ //
+ //	"*$script,domain=example.org,denyallow=essential1.com|essential2.com"
+ func (r *NetworkRule) matchRequestDomain(domain string, hostnameRequest bool) (ok bool) {
+-	if len(r.denyAllowDomains) == 0 {
++	m := r.modifiers
++	if m == nil || len(m.denyAllowDomains) == 0 {
+ 		return true
+ 	}
+ 
+@@ -664,26 +824,27 @@ func (r *NetworkRule) matchRequestDomain(domain string, hostnameRequest bool) (o
+ 		return false
+ 	}
+ 
+-	return !isDomainOrSubdomainOfAny(domain, r.denyAllowDomains)
++	return !isDomainOrSubdomainOfAny(domain, m.denyAllowDomains)
+ }
+ 
+ // matchSourceDomain checks if the specified filtering rule is allowed on this
+ // domain.  That is, it checks the domain against what's specified in the
+ // $domain modifier.
+ func (r *NetworkRule) matchSourceDomain(domain string) (ok bool) {
+-	if len(r.permittedDomains) == 0 && len(r.restrictedDomains) == 0 {
++	m := r.modifiers
++	if m == nil || (len(m.permittedDomains) == 0 && len(m.restrictedDomains) == 0) {
+ 		return true
+ 	}
+ 
+-	if len(r.restrictedDomains) > 0 {
+-		if isDomainOrSubdomainOfAny(domain, r.restrictedDomains) {
++	if len(m.restrictedDomains) > 0 {
++		if isDomainOrSubdomainOfAny(domain, m.restrictedDomains) {
+ 			// Domain or host is restricted, i.e. $domain=~example.org.
+ 			return false
+ 		}
+ 	}
+ 
+-	if len(r.permittedDomains) > 0 {
+-		if !isDomainOrSubdomainOfAny(domain, r.permittedDomains) {
++	if len(m.permittedDomains) > 0 {
++		if !isDomainOrSubdomainOfAny(domain, m.permittedDomains) {
+ 			// Domain is not among permitted, i.e. $domain=example.org and we're
+ 			// checking example.com.
+ 			return false
+@@ -696,17 +857,18 @@ func (r *NetworkRule) matchSourceDomain(domain string) (ok bool) {
+ // matchDNSType checks if the specified filtering rule is allowed for this DNS
+ // request record type.
+ func (r *NetworkRule) matchDNSType(rtype uint16) (allowed bool) {
+-	if len(r.permittedDNSTypes) == 0 && len(r.restrictedDNSTypes) == 0 {
++	m := r.modifiers
++	if m == nil || (len(m.permittedDNSTypes) == 0 && len(m.restrictedDNSTypes) == 0) {
+ 		return true
+ 	}
+ 
+-	if slices.Contains(r.restrictedDNSTypes, rtype) {
++	if slices.Contains(m.restrictedDNSTypes, rtype) {
+ 		return false
+ 	}
+ 
+ 	// TODO(f.setrakov): Add a helper to perform such checks.
+-	if len(r.permittedDNSTypes) > 0 {
+-		return slices.Contains(r.permittedDNSTypes, rtype)
++	if len(m.permittedDNSTypes) > 0 {
++		return slices.Contains(m.permittedDNSTypes, rtype)
+ 	}
+ 
+ 	return true
+@@ -714,21 +876,22 @@ func (r *NetworkRule) matchDNSType(rtype uint16) (allowed bool) {
+ 
+ // matchClientTags returns true if r matches one of tags.
+ func (r *NetworkRule) matchClientTags(tags *container.SortedSliceSet[string]) (ok bool) {
+-	if r.restrictedClientTags.Len() == 0 && r.permittedClientTags.Len() == 0 {
++	m := r.modifiers
++	if m == nil || (m.restrictedClientTags.Len() == 0 && m.permittedClientTags.Len() == 0) {
+ 		// the rule doesn't contain $ctag extension
+ 		return true
+ 	}
+ 
+-	if r.restrictedClientTags.Intersects(tags) {
++	if m.restrictedClientTags.Intersects(tags) {
+ 		// matched by restricted client tag
+ 		return false
+ 	}
+ 
+-	if r.permittedClientTags.Len() != 0 {
++	if m.permittedClientTags.Len() != 0 {
+ 		// If the rule is permitted for specific tags only,
+ 		// we should check whether our tag is among permitted or not
+ 		// and return the result the result immediately
+-		return r.permittedClientTags.Intersects(tags)
++		return m.permittedClientTags.Intersects(tags)
+ 	}
+ 
+ 	return true
+@@ -737,15 +900,20 @@ func (r *NetworkRule) matchClientTags(tags *container.SortedSliceSet[string]) (o
+ // matchClient returns true if the rule is specified for client defined by
+ // host or ip.
+ func (r *NetworkRule) matchClient(ids *container.SortedSliceSet[string], ip netip.Addr) (ok bool) {
+-	restLen := r.restrictedClients.len()
+-	permLen := r.permittedClients.len()
++	m := r.modifiers
++	if m == nil {
++		return true
++	}
++
++	restLen := m.restrictedClients.len()
++	permLen := m.permittedClients.len()
+ 
+ 	if restLen == 0 && permLen == 0 {
+ 		// The rule has no $client modifier.
+ 		return true
+ 	}
+ 
+-	if r.restrictedClients.match(ids, ip) {
++	if m.restrictedClients.match(ids, ip) {
+ 		// The client is in the restricted set.
+ 		return false
+ 	}
+@@ -753,7 +921,7 @@ func (r *NetworkRule) matchClient(ids *container.SortedSliceSet[string], ip neti
+ 	if permLen != 0 {
+ 		// If the rule is permitted for specific client only, check whether the
+ 		// client is among permitted.
+-		return r.permittedClients.match(ids, ip)
++		return m.permittedClients.match(ids, ip)
+ 	}
+ 
+ 	// If we got here, permitted list is empty and the client is not among
+@@ -763,25 +931,30 @@ func (r *NetworkRule) matchClient(ids *container.SortedSliceSet[string], ip neti
+ 
+ // matchGeoIP returns true if r matches geoip data.
+ func (r *NetworkRule) matchGeoIP(asn geoip.ASN, country geoip.Country, isAnswer bool) (ok bool) {
++	m := r.modifiers
++	if m == nil {
++		return true
++	}
++
+ 	if !isAnswer {
+ 		return !r.hasGeoIPRestrictions()
+ 	}
+ 
+-	if r.restrictedASNs.Has(asn) || countriesHasFold(r.restrictedCountries, country) {
++	if m.restrictedASNs.Has(asn) || countriesHasFold(m.restrictedCountries, country) {
+ 		return false
+ 	}
+ 
+-	asnPermLen := r.permittedASNs.Len()
+-	countryPermLen := r.permittedCountries.Len()
++	asnPermLen := m.permittedASNs.Len()
++	countryPermLen := m.permittedCountries.Len()
+ 	if asnPermLen == 0 && countryPermLen == 0 {
+ 		return true
+ 	} else if asnPermLen == 0 {
+-		return countriesHasFold(r.permittedCountries, country)
++		return countriesHasFold(m.permittedCountries, country)
+ 	} else if countryPermLen == 0 {
+-		return r.permittedASNs.Has(asn)
++		return m.permittedASNs.Has(asn)
+ 	}
+ 
+-	return countriesHasFold(r.permittedCountries, country) || r.permittedASNs.Has(asn)
++	return countriesHasFold(m.permittedCountries, country) || m.permittedASNs.Has(asn)
+ }
+ 
+ // countriesHasFold returns true if the set contains the country, using
+@@ -1008,11 +1181,18 @@ func newSetOptionEnabledHandler(option NetworkRuleOption, enabled bool) (handler
+ // value and sets permitted and restricted dns types.  r must not be nil.
+ func setDNSTypeOptionHandler(r *NetworkRule, value string) (err error) {
+ 	permitted, restricted, err := parseDNSTypes(value)
+-	r.permittedDNSTypes = permitted
+-	r.restrictedDNSTypes = restricted
++	if err != nil {
++		// Don't wrap the error, because it's informative enough as is.
++		return err
++	}
+ 
+-	// Don't wrap the error, because it's informative enough as is.
+-	return err
++	if len(permitted) > 0 || len(restricted) > 0 {
++		m := r.ensureModifiers()
++		m.permittedDNSTypes = permitted
++		m.restrictedDNSTypes = restricted
++	}
++
++	return nil
+ }
+ 
+ // setDNSRewriteOptionHandler is an [optionHandler] that parses dnsrewrite value
+@@ -1030,15 +1210,22 @@ func setDNSRewriteOptionHandler(r *NetworkRule, value string) (err error) {
+ // permitted and restricted domains.  r must not be nil.
+ func setDomainOptionHandler(r *NetworkRule, value string) (err error) {
+ 	permitted, restricted, err := parseDomains(value, "|")
+-	r.permittedDomains = permitted
+-	r.restrictedDomains = restricted
++	if err != nil {
++		// Don't wrap the error, because it's informative enough as is.
++		return err
++	}
+ 
+-	// Don't wrap the error, because it's informative enough as is.
+-	return err
++	if len(permitted) > 0 || len(restricted) > 0 {
++		m := r.ensureModifiers()
++		m.permittedDomains = permitted
++		m.restrictedDomains = restricted
++	}
++
++	return nil
+ }
+ 
+ // setDenyallowOptionHandler is an [optionHandler] that parses domains and sets
+-// [NetworkRule.denyAllowDomains].  r must not be nil.
++// [networkRuleModifiers.denyAllowDomains].  r must not be nil.
+ func setDenyAllowOptionHandler(r *NetworkRule, value string) (err error) {
+ 	permitted, restricted, err := parseDomains(value, "|")
+ 	if err != nil {
+@@ -1050,7 +1237,7 @@ func setDenyAllowOptionHandler(r *NetworkRule, value string) (err error) {
+ 		return fmt.Errorf("invalid $denyallow value: %q", value)
+ 	}
+ 
+-	r.denyAllowDomains = permitted
++	r.ensureModifiers().denyAllowDomains = permitted
+ 
+ 	return nil
+ }
+@@ -1060,8 +1247,9 @@ func setDenyAllowOptionHandler(r *NetworkRule, value string) (err error) {
+ func setCTagOptionHandler(r *NetworkRule, value string) (err error) {
+ 	permitted, restricted, err := parseCTags(value, "|")
+ 	if err == nil {
+-		r.permittedClientTags = permitted
+-		r.restrictedClientTags = restricted
++		m := r.ensureModifiers()
++		m.permittedClientTags = permitted
++		m.restrictedClientTags = restricted
+ 	}
+ 
+ 	// Don't wrap the error, because it's informative enough as is.
+@@ -1073,8 +1261,9 @@ func setCTagOptionHandler(r *NetworkRule, value string) (err error) {
+ func setClientOptionHandler(r *NetworkRule, value string) (err error) {
+ 	permitted, restricted, err := parseClients(value, '|')
+ 	if err == nil {
+-		r.permittedClients = permitted
+-		r.restrictedClients = restricted
++		m := r.ensureModifiers()
++		m.permittedClients = permitted
++		m.restrictedClients = restricted
+ 	}
+ 
+ 	// Don't wrap the error, because it's informative enough as is.
+@@ -1110,10 +1299,11 @@ func setRespGeoOptionHandler(r *NetworkRule, value string) (err error) {
+ 		idx++
+ 	}
+ 
+-	r.permittedASNs = container.NewSortedSliceSet(data.permittedASNs...)
+-	r.permittedCountries = container.NewSortedSliceSet(data.permittedCountries...)
+-	r.restrictedASNs = container.NewSortedSliceSet(data.restrictedASNs...)
+-	r.restrictedCountries = container.NewSortedSliceSet(data.restrictedCountries...)
++	m := r.ensureModifiers()
++	m.permittedASNs = container.NewSortedSliceSet(data.permittedASNs...)
++	m.permittedCountries = container.NewSortedSliceSet(data.permittedCountries...)
++	m.restrictedASNs = container.NewSortedSliceSet(data.restrictedASNs...)
++	m.restrictedCountries = container.NewSortedSliceSet(data.restrictedCountries...)
+ 
+ 	return nil
+ }
+@@ -1170,48 +1360,73 @@ func findShortcut(pattern string) (shortcut string) {
+ 	return shortcut
+ }
+ 
+-// findRegexpShortcut searches for a shortcut inside of a regexp pattern.  A
+-// shortcut in this case is a longest string with no regexp special characters.
+-// It also discards complicated regexps right away.
+-//
+-// TODO(a.garipov):  This requires a deep refactoring and optimization.
++// findRegexpShortcut extracts the longest mandatory pure-ASCII literal run from
++// a regexp pattern ("/...") using [regexp/syntax.Parse].  Only literals
++// guaranteed to appear in every match are considered.  Invalid regexps return
++// an empty string.
+ func findRegexpShortcut(pattern string) (shortcut string) {
+-	// Strip backslashes.
+-	pattern = pattern[1 : len(pattern)-1]
+-
+-	if strings.Contains(pattern, "?") {
+-		// Do not mess with complex expressions which use lookahead.
+-		//
+-		// See https://github.com/AdguardTeam/AdguardBrowserExtension/issues/978.
+-		//
+-		// TODO(a.garipov):  Reinspect.
++	if len(pattern) < 2 {
+ 		return ""
+ 	}
+ 
+-	// placeholder for a special character
+-	specialCharacter := "..."
+-
+-	// (Dirty) prepend specialCharacter for the following replace calls to work properly
+-	pattern = specialCharacter + pattern
+-
+-	// Strip all types of brackets.
+-	pattern = regexpBracketsCurly.ReplaceAllString(pattern, "$1"+specialCharacter)
+-	pattern = regexpBracketsRound.ReplaceAllString(pattern, "$1"+specialCharacter)
+-	pattern = regexpBracketsSquare.ReplaceAllString(pattern, "$1"+specialCharacter)
+-
+-	// Strip some escaped characters.
+-	pattern = regexpEscapedCharacters.ReplaceAllString(pattern, "$1"+specialCharacter)
++	re, err := syntax.Parse(pattern[1:len(pattern)-1], syntax.Perl)
++	if err != nil {
++		return ""
++	}
+ 
+-	// Split by special characters.
+-	parts := regexpSpecialCharacters.Split(pattern, -1)
+-	longest := ""
+-	for _, part := range parts {
+-		if len(part) > len(longest) {
+-			longest = part
++	var cur []byte
++	var best string
++	flush := func() {
++		if len(cur) > len(best) {
++			best = string(cur)
++		}
++		cur = cur[:0]
++	}
++
++	var walk func(node *syntax.Regexp)
++	walk = func(node *syntax.Regexp) {
++		switch node.Op {
++		case syntax.OpLiteral:
++			for _, r := range node.Rune {
++				if r < utf8.RuneSelf {
++					cur = append(cur, byte(r))
++				} else {
++					flush()
++				}
++			}
++		case syntax.OpConcat:
++			for _, sub := range node.Sub {
++				walk(sub)
++			}
++		case syntax.OpCapture:
++			if len(node.Sub) == 1 {
++				walk(node.Sub[0])
++			} else {
++				flush()
++			}
++		case syntax.OpPlus:
++			flush()
++			if len(node.Sub) == 1 {
++				walk(node.Sub[0])
++			}
++			flush()
++		case syntax.OpRepeat:
++			flush()
++			if node.Min >= 1 && len(node.Sub) == 1 {
++				walk(node.Sub[0])
++			}
++			flush()
++		default:
++			// OpAlternate, OpQuest, OpStar, OpRepeat(Min==0), char classes,
++			// assertions, etc.: never descend into optional/alternating nodes.
++			flush()
+ 		}
+ 	}
+ 
+-	return longest
++	walk(re)
++	flush()
++
++	return best
+ }
+ 
+ // parseRuleText splits the rule's text into pattern, which is a basic rule
+diff --git a/rules/network_internal_test.go b/rules/network_internal_test.go
+index 0dfec990158f882d75287695f3366b554b572d84..356c6c4feecd8a585e1321d46c746254adb62df5 100644
+--- a/rules/network_internal_test.go
++++ b/rules/network_internal_test.go
+@@ -1,6 +1,7 @@
+ package rules
+ 
+ import (
++	"regexp"
+ 	"testing"
+ 
+ 	"github.com/AdguardTeam/golibs/container"
+@@ -235,16 +236,37 @@ func TestFindRegexShortcut(t *testing.T) {
+ 		wantShortcut: "example",
+ 	}, {
+ 		input:        "/^http:\\/\\/example/",
+-		wantShortcut: "/example",
++		wantShortcut: "http://example",
+ 	}, {
+ 		input:        "/^http:\\/\\/[a-z]+\\.example/",
+-		wantShortcut: "example",
++		wantShortcut: ".example",
+ 	}, {
+ 		input:        "//",
+ 		wantShortcut: "",
+ 	}, {
+ 		input:        "/^http:\\/\\/(?!test.)example.org/",
+ 		wantShortcut: "",
++	}, {
++		input:        "/^139\\.45\\.197\\.2(4[0-9]|5[0-4]):/",
++		wantShortcut: "139.45.197.2",
++	}, {
++		input:        "/(https?:\\/\\/)213\\.32\\.115\\..{100,}/",
++		wantShortcut: "://213.32.115.",
++	}, {
++		input:        "/^(mon|tue|wed)\\d+\\.com$/",
++		wantShortcut: ".com",
++	}, {
++		input:        "/foo(barbaz)?qux/",
++		wantShortcut: "foo",
++	}, {
++		input:        "/(abcde){2,3}/",
++		wantShortcut: "abcde",
++	}, {
++		input:        "/(abcde){0,3}/",
++		wantShortcut: "",
++	}, {
++		input:        "/café\\.example\\.com/",
++		wantShortcut: ".example.com",
+ 	}}
+ 
+ 	for _, tc := range testCases {
+@@ -278,11 +300,27 @@ func TestParseCTags(t *testing.T) {
+ func TestNetworkRule_cTagRules(t *testing.T) {
+ 	t.Parallel()
+ 
++	t.Run("plain_rule_no_modifiers", func(t *testing.T) {
++		t.Parallel()
++
++		plain := newNetworkRule(t, "||example.org^")
++		assert.Nil(t, plain.modifiers)
++
++		badPlain := newNetworkRule(t, "||example.org^$badfilter")
++		assert.Nil(t, badPlain.modifiers)
++		assert.True(t, badPlain.negatesBadfilter(plain))
++
++		badWithDomain := newNetworkRule(t, "||example.org^$badfilter,domain=a.org")
++		assert.NotNil(t, badWithDomain.modifiers)
++		assert.False(t, badWithDomain.negatesBadfilter(plain))
++	})
++
+ 	t.Run("permitted_one", func(t *testing.T) {
+ 		t.Parallel()
+ 
+ 		r := newNetworkRule(t, "||test.example^$ctag=pc")
+-		assert.Equal(t, []string{"pc"}, r.permittedClientTags.Values())
++		require.NotNil(t, r.modifiers)
++		assert.Equal(t, []string{"pc"}, r.modifiers.permittedClientTags.Values())
+ 
+ 		req := NewRequestForHostname("test.example")
+ 		req.ClientTags = container.NewSortedSliceSet("pc")
+@@ -296,7 +334,8 @@ func TestNetworkRule_cTagRules(t *testing.T) {
+ 		t.Parallel()
+ 
+ 		r := newNetworkRule(t, "||test.example^$ctag=phone|pc")
+-		assert.Equal(t, []string{"pc", "phone"}, r.permittedClientTags.Values())
++		require.NotNil(t, r.modifiers)
++		assert.Equal(t, []string{"pc", "phone"}, r.modifiers.permittedClientTags.Values())
+ 
+ 		req := NewRequestForHostname("test.example")
+ 		req.ClientTags = container.NewSortedSliceSet("phone", "other")
+@@ -310,8 +349,9 @@ func TestNetworkRule_cTagRules(t *testing.T) {
+ 		t.Parallel()
+ 
+ 		r := newNetworkRule(t, "||test.example^$ctag=~phone|pc")
+-		assert.Equal(t, []string{"pc"}, r.permittedClientTags.Values())
+-		assert.Equal(t, []string{"phone"}, r.restrictedClientTags.Values())
++		require.NotNil(t, r.modifiers)
++		assert.Equal(t, []string{"pc"}, r.modifiers.permittedClientTags.Values())
++		assert.Equal(t, []string{"phone"}, r.modifiers.restrictedClientTags.Values())
+ 
+ 		req := NewRequestForHostname("test.example")
+ 		req.ClientTags = container.NewSortedSliceSet("phone", "pc")
+@@ -628,3 +668,55 @@ func TestCompareFold(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestMatchSimpleDomainPattern_equivalence(t *testing.T) {
++	t.Parallel()
++
++	patterns := []string{
++		"||example.org^",
++		"||sub.example.org^",
++		"||Example.Org^",
++		"||a_b-c.test^",
++	}
++
++	urls := []string{
++		"http://example.org",
++		"https://example.org/",
++		"ws://sub.example.org:8080/path",
++		"wss://a.b.example.org?q=1",
++		"HTTP://EXAMPLE.ORG/PATH",
++		"https://SUB.example.org/",
++		"http://notexample.org",
++		"http://example.org.evil.com",
++		"http://example.org%20",
++		"http://example.org foo",
++		"http://.example.org",
++		"http://..example.org",
++		"http://other.com/sub.example.org",
++		"ftp://example.org",
++		"http://a_b-c.test/ok",
++		"http://x.a_b-c.test",
++		"http://example.org/path",
++		"http://sub.sub.example.org/a",
++		"",
++	}
++
++	for _, pat := range patterns {
++		domain, ok := extractSimpleDomainPattern(pat)
++		require.True(t, ok, pat)
++
++		for _, matchCase := range []bool{false, true} {
++			reStr := patternToRegexp(pat)
++			if !matchCase {
++				reStr = "(?i)" + reStr
++			}
++
++			re := regexp.MustCompile(reStr)
++			for _, u := range urls {
++				got := matchSimpleDomainPattern(u, domain, matchCase)
++				want := re.MatchString(u)
++				assert.Equalf(t, want, got, "pattern=%q matchCase=%v url=%q", pat, matchCase, u)
++			}
++		}
++	}
++}
+diff --git a/rules/rule.go b/rules/rule.go
+index 7b4a101d5bed52d35c9b111420cc50eb697ce984..1af5bdd55ef2da706f2ab023b48c41b1e19e65e9 100644
+--- a/rules/rule.go
++++ b/rules/rule.go
+@@ -37,15 +37,31 @@ func NewRule(line string, id ListID) (r Rule, err error) {
+ 		return NewCosmeticRule(line, id)
+ 	}
+ 
+-	// TODO(a.garipov):  Optimize.
+-	hr, err := NewHostRule(line, id)
+-	if err == nil {
+-		return hr, nil
++	if canBeHostRule(line) {
++		hr, hostErr := NewHostRule(line, id)
++		if hostErr == nil {
++			return hr, nil
++		}
+ 	}
+ 
+ 	return NewNetworkRule(line, id)
+ }
+ 
++// canBeHostRule reports whether line can possibly parse as a [HostRule].  Valid
++// host rules begin with either an IP address (hex digit or ':') or a domain
++// name (ASCII alphanumeric or '_').  Skipping [NewHostRule] for lines starting
++// with Adblock syntax (e.g. "||", "@@", "/") avoids allocating a discarded
++// [*HostRule] and [*RuleSyntaxError] on every network rule.
++func canBeHostRule(line string) (ok bool) {
++	c := line[0]
++
++	return (c >= 'a' && c <= 'z') ||
++		(c >= 'A' && c <= 'Z') ||
++		(c >= '0' && c <= '9') ||
++		c == ':' ||
++		c == '_'
++}
++
+ // isComment returns true if the line is a comment.
+ func isComment(line string) (ok bool) {
+ 	if len(line) == 0 {

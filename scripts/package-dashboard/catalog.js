@@ -11,6 +11,10 @@ export const featured = {
     note: "After installation, choose CAKE and enter your measured upload and download speeds in LuCI. Hardware flow offloading bypasses SQM shaping and needs to be disabled.",
     path: "/cgi-bin/luci/admin/network/sqm", label: "Configure SQM",
   },
+  "adguardhome": {
+    category: "dns", description: "AdGuard Home DNS filtering daemon. Choose the optimized or experimental engine feed when launching the installer.",
+    note: "The named engine is the feed candidate, not necessarily the installed engine. Preserve configuration and recovery artifacts before upgrading. Experimental filtering may change rule attribution. Switching engines restarts DNS. Keep the previous signed feed, a configuration backup and working DNS fallback.",
+  },
   "luci-app-adguardhome": {
     category: "dns", description: "Filter ads and trackers across your network with AdGuard Home.",
     note: "Complete AdGuard Home setup after installation. Give it a separate DNS listening port if dnsmasq is also serving DNS. Keep dnsmasq responsible for DHCP.",
@@ -76,6 +80,7 @@ export function filterPackages(packages, {query, filter, group, sort, updates}) 
 export function actionFor(pkg) {
   if (!pkg || !pkg.available || pkg.name === "kernel") return null;
   if (!pkg.installed) return "install";
+  if (pkg.engine_switch_available) return "switch";
   return pkg.update_available ? "update" : null;
 }
 
