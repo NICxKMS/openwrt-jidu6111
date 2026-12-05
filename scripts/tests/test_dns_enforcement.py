@@ -149,6 +149,11 @@ class RecoveryTests(unittest.TestCase):
         d['config'][self.keys[0]+'.src_dport']='54';self.write(d)
         d=self.run_helper('on',False)
         self.assertEqual(d['reloads'],0)
+    def test_on_refuses_loopback(self):
+        d=self.read();d['healthy']=True
+        d['config'][self.keys[0]+'.dest_ip']='127.0.0.1';self.write(d)
+        d=self.run_helper('on',False)
+        self.assertEqual(d['reloads'],0)
     def test_on_rejects_duplicate_loaded_rule(self):
         d=self.read();d['healthy']=True;d['duplicate_once']=True
         for k in self.keys: d['config'][k+'.enabled']='0'
