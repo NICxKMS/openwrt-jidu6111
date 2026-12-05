@@ -18,7 +18,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **43 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **44 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -102,6 +102,7 @@ Each row links to the exact repository patch. The catalog includes all **43 inve
 | [910 RAM staging](../sources/supplements/adguardhome/patches/910-ram-stage-filter-updates.patch) | Stage normalized filters in RAM; replace changed content atomically. |
 | [920 bound staging and snapshots](../sources/supplements/adguardhome/patches/920-bound-staging-and-neighbor-snapshots.patch) | Bound filter/snapshot input, opt-in persistent cache, statistics-only hints. |
 | [930 fail-closed stage cleanup](../sources/supplements/adguardhome/patches/930-fail-closed-filter-stage-cleanup.patch) | Report staging cleanup failure before persistent replacement. |
+| [940 filter directory defaults](../sources/supplements/adguardhome/patches/940-preserve-filter-directory-defaults.patch) | Preserve upstream default filtering directory behavior; require absolute work directory for explicit persistent cache. |
 
 ## Main OpenWrt overlay
 

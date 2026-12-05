@@ -92,10 +92,62 @@ start_service
         script.write_text((RECIPE / 'files/adguardhome-neighbors').read_text()
                           .replace('dir=/tmp/adguard-client-identity',
                                    'dir=' + shlex.quote(str(link))))
-        result = subprocess.run(['bash', str(script), 'lan'], capture_output=True,
+        result = subprocess.run(['bash', str(script), 'lan', '853'], capture_output=True,
                                 text=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(list(target.iterdir()), [])
+
+
+    def test_external_cache_requires_distinct_mounted_filesystem(self):
+        mountinfo = self.root / 'mountinfo'
+        copy = self.root / 'mount-init'
+        copy.write_text(self.init.read_text().replace('/proc/self/mountinfo', str(mountinfo)))
+        root = '1 0 0:1 / / rw - overlay overlay rw\n'
+        candidates = (
+            ('', False),
+            ('2 1 0:1 / /mnt/cache rw - ext4 /dev/fake rw\n', False),
+            ('2 1 0:2 / /mnt/cache rw - tmpfs tmpfs rw\n', False),
+            ('2 1 8:2 / /mnt/cache-other rw - ext4 /dev/fake rw\n', False),
+            ('2 1 8:2 / /mnt/cache rw - ext4 /dev/fake rw\n', True),
+            ('2 1 8:2 / /mnt/cache rw - ext4 /dev/fake rw\n'
+             '3 1 8:3 / /mnt/cache rw - ext4 /dev/fake2 rw\n', False),
+        )
+        for mounts, accepted in candidates:
+            with self.subTest(mounts=mounts):
+                mountinfo.write_text(root + mounts)
+                result = subprocess.run(['sh', '-c', '. "$1"; external_cache_mounted /mnt/cache/adguardhome-filters',
+                                         'fixture', str(copy)], capture_output=True, timeout=5)
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
+    def test_snapshot_producer_replaces_stale_snapshot_and_cleans_on_exit(self):
+        directory = self.root / 'snapshot'
+        directory.mkdir(mode=0o750)
+        (directory / 'neighbors').write_text('stale fixture')
+        script = self.root / 'neighbors'
+        script.write_text((RECIPE / 'files/adguardhome-neighbors').read_text()
+                          .replace('dir=/tmp/adguard-client-identity',
+                                   'dir=' + shlex.quote(str(directory))))
+        # Only fixture commands are mocked. The real script still creates,
+        # chmods, atomically publishes, and cleans its private files.
+        wrapper = r'''
+stat() { printf '0:853:750\n'; }
+chown() { [ "$1" = 0:853 ]; }
+timeout() {
+    [ ! -e "$FIXTURE_DIR/neighbors" ] || return 1
+    printf '192.0.2.1 lladdr 02:00:00:00:00:01 REACHABLE\n'
+}
+sleep() {
+    printf 'mode=%s\n' "$(/usr/bin/stat -c '%a' "$FIXTURE_DIR/neighbors")"
+    cat "$FIXTURE_DIR/neighbors"
+    return 1
+}
+. "$FIXTURE_SCRIPT" lan 853
+'''
+        result = subprocess.run(['bash', '-c', wrapper], capture_output=True, text=True,
+                                env={**os.environ, 'FIXTURE_DIR': str(directory),
+                                     'FIXTURE_SCRIPT': str(script)}, timeout=5)
+        self.assertIn('mode=640\n192.0.2.1 02:00:00:00:00:01\n', result.stdout)
+        self.assertEqual(list(directory.iterdir()), [])
 
 
 if __name__ == '__main__':

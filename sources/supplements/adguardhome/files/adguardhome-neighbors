@@ -2,17 +2,29 @@
 # Publish a bounded, opt-in, root-owned neighbor snapshot. No authentication.
 set -eu
 set -o pipefail
-umask 022
+umask 077
 iface="${1:-}"
 case "$iface" in ''|-*|*[!A-Za-z0-9_.:-]*) exit 1;; esac
+gid="${2:-}"
+case "$gid" in ''|0|*[!0-9]*) exit 1;; esac
 dir=/tmp/adguard-client-identity
-[ ! -L "$dir" ] && [ -d "$dir" ] &&
-    [ "$(stat -c '%u:%g:%a' "$dir")" = 0:0:755 ] || exit 1
+safe_dir() {
+    [ ! -L "$dir" ] && [ -d "$dir" ] &&
+        [ "$(stat -c '%u:%g:%a' "$dir")" = "0:$gid:750" ]
+}
+safe_dir || exit 1
+# Never reuse a snapshot from a previous producer/interface.
+rm -f "$dir/neighbors"
 tmp=
-cleanup() { [ -z "$tmp" ] || rm -f "$tmp"; }
+cleanup() {
+    safe_dir || return 0
+    [ -z "$tmp" ] || rm -f "$tmp"
+    rm -f "$dir/neighbors"
+}
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 while :; do
+    safe_dir || exit 1
     tmp=$(mktemp "$dir/new.XXXXXX")
     if timeout 5 ip neigh show dev "$iface" | awk '
         $2 == "lladdr" && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT)$/ &&
@@ -22,7 +34,8 @@ while :; do
             if (++n > 256 || bytes > 32768) exit 1
             print line
         }' > "$tmp"; then
-        chmod 0644 "$tmp"
+        chown "0:$gid" "$tmp"
+        chmod 0640 "$tmp"
         mv -f "$tmp" "$dir/neighbors"
     else
         rm -f "$dir/neighbors" "$tmp"
