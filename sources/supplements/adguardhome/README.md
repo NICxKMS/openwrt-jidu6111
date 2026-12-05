@@ -91,7 +91,7 @@ identity, persistence, and DNS recovery behavior remain in place.
 Build using the exact SDK and qualification workflow. Verify the generated
 module replacements and binary build metadata; a local replacement has no
 upstream module sum in the binary, so the recipe tree and manifest are part
-of its provenance. The shared scanner-publication patch requires the profile-specific scanner error-contract patch (130 or 140), selected by the dependency manifest. The preparation helper verifies the module checksums
+of its provenance. The shared scanner-publication patch requires the scanner error contract in the optimized PR56/PR60 adaptations or the experimental local adaptations, selected by the dependency manifest. Related review corrections are consolidated into their logical parent patches; the pinned experimental contributor patch remains unchanged. The preparation helper verifies the module checksums
 before patching. Any patch or module change requires a new package release
 and fresh qualification.
 

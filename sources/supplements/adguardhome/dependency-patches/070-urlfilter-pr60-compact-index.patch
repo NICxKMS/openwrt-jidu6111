@@ -1,9 +1,13 @@
 diff --git a/dnsengine.go b/dnsengine.go
-index ea42ba8e74f696b676023efefb2fb4d38646e48d..af9e4bea045d1c659fe10897fe0f099f1a079a6a 100644
+index ea42ba8..72674a2 100644
 --- a/dnsengine.go
 +++ b/dnsengine.go
-@@ -31,21 +31,17 @@ type DNSEngine struct {
+@@ -29,23 +29,21 @@ type DNSEngine struct {
+ 
+ 	// rulesCount is the number of rules loaded to the engine.
  	rulesCount uint64
++	// scanErr prevents consumers from publishing a partially scanned engine.
++	scanErr error
  }
  
 -// bytesPerRuleEst is the estimate of how many bytes a single rule generally
@@ -30,11 +34,37 @@ index ea42ba8e74f696b676023efefb2fb4d38646e48d..af9e4bea045d1c659fe10897fe0f099f
  	}
  
  	netEng := NewNetworkEngineSkipStorageScan(s)
+@@ -64,12 +62,17 @@ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
+ 		}
+ 	}
+ 
++	e.scanErr = scanner.Err()
+ 	e.rulesCount += netEng.rulesCount
+ 	e.networkEngine = netEng
+ 
+ 	return e
+ }
+ 
++// Err reports an input failure during engine construction. Consumers must
++// reject an engine with a non-nil error instead of publishing partial rules.
++func (e *DNSEngine) Err() error { return e.scanErr }
++
+ // Match finds a matching rule for the specified hostname.  It returns true and
+ // the list of rules found or false and nil.  A list of rules is returned when
+ // there are multiple host rules matching the same domain, for example:
 diff --git a/dnsengine_test.go b/dnsengine_test.go
-index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..8cff23ea49a245e0a35177c580e8482ec6ad4e38 100644
+index e36346b..e7b03a3 100644
 --- a/dnsengine_test.go
 +++ b/dnsengine_test.go
-@@ -885,16 +885,16 @@ func BenchmarkDNSEngine_heapAlloc(b *testing.B) {
+@@ -2,6 +2,7 @@ package urlfilter_test
+ 
+ import (
+ 	"bufio"
++	"errors"
+ 	"net/netip"
+ 	"os"
+ 	"regexp"
+@@ -885,16 +886,16 @@ func BenchmarkDNSEngine_heapAlloc(b *testing.B) {
  	}
  
  	// Most recent results:
@@ -60,7 +90,7 @@ index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..8cff23ea49a245e0a35177c580e8482e
  }
  
  // DNS filter paths for tests.
-@@ -993,8 +993,6 @@ func (m *dnsEngineMeasurement) run(
+@@ -993,8 +994,6 @@ func (m *dnsEngineMeasurement) run(
  	hostnames []string,
  	numIter int,
  ) (allMatched bool) {
@@ -69,7 +99,7 @@ index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..8cff23ea49a245e0a35177c580e8482e
  	m.initialSum += heapAlloc()
  
  	dnsEngine := urlfilter.NewDNSEngine(s)
-@@ -1017,6 +1015,9 @@ func (m *dnsEngineMeasurement) run(
+@@ -1017,6 +1016,9 @@ func (m *dnsEngineMeasurement) run(
  
  	m.afterMatchingSum += heapAlloc()
  
@@ -79,7 +109,7 @@ index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..8cff23ea49a245e0a35177c580e8482e
  	return allMatched
  }
  
-@@ -1044,11 +1045,11 @@ func BenchmarkDNSEngine_Match(b *testing.B) {
+@@ -1044,11 +1046,11 @@ func BenchmarkDNSEngine_Match(b *testing.B) {
  	assert.True(b, match)
  
  	// Most recent results:
@@ -94,7 +124,7 @@ index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..8cff23ea49a245e0a35177c580e8482e
  }
  
  func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
-@@ -1082,11 +1083,11 @@ func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
+@@ -1082,11 +1084,11 @@ func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
  	assert.True(b, match)
  
  	// Most recent results:
@@ -109,8 +139,40 @@ index e36346b8884941ff6cd611e18f06fec1fbf5b7a4..8cff23ea49a245e0a35177c580e8482e
  }
  
  func FuzzDNSEngine_Match(f *testing.F) {
+@@ -1132,3 +1134,31 @@ func ruleListFromPath(tb testing.TB, path string, id rules.ListID) (l *filterlis
+ 		IgnoreCosmetic: true,
+ 	})
+ }
++
++func TestDNSEngine_reviewMixedCase(t *testing.T) {
++	t.Parallel()
++	e := urlfilter.NewDNSEngine(newTestRuleStorage(t, uftest.ListID1, "||abc.example^$important"))
++	r, ok := e.Match("ABC.EXAMPLE")
++	require.True(t, ok)
++	require.NotNil(t, r.NetworkRule)
++	assert.Equal(t, "||abc.example^$important", r.NetworkRule.Text())
++}
++
++type reviewFailReader struct{}
++
++func (reviewFailReader) Read([]byte) (int, error) { return 0, errors.New("injected scan error") }
++
++type reviewFailList struct{ filterlist.Interface }
++
++func (l reviewFailList) NewScanner() *filterlist.RuleScanner {
++	return filterlist.NewRuleScanner(reviewFailReader{}, l.ListID(), true)
++}
++func TestDNSEngineRejectableScanError(t *testing.T) {
++	list := reviewFailList{filterlist.NewString(&filterlist.StringConfig{ID: uftest.ListID1, RulesText: "||first.example^"})}
++	store, err := filterlist.NewRuleStorage([]filterlist.Interface{list})
++	require.NoError(t, err)
++	defer store.Close()
++	require.ErrorContains(t, urlfilter.NewDNSEngine(store).Err(), "injected scan error")
++	good := newTestRuleStorage(t, uftest.ListID1, "||first.example^")
++	require.NoError(t, urlfilter.NewDNSEngine(good).Err())
++}
 diff --git a/filterlist/storageid.go b/filterlist/storageid.go
-index 18639c1d129abd0c3de3e6e201295ca47748731d..3cda538c4f3ce85b80225cdba4a01376c2707941 100644
+index 18639c1..3cda538 100644
 --- a/filterlist/storageid.go
 +++ b/filterlist/storageid.go
 @@ -17,7 +17,9 @@ type StorageID struct {
@@ -152,7 +214,7 @@ index 18639c1d129abd0c3de3e6e201295ca47748731d..3cda538c4f3ce85b80225cdba4a01376
  	id.ruleIdx = ruleIdx
  
 diff --git a/filterlist/storageid_test.go b/filterlist/storageid_test.go
-index c04c40945237ed0350cce1c1ea8d1563961ad538..bbe13d8062fb198f4113d17b1849e150867ecec0 100644
+index c04c409..bbe13d8 100644
 --- a/filterlist/storageid_test.go
 +++ b/filterlist/storageid_test.go
 @@ -23,6 +23,23 @@ func TestStorageID_UnmarshalBinary(t *testing.T) {
@@ -193,7 +255,7 @@ index c04c40945237ed0350cce1c1ea8d1563961ad538..bbe13d8062fb198f4113d17b1849e150
 +	//	BenchmarkStorageID_UnmarshalBinary-16    	68286187	        18.15 ns/op	       0 B/op	       0 allocs/op
  }
 diff --git a/internal/lookup/domain.go b/internal/lookup/domain.go
-index 680f70acb03f37526fc2320bb940f476ef827071..54e1b3d47635e2a9b0aeaa2ce31d767a21f076ab 100644
+index 680f70a..54e1b3d 100644
 --- a/internal/lookup/domain.go
 +++ b/internal/lookup/domain.go
 @@ -36,8 +36,14 @@ func NewDomainIndex() (idx *DomainIndex) {
@@ -265,7 +327,7 @@ index 680f70acb03f37526fc2320bb940f476ef827071..54e1b3d47635e2a9b0aeaa2ce31d767a
  
  		idx.domainsIndex[string(keyBuffer)] = ids
 diff --git a/internal/lookup/domain_test.go b/internal/lookup/domain_test.go
-index 57ef1a08362ac6138aca2fa7678696b7006d692b..b3983da078759c085f618e54f9baed8a8b9da71d 100644
+index 57ef1a0..b3983da 100644
 --- a/internal/lookup/domain_test.go
 +++ b/internal/lookup/domain_test.go
 @@ -8,6 +8,7 @@ import (
@@ -374,7 +436,7 @@ index 57ef1a08362ac6138aca2fa7678696b7006d692b..b3983da078759c085f618e54f9baed8a
 +	assertMatch(t, idx, r, filterlist.StorageID{})
  }
 diff --git a/internal/lookup/shortcut.go b/internal/lookup/shortcut.go
-index 5121d11f6cc4f4057ca5700eea4a865364ced695..a68f78da1d98241e031b3e2f714fe396d22720c2 100644
+index 5121d11..a68f78d 100644
 --- a/internal/lookup/shortcut.go
 +++ b/internal/lookup/shortcut.go
 @@ -8,6 +8,7 @@ import (
@@ -760,7 +822,7 @@ index 5121d11f6cc4f4057ca5700eea4a865364ced695..a68f78da1d98241e031b3e2f714fe396
 +	return ids, rest, nil
 +}
 diff --git a/internal/lookup/shortcut_test.go b/internal/lookup/shortcut_test.go
-index 545c16d07d3baa555dbbd9fd13e80679bedcc0f5..2d85032ca5fd536391848351e3a4df7d9706e614 100644
+index 545c16d..2d85032 100644
 --- a/internal/lookup/shortcut_test.go
 +++ b/internal/lookup/shortcut_test.go
 @@ -8,6 +8,7 @@ import (
@@ -965,7 +1027,7 @@ index 545c16d07d3baa555dbbd9fd13e80679bedcc0f5..2d85032ca5fd536391848351e3a4df7d
 +	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     177	   7033028 ns/op	 4648899 B/op	   66862 allocs/op
  }
 diff --git a/networkengine.go b/networkengine.go
-index b712fd4436d48fa6e14b009db3e559fa98efa810..2f9dcfefcfc75a66b7ab9df3e24ceef0c5cbe5ea 100644
+index b712fd4..2f9dcfe 100644
 --- a/networkengine.go
 +++ b/networkengine.go
 @@ -1,6 +1,8 @@
@@ -1002,7 +1064,7 @@ index b712fd4436d48fa6e14b009db3e559fa98efa810..2f9dcfefcfc75a66b7ab9df3e24ceef0
  		}
  	}
 diff --git a/networkengine_test.go b/networkengine_test.go
-index 391ba9faf042796284466de9dbd3c500d9105e2a..de3b4df7edb10758821279dc9cdb76370140dc0f 100644
+index 391ba9f..a4858a3 100644
 --- a/networkengine_test.go
 +++ b/networkengine_test.go
 @@ -109,6 +109,44 @@ func TestMatchSimplePattern(t *testing.T) {
@@ -1018,10 +1080,10 @@ index 391ba9faf042796284466de9dbd3c500d9105e2a..de3b4df7edb10758821279dc9cdb7637
 +		url       string
 +		sourceURL string
 +	}{{
-+		// The shortcut "ab.cd" is twice in the URL.
++		// The shortcut "abc.def" is twice in the URL.
 +		name:      "shortcut",
-+		ruleText:  "||ab.cd^",
-+		url:       "https://ab.cd/ab.cd",
++		ruleText:  "||abc.def^",
++		url:       "https://abc.def/abc.def/",
 +		sourceURL: "",
 +	}, {
 +		// Both permitted domains are domains of the source.
@@ -1095,7 +1157,7 @@ index 391ba9faf042796284466de9dbd3c500d9105e2a..de3b4df7edb10758821279dc9cdb7637
  
  // reqTypeToInternal converts a string value from requests.json to a valid
 diff --git a/urlfilter_test.go b/urlfilter_test.go
-index 5faa3d17951417a585f1e0a658522a1e81e29b61..4172d634e09897e0557720614df5ba336a27e3ee 100644
+index 5faa3d1..4172d63 100644
 --- a/urlfilter_test.go
 +++ b/urlfilter_test.go
 @@ -11,8 +11,12 @@ import (

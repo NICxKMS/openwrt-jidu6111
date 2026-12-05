@@ -1,22 +1,33 @@
 diff --git a/rules/network.go b/rules/network.go
-index 43b8710ffe56eb9f34c24aa1dac48d43d4286b5f..3cb77e622f731a701aec14e690b445a5a53a68e5 100644
+index 43b8710..251a504 100644
 --- a/rules/network.go
 +++ b/rules/network.go
 @@ -590,6 +590,10 @@ func (r *NetworkRule) preparePattern() {
  // matchPattern uses the regex pattern to match the request URL.  req must not
  // be nil.
  func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
-+	if domain, ok := extractSimpleDomainPattern(r.pattern); ok {
++	if domain, ok := extractSimpleDomainPattern(r.pattern); ok && isASCIIURL(req.URL) {
 +		return matchSimpleDomainPattern(req.URL, domain, r.IsOptionEnabled(OptionMatchCase))
 +	}
 +
  	r.initOnce.Do(r.preparePattern)
  	if r.matchesNothing {
  		return false
-@@ -604,6 +608,112 @@ func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
+@@ -604,6 +608,123 @@ func (r *NetworkRule) matchPattern(req *Request) (matched bool) {
  	return r.regexp.MatchString(req.URL)
  }
  
++// isASCIIURL identifies the byte matcher fast path. Non-ASCII URL text
++// needs the pinned regexp's rune-aware case folding and separator handling.
++func isASCIIURL(url string) bool {
++	for i := range len(url) {
++		if url[i] >= 0x80 {
++			return false
++		}
++	}
++	return true
++}
++
 +// extractSimpleDomainPattern reports whether pattern has the simple form
 +// "||<domain>^" containing only ASCII letters, digits, '.', '-', and '_'.
 +// When true, it can be matched directly without compiling a regular expression.
@@ -127,7 +138,7 @@ index 43b8710ffe56eb9f34c24aa1dac48d43d4286b5f..3cb77e622f731a701aec14e690b445a5
  // is important for DNS-level blocking.
  //
 diff --git a/rules/network_internal_test.go b/rules/network_internal_test.go
-index 0dfec990158f882d75287695f3366b554b572d84..3334411d323aa3123f110c6c60b537fc3cba2580 100644
+index 0dfec99..e22cfef 100644
 --- a/rules/network_internal_test.go
 +++ b/rules/network_internal_test.go
 @@ -1,6 +1,7 @@
@@ -138,7 +149,7 @@ index 0dfec990158f882d75287695f3366b554b572d84..3334411d323aa3123f110c6c60b537fc
  	"testing"
  
  	"github.com/AdguardTeam/golibs/container"
-@@ -628,3 +629,55 @@ func TestCompareFold(t *testing.T) {
+@@ -628,3 +629,82 @@ func TestCompareFold(t *testing.T) {
  		})
  	}
  }
@@ -151,6 +162,7 @@ index 0dfec990158f882d75287695f3366b554b572d84..3334411d323aa3123f110c6c60b537fc
 +		"||sub.example.org^",
 +		"||Example.Org^",
 +		"||a_b-c.test^",
++		"||k^",
 +	}
 +
 +	urls := []string{
@@ -171,12 +183,17 @@ index 0dfec990158f882d75287695f3366b554b572d84..3334411d323aa3123f110c6c60b537fc
 +		"http://a_b-c.test/ok",
 +		"http://x.a_b-c.test",
 +		"http://example.org/path",
++		"http://example.orgſ/",
++		"http://ſ.example.org/",
++		"http://K.example.org/",
++		"http://K",
++		"http://example.orgK/",
 +		"http://sub.sub.example.org/a",
 +		"",
 +	}
 +
 +	for _, pat := range patterns {
-+		domain, ok := extractSimpleDomainPattern(pat)
++		_, ok := extractSimpleDomainPattern(pat)
 +		require.True(t, ok, pat)
 +
 +		for _, matchCase := range []bool{false, true} {
@@ -187,10 +204,44 @@ index 0dfec990158f882d75287695f3366b554b572d84..3334411d323aa3123f110c6c60b537fc
 +
 +			re := regexp.MustCompile(reStr)
 +			for _, u := range urls {
-+				got := matchSimpleDomainPattern(u, domain, matchCase)
++				ruleText := pat
++				if matchCase {
++					ruleText += "$match-case"
++				}
++				nr, err := NewNetworkRule(ruleText, 1)
++				require.NoError(t, err)
++				got := nr.matchPattern(&Request{URL: u})
++
 +				want := re.MatchString(u)
 +				assert.Equalf(t, want, got, "pattern=%q matchCase=%v url=%q", pat, matchCase, u)
 +			}
 +		}
 +	}
 +}
++
++func TestReviewUnicodeShortDomain(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct {
++		rule string
++		want bool
++	}{
++		{"||k^", true}, {"||k^$match-case", false},
++	} {
++		nr, err := NewNetworkRule(tc.rule, 1)
++		require.NoError(t, err)
++		assert.Equal(t, tc.want, nr.Match(&Request{URL: "http://K", URLLowerCase: "http://k", Hostname: "K", RequestType: TypeDocument}))
++	}
++}
+diff --git a/rules/request.go b/rules/request.go
+index 93d38f2..11fbdec 100644
+--- a/rules/request.go
++++ b/rules/request.go
+@@ -204,7 +204,7 @@ func FillRequestForHostname(r *Request, hostname string) {
+ 	// TODO(d.kolyshev): Make r.URL to be [url.URL], then [url.AppendBinary]
+ 	// on usages.
+ 	r.URL = urlStr
+-	r.URLLowerCase = urlStr
++	r.URLLowerCase = strings.ToLower(urlStr)
+ 	r.Hostname = hostname
+ 
+ 	r.RequestType = TypeDocument
