@@ -1,5 +1,7 @@
 # Release operations
 
+Maintainer runbook. For downloading, installing or recovering firmware, use the [user guides](README.md#use-the-firmware).
+
 ## Release model
 
 The permanent source branch is `main`. Use temporary branches and isolated worktrees for development, review and fixes. Releases are immutable snapshots of reviewed source.
@@ -52,7 +54,9 @@ Published candidates for this configuration must carry both the resolved Linux c
 
 The SDK is retained locally by build ID. Record known issues and actual hardware coverage in release notes.
 
-The authenticated operator stages the exact assets as a draft and requests the protected GitHub workflow. Review the locally verified artifact hashes, notes and qualification evidence before approving the protected environment. GitHub exposes draft releases only to tokens with push access, so the protected job checks the maintainer approval first, then independently verifies source ancestry, hashes, actual device trees, kernel and signed APKs/index before publication. Any failed verification prevents publication. The job verifies public downloads before completing publication. If draft staging is interrupted, retry with the same tag and bytes; if public verification fails, rerun with the same inputs after inspection. Changed bytes require an unused tag.
+The operator stages the exact assets as a draft and requests the protected workflow. Review hashes, notes and qualification evidence before approving the environment. Draft downloads require push access; the protected job checks maintainer approval, then independently verifies ancestry, hashes, device trees, kernel and signed APKs/index. A failure before publication prevents the draft from going public.
+
+If staging is interrupted while the release is still a draft, inspect it and retry with the same tag and bytes. If verification of public downloads fails after publication, the release remains pending and is not eligible for activation or retirement of its predecessor. Do not run `make release-dev` or `make promote` again: staging refuses a published tag. Inspect the failed protected workflow and rerun its failed job using the original run (`gh run rerun RUN_ID --failed`), preserving the original inputs and obtaining maintainer approval again. The workflow rechecks the same manifest, source, receipt and current release eligibility before resuming. If the release or inputs differ, stop and investigate. Changed bytes require an unused tag.
 
 ## Hardware acceptance and Stable
 
@@ -99,3 +103,37 @@ make patch-report
 ```
 
 Request native preparation for relevant kernel/driver changes. Review CodeRabbit findings against the actual source. Report physical-router results separately and never publish without the required approval.
+
+## Write release notes
+
+For future releases, use a short user-facing summary before engineering detail:
+
+- Supported model, intended channel and available radio variants (including WCSS-off's 43 MiB reservation trade-off).
+- What changed for users and any migration or package-feed requirements.
+- Asset purposes, checksums/manifest and exact build identity.
+- Known limitations, hardware-tested profiles and untested cases.
+- Installation and recovery links, preferably to documentation at the immutable source commit when available.
+
+Distinguish published artifacts from source-only features and test-key qualification. Link the source comparison for detailed changes instead of pasting a development log. Do not edit already immutable release notes or replace published assets to match newer documentation.
+
+A concise release note can use this outline (replace bracketed fields with verified information; do not publish placeholders):
+
+```markdown
+## Who should install
+[Device, channel, available profiles and hardware verification]
+
+## Changes
+[User-visible fixes and important compatibility changes]
+
+## Install or upgrade
+[Exact installation documentation link, migration/backup requirements]
+
+## Downloads and recovery
+[Asset purposes, manifest/checksums and known-good recovery requirements]
+
+## Known limitations
+[Open issues, untested profiles, unavailable packages or recovery paths]
+
+## Technical details
+[Source revision, build identity, kernel, source comparison and verification]
+```

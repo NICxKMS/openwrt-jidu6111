@@ -1,4 +1,6 @@
-# Packages
+# Package development and reference
+
+For ordinary installation, start with the [user package guide](user/packages.md). This page covers compatibility, installer behavior, SDK builds and manual recovery.
 
 ## Package selection
 
@@ -17,17 +19,9 @@ AdGuard Home, collectd/RRD statistics and disk utilities such as blkid, dosfstoo
 
 ## Install packages with the browser dashboard
 
-Verify the router SSH host key independently and add it to known hosts. Configure authorized root SSH key authentication; load an encrypted SSH key into an agent when necessary.
+Follow the [user guide](user/packages.md#open-the-package-dashboard) for computer setup, SSH authentication, launching the dashboard and performing transactions. The installer reads firmware identity, selects the matching managed release (preferring Stable when it matches), verifies artifacts and serves the feed privately through an SSH tunnel. It does not rewrite the router's configured repositories.
 
-From the repository on your computer:
-
-```sh
-make install-packages ROUTER=192.168.50.1
-```
-
-Replace the address with your router's IP. The launcher reads firmware identity, selects the matching managed release (preferring Stable when it matches), verifies the assets and serves the feed privately through an SSH tunnel. It opens a local browser dashboard. Review dependency changes and confirm each operation. The installer does not rewrite the router's configured repositories.
-
-The browser workspace provides:
+The dashboard provides:
 
 | View | Purpose |
 | --- | --- |
@@ -41,11 +35,11 @@ The browser workspace provides:
 
 Select user-facing software rather than its libraries or service components. Supporting packages (including named dependencies and common internal package families) are hidden by default. Enable **Show supporting packages** to inspect them or explicitly queue a component when necessary. Useful standalone hardware drivers and diagnostics remain visible. The classification is a browsing heuristic, not an APK solver. Direct named references do not resolve virtual providers or version constraints. Installed package details distinguish APK world entries (which include firmware defaults) from packages not explicitly requested, when the world list is readable.
 
-APK resolves direct, transitive and shared dependencies once for the complete selection. Review separates requested changes from automatic dependency changes, with counts and full installed-size estimates for each. Already satisfied dependencies do not appear as new operations. A supporting package may also be intentionally requested through the advanced view; the installer does not automatically remove or alter those requests.
+APK resolves dependencies for the complete selection. Review separates requested and automatic changes, excluding already satisfied dependencies. The installed-size estimate is the full size of the affected packages, not the net storage change.
 
 Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. The browser refreshes its installed inventory after every transaction, including immediately completed transactions, before admitting new changes. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
 
-The transaction page retains up to 20 recent jobs for the running session and allows saving a receipt or the bounded APK log to a file. The displayed storage estimate sums full installed sizes and is not a net change estimate. External router package managers may still change state between native simulation and execution; do not run them concurrently.
+Activity retains up to 20 jobs for the session and can export a receipt or bounded APK log. Avoid concurrent external package operations; they can change state between simulation and execution.
 
 The installer uses native web modules, local assets and the Python standard library. For optional local browser regression testing with an existing Puppeteer installation, run:
 
@@ -65,7 +59,7 @@ This test uses a synthetic local router fixture, not live SSH or package install
 | `--terminal` | Use the numbered terminal menu |
 | `--no-browser` | Print the local dashboard URL |
 
-Before upgrading, export the package list using the dashboard. Back up service settings and data separately. After boot, restore the list to queue available missing requested packages. Inspect unavailable names and the proposed queue. The list stores package names, not executable APKs, configuration, version pins or databases.
+The [backup and restore guide](user/packages.md#back-up-and-restore-packages) covers the user workflow. The export stores requested package names, not executable APKs, configuration, version pins or databases.
 
 ## Build packages without rebuilding firmware
 
@@ -78,7 +72,7 @@ make package PACKAGE=luci-app-adguardhome CHANNEL=development \
   SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks
 ```
 
-Use `CHANNEL=stable` for the production build or `CHANNEL=development` for the candidate. Optionally specify `TAG` alongside the required `CHANNEL` to select an exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed packages a new version or release; custom LuCI recipes need an explicit package version. Prepare required supplements before installing the target firmware.
+Use `CHANNEL=stable` for the production build or `CHANNEL=development` for the candidate. Optionally specify `TAG` alongside the required `CHANNEL` to select an exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed installable package bytes a new version or release; custom LuCI recipes need an explicit package version. Isolated test-key qualification is not an installable artifact. Prepare required supplements before installing the target firmware.
 
 If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. Entirely new local recipes use native package metadata regeneration without a redundant feed refresh. Replacing a previously indexed recipe still refreshes the feed indexes. For example, after reviewing and pinning an upstream controller and its companion recipe:
 
@@ -89,11 +83,11 @@ python3 -B scripts/package_build.py build --channel development --jobs 8 \
   --dependency-recipe lua-vstruct=/trusted/recipes/lua-vstruct sqm-autorate
 ```
 
-Invalid local recipe paths and existing output directories are rejected before SDK preparation. The signing key must match the selected release manifest before its build information and feed are downloaded. This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
+Invalid local recipe paths and existing output directories are rejected before SDK preparation. In ordinary trusted builds, the signing key must match the selected release manifest before its build information and feed are downloaded. Isolated exact-base qualification instead verifies the canonical public key and uses a distinct test signing key; see [supplements](supplements.md). This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
 
-The builder selects the exact firmware build ID and corresponding SDK, or reconstructs the SDK from the release's pinned source and configuration when necessary. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
+In general compatible-upgrade mode, the builder selects the exact firmware build ID and matching SDK, reconstructing it from the release's pinned source and configuration when necessary. Strict exact-base qualification requires the retained SDK and does not reconstruct it. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
 
-The output contains signed APKs, `packages.adb` and `firmware.json`, which identifies the target firmware and asset digests. Dependency verification is performed against the canonical signed index. The final supplemental subset must also resolve alongside all base firmware package names and the exact kernel package version. The verifier checks concrete APK installation actions so a virtual provider cannot silently replace a required base package. This prevents an incompatible dependency from requiring removal of a base package or replacement of the kernel; compatible package upgrades remain possible and require review on the router. Runtime compatibility requires separate testing. Packages requiring unavailable kernel options or incompatible firmware libraries need a new firmware build.
+Ordinary trusted builds output signed APKs, `packages.adb` and `firmware.json`, which identifies the target firmware and asset digests. Isolated qualification outputs test-key artifacts and `qualification.json` instead, never an installable receipt. Dependency verification is performed against the canonical signed index. The final supplemental subset must also resolve alongside all base firmware package names and the exact kernel package version. The verifier checks concrete APK installation actions so a virtual provider cannot silently replace a required base package. This prevents an incompatible dependency from requiring removal of a base package or replacement of the kernel; compatible package upgrades remain possible and require review on the router. Runtime compatibility requires separate testing. Packages requiring unavailable kernel options or incompatible firmware libraries need a new firmware build.
 
 Install a supplemental feed alongside the canonical feed:
 
@@ -106,26 +100,19 @@ Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-s
 
 ## AdGuard Home first-run setup
 
-The pinned recipe restricts the unconfigured web setup listener to router loopback on port 3000. After installing the matching signed supplement, use an authorized SSH tunnel:
-
-```sh
-ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 root@192.168.50.1
-```
-
-Open `http://127.0.0.1:3000` on the computer while the tunnel is running. Select an appropriate management binding and DNS port during setup. Keep dnsmasq for DHCP and avoid conflicts between DNS listeners. Restrict administrative access to trusted networks. The loopback restriction applies to the unconfigured setup wizard; subsequent listeners follow the service configuration.
+The [user setup guide](user/packages.md#adguard-home-first-run-setup) covers the loopback wizard, secure access, resolver configuration and recovery. See [supplement lifecycle](supplements.md#adguard-home) and the recipe for the exact service contract.
 
 The [patch catalog](patches.md) also documents collectd's shared RRD mutex and the other package-level changes.
 
 ## Manual and offline installation
 
-To extract a verified release feed into an existing directory:
+Follow [save a feed for offline use](user/packages.md#save-a-feed-for-offline-use) for the managed download command. The tool writes a `feed/` subdirectory and checks the read-only firmware marker, board, target, architecture, complete kernel package version, public-key fingerprint and asset digests. If no exact managed release matches, do not substitute a newer feed.
 
-```sh
-python3 scripts/release_feed.py download --router 192.168.50.1 \
-  --output /linux/path/downloads
-```
+### Legacy releases and local feeds
 
-The tool writes a `feed/` subdirectory. It checks the read-only firmware marker, board, target, architecture, complete kernel package version, public-key fingerprint and asset digests. If no exact managed release matches, use a known verified local feed for that build.
+The [legacy Stable procedure](user/packages.md#legacy-stable-v100) explains download verification, extraction and the local-feed installer command. For managed builds or retired releases see [offline preparation](user/packages.md#save-a-feed-for-offline-use).
+
+For local feeds, the operator establishes the artifact's provenance and exact firmware match before selection; the installer cannot infer a managed release identity from the directory. Native APK signature and dependency checks still apply. A supplemental feed requires a managed build marker; do not mix supplements with the legacy-format Stable feed.
 
 Serve the extracted feed only from a trusted computer on the local network:
 
@@ -149,7 +136,7 @@ For an experimental local build, select the package with `make menuconfig`, comp
 
 ## Monitoring
 
-[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. The firmware no longer builds its own copy of these recipes. Use the official signed APK pair from the monitor release, verified against the trusted firmware key, with the exact canonical firmware dependency feed. Follow the monitor project's installation guide and review the native APK transaction before installing. Older firmware releases retain their original immutable feed; do not treat their embedded monitor recipes as current releases. For existing local source trees, preserve local edits and prepare a clean feed configuration without the retired monitor recipe links. Independent compatible package updates do not require a firmware rebuild. Artifact verification checks the signed feed for the monitor runtime dependencies and rejects either monitor package in the firmware inventory or canonical feed. The same offline solver used for optional SQM checks must resolve the monitor prerequisites while preserving every base package version. This validates the dependency feed, not the independently signed monitor release itself. Treat package dependencies, API compatibility and signing trust as separate requirements.
+[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) distributes its telemetry agent and LuCI app independently. Use its compatible signed pair with the installed firmware's exact dependency feed. Artifact verification requires the monitor dependencies, rejects either monitor APK in the firmware inventory or canonical feed, and checks dependency closure while preserving every base version. This validates the firmware feed, not the independent monitor release. Verify the monitor release's API compatibility and signing trust separately; compatible updates need no firmware rebuild.
 
 ### Install the independent APK pair
 
