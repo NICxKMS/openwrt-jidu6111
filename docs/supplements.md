@@ -18,7 +18,7 @@ These are the maintained recipes at the current source revision. The recipe vers
 | Vantage core, theme, traffic, optional APS and Tailscale tiles | [Pinned materializer and guide](../sources/supplements/vantage/README.md) | 1.3.0-r2 |
 | DNS enforcement operator helper | [Operator guide](../scripts/router/README.md) and [script](../scripts/router/dns-enforcement) | Source revision |
 
-The [patch catalog](patches.md) distinguishes supplemental AdGuard patches from the base feed recipe. Never reuse a package version for changed bytes. Select only needed Vantage packages; APS and Tailscale are optional. No permanent external feed or new signing trust is required.
+The [patch catalog](patches.md) distinguishes supplemental AdGuard patches from the base feed recipe. Never reuse an installable or published package version for changed bytes. Test-key qualification may use the production recipe version, but its differently signed artifacts are never installable. Select only needed Vantage packages; APS and Tailscale are optional. No permanent external feed or new signing trust is required.
 
 ## Exact SDK qualification and packaging
 

@@ -33,6 +33,8 @@ Optional packages include SQM/CAKE, WireGuard, TUN, Adblock-fast, HTTPS DNS prox
 
 The [patch catalog](docs/patches.md) describes the Qualcomm PPE/EDMA, ath11k, networking, memory and build changes. The [platform provenance](sources/jidu6111-driver-audit.md) records the underlying upstream contributions.
 
+<a id="install-on-the-router"></a>
+
 ## Install safely
 
 1. Confirm the case label and run `ubus call system board` on an OpenWrt router. Stop if the board ID does not match; never force an incompatible sysupgrade.
@@ -80,11 +82,13 @@ Substitute the actual router address. The dashboard selects the matching signed 
 | [Building](docs/building.md) | Configuration, incremental builds, tools, storage |
 | [Packages](docs/packages.md) | Installer, SDK compilation, signing and trust |
 | [Supplements](docs/supplements.md) | Optional recipes, qualification and recovery |
+| [DNS enforcement](scripts/router/README.md) | Optional firewall helper and resolver-outage recovery |
 | [Release operations](docs/release-operations.md) | Publication, promotion and retention |
 | [Hardware testing](docs/hardware-testing.md) | Acceptance checks and measurements |
 | [SQM and autorate](docs/sqm-autorate.md) | Traffic shaping, offload and variable rates |
 | [Observability](docs/observability.md) | Native diagnostic and accounting interfaces |
 | [PPE/EDMA](docs/ppe-edma.md) | Ethernet hardware counter semantics |
+| [Diagnostic fixtures](docs/fixtures/README.md) | Sanitized parser samples and their limitations |
 | [Patch catalog](docs/patches.md) | Downstream patches and device files |
 | [Platform provenance](sources/jidu6111-driver-audit.md) | Board and upstream driver support |
 | [Contributing](AGENTS.md) | Source layout, review and release rules |

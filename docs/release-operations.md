@@ -52,7 +52,9 @@ Published candidates for this configuration must carry both the resolved Linux c
 
 The SDK is retained locally by build ID. Record known issues and actual hardware coverage in release notes.
 
-The operator stages the exact assets as a draft and requests the protected workflow. Review hashes, notes and qualification evidence before approving the environment. Draft downloads require push access; the protected job checks maintainer approval, then independently verifies ancestry, hashes, device trees, kernel and signed APKs/index. Failed verification prevents publication; the workflow also verifies public downloads. After inspecting an interrupted staging or verification failure, retry with the same tag and bytes. Changed bytes require an unused tag.
+The operator stages the exact assets as a draft and requests the protected workflow. Review hashes, notes and qualification evidence before approving the environment. Draft downloads require push access; the protected job checks maintainer approval, then independently verifies ancestry, hashes, device trees, kernel and signed APKs/index. A failure before publication prevents the draft from going public.
+
+If staging is interrupted while the release is still a draft, inspect it and retry with the same tag and bytes. If verification of public downloads fails after publication, the release remains pending and is not eligible for activation or retirement of its predecessor. Do not run `make release-dev` or `make promote` again: staging refuses a published tag. Inspect the failed protected workflow and rerun its failed job using the original run (`gh run rerun RUN_ID --failed`), preserving the original inputs and obtaining maintainer approval again. The workflow rechecks the same manifest, source, receipt and current release eligibility before resuming. If the release or inputs differ, stop and investigate. Changed bytes require an unused tag.
 
 ## Hardware acceptance and Stable
 

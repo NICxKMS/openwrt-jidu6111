@@ -34,7 +34,7 @@ Inspect current Git status, branch, worktree, remote head, relevant callers and 
 
 ## Packages and runtime
 
-Keep essential networking, hardware, administration and recovery in the base image. Distribute optional packages through signed feeds or build on demand against the exact release SDK. Keep Stable and Development independently installable. Check board, target, architecture, build ID, full kernel APK version/ABI, signing key and dependencies. Changed package bytes require a new version or release.
+Keep essential networking, hardware, administration and recovery in the base image. Distribute optional packages through signed feeds or build on demand against the exact release SDK. Keep Stable and Development independently installable. Check board, target, architecture, build ID, full kernel APK version/ABI, signing key and dependencies. Changed installable or published package bytes require a new version or release. Isolated test-key qualification may use the same recipe version; its output must never be installed.
 
 Supplemental feeds must not replace the canonical firmware feed or force a firmware rebuild unless kernel/library requirements demand it. Preserve installer SSH host verification, private local serving, explicit transaction confirmation, dependency checks, repository isolation and accurate failure reporting.
 
