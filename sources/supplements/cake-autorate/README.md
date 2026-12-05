@@ -51,3 +51,6 @@ configuration/activation state, matching dependencies and firmware identity.
 Do not substitute another artifact solely because its package version matches.
 Test changes between lower and higher subscribed rates, loss of reflectors, link flaps, reload,
 stop, reboot and memory/load with real hardware before accepting migration.
+
+The package explicitly depends on coreutils-stat for ownership and mode
+checks: the exact firmware BusyBox configuration does not provide stat.

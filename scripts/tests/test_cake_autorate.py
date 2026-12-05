@@ -8,6 +8,15 @@ import unittest
 RECIPE = Path(__file__).resolve().parents[2] / 'sources/supplements/cake-autorate'
 
 
+class CakeRecipe(unittest.TestCase):
+    def test_stat_runtime_dependency(self):
+        # The target's BusyBox has no stat applet; it is not a base package.
+        makefile = (RECIPE / 'Makefile').read_text()
+        depends = next(line.split(':=', 1)[1].split() for line in makefile.splitlines()
+                       if line.strip().startswith('DEPENDS:='))
+        self.assertIn('+coreutils-stat', depends)
+
+
 class CakeLifecycle(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

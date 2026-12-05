@@ -18,7 +18,7 @@ define Package/cake-autorate
   CATEGORY:=Network
   TITLE:=Adaptive rate control for existing SQM CAKE queues
   URL:=https://github.com/lynxthecat/cake-autorate
-  DEPENDS:=+bash +fping +sqm-scripts
+  DEPENDS:=+bash +fping +sqm-scripts +coreutils-stat
   PKGARCH:=all
 endef
 
