@@ -45,7 +45,7 @@ def reviewed_changes(output, names, available, *, upgrade=False):
 
 class PackageSession:
     def __init__(self, router, kernel, installed, available, featured, remote, apk, refresh, resources,
-                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None):
+                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None, explicit_packages=()):
         self.router = router
         self.kernel = kernel
         self.feed_label = feed_label
@@ -56,6 +56,7 @@ class PackageSession:
         self.installed = deepcopy(installed)
         self.available = available
         self.featured = featured
+        self.explicit_packages = frozenset(explicit_packages)
         self.remote = remote
         self.apk = apk
         self.refresh = refresh
@@ -221,6 +222,9 @@ class PackageSession:
             changes, size = reviewed_changes(result.stdout, names, self.available, upgrade=upgrade)
         except ValueError as error:
             return 422, {"message": str(error), "output": result.stdout}
+        if any(change["name"] in self.explicit_packages and not change["requested"] for change in changes):
+            return 422, {"message": "Select AdGuard Home explicitly before changing its engine.",
+                         "output": result.stdout}
         if not self.has_space(size):
             return 422, {"message": "The selected packages exceed the router's free storage."}
         self.preview = {

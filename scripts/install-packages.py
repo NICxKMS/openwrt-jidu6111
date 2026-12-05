@@ -8,6 +8,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import ipaddress
+import os
 import re
 from pathlib import Path
 import shlex
@@ -32,7 +33,8 @@ FEATURED = {
     "vnstat2": "Traffic totals",
     "luci-app-sqm": "SQM with CAKE",
     "zram-swap": "Compressed swap (zram)",
-    "luci-app-adguardhome": "AdGuard Home",
+    "adguardhome": "AdGuard Home",
+    "luci-app-adguardhome": "AdGuard Home settings (LuCI)",
     "luci-app-adblock-fast": "Adblock Fast",
     "luci-app-https-dns-proxy": "Encrypted DNS",
     "luci-app-nlbwmon": "Per-device bandwidth usage",
@@ -40,6 +42,70 @@ FEATURED = {
     "luci-proto-wireguard": "WireGuard",
     "htop": "Process and memory monitor",
 }
+
+
+ADGUARD_PROFILES = {
+    "optimized": ("AdGuard Home — Optimized", "1.0.1-r3"),
+    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1-r4"),
+}
+
+
+def adguard_profile_feed(identity, choice="auto", explicit=None, *, state_root=None):
+    """Select at most one matching, separately signed engine feed.
+
+    Discovery only locates candidates; snapshot_supplement verifies identity
+    and assets, and the native APK client verifies the signed repository.
+    """
+    if choice not in {"auto", "none", *ADGUARD_PROFILES}:
+        raise ValueError("Unknown AdGuard Home profile")
+    if explicit is not None and choice not in ADGUARD_PROFILES:
+        raise ValueError("--adguard-feed requires an explicit --adguard-profile")
+    if choice == "none":
+        return None
+    if not identity.build_id or not re.fullmatch(r"[0-9a-f]{32}", identity.build_id):
+        if choice != "auto":
+            raise ValueError("AdGuard Home profiles require an exact firmware build marker")
+        return None
+    root = state_root if state_root is not None else Path(
+        os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))
+    ) / "jidu6111/supplements"
+    paths = {name: root / identity.build_id / "adguardhome" / version
+             for name, (_, version) in ADGUARD_PROFILES.items()}
+    if choice == "auto":
+        # A test-only qualification directory never has firmware.json.
+        found = [name for name, path in paths.items()
+                 if (path / "firmware.json").is_file()]
+        if "experimental" in found and sys.stdin.isatty():
+            print("\nAdGuard Home engine feeds:")
+            print("  1. Optimized (recommended)" +
+                  ("" if "optimized" in found else " — unavailable"))
+            print("  2. Experimental Filter (explicit opt-in)")
+            print("  3. Neither (base feed only)")
+            selected = input("Engine feed [1 if available, otherwise 3]: ").strip()
+            if selected == "2":
+                choice = "experimental"
+            elif selected == "3" or (not selected and "optimized" not in found):
+                return None
+            elif selected in ("", "1") and "optimized" in found:
+                choice = "optimized"
+            else:
+                raise ValueError("Select an available AdGuard Home engine feed")
+        elif "optimized" in found:
+            choice = "optimized"
+        else:
+            return None
+    path = Path(explicit) if explicit is not None else paths[choice]
+    if not (path / "firmware.json").is_file():
+        raise ValueError(f"No installable signed {choice} AdGuard Home feed in {path}")
+    return choice, path
+
+
+def validate_adguard_profile(catalog, profile):
+    expected = ADGUARD_PROFILES[profile][1]
+    if catalog.get("adguardhome", {}).get("version") != expected:
+        raise ValueError(f"AdGuard Home profile {profile} requires exact version {expected}")
+    if set(catalog) != {"adguardhome"}:
+        raise ValueError("AdGuard Home engine feed must contain only its qualified daemon APK")
 
 
 class FeedHandler(SimpleHTTPRequestHandler):
@@ -132,25 +198,26 @@ def world_profile(world):
     return sorted(names)
 
 
-def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
+def package_menu(ssh, apk, installed, available, verify_identity=lambda: True, *, featured=None):
     """Use the same transaction engine as the browser, without an HTTP server."""
     import time
+    featured = FEATURED if featured is None else featured
     kernel = installed.get("kernel", {}).get("version")
-    engine = PackageSession("terminal", kernel, installed, available, FEATURED,
+    engine = PackageSession("terminal", kernel, installed, available, featured,
                        partial(remote, ssh), apk, partial(packages, ssh, APK, "installed"),
-                       partial(resources, ssh), verify_identity=verify_identity)
-    choices = [name for name in FEATURED if name in available]
+                       partial(resources, ssh), verify_identity=verify_identity, explicit_packages=("adguardhome",))
+    choices = [name for name in featured if name in available]
     while True:
         print("\nJIDU6111 package installer")
         for number, name in enumerate(choices, 1):
-            label = FEATURED.get(name, name)
+            label = featured.get(name, name)
             status = " [installed]" if name in engine.installed else ""
             print(f"  {number:3}. {label} ({name}){status}")
         answer = input("Numbers to install, /search, m for main menu, q to quit: ").strip()
         if answer.lower() == "q":
             return
         if answer.lower() == "m":
-            choices = [name for name in FEATURED if name in available]
+            choices = [name for name in featured if name in available]
             continue
         if answer.startswith("/"):
             choices = sorted(name for name in available if answer[1:].strip().lower() in name.lower())
@@ -160,7 +227,9 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True):
         if not selection or any(value not in numbered for value in selection):
             print("Select package numbers from the menu.")
             continue
-        status, plan = engine.review({"names": [numbered[value] for value in selection]})
+        names = [numbered[value] for value in selection]
+        upgrade = len(names) == 1 and names[0] == "adguardhome" and names[0] in engine.installed
+        status, plan = engine.review({"names": names, **({"upgrade": True} if upgrade else {})})
         if status != 200:
             print(plan["message"])
             continue
@@ -297,7 +366,7 @@ def validate_supplement_catalog(catalog, identity):
 
 
 def install_with_feed(connection, forward, address, router, feed, label, identity, installed,
-                      *, terminal, launch_browser, supplements=()):
+                      *, terminal, launch_browser, supplements=(), adguard_profile=None, adguard_feed=None):
     with ExitStack() as stack:
         feed_port = stack.enter_context(served_feed(feed))
         port = subprocess.check_output(
@@ -319,6 +388,11 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                 f"Architecture mismatch. Router: {identity.architecture}. "
                 f"Feed: {feed_kernel.get('arch') or 'unknown'}."
             )
+        featured = dict(FEATURED)
+        if adguard_profile:
+            featured["adguardhome"] = ADGUARD_PROFILES[adguard_profile][0]
+        if adguard_feed is not None:
+            supplements = (*supplements, adguard_feed)
         for supplement in supplements:
             supplement_port = stack.enter_context(served_feed(supplement))
             port = subprocess.check_output(
@@ -327,19 +401,34 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
             if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
                 raise RuntimeError("SSH did not return a usable supplemental feed port.")
             repository = ["-X", f"http://127.0.0.1:{port}/packages.adb"]
-            validate_supplement_catalog(packages(connection, [*APK, *repository], "none"), identity)
+            catalog = packages(connection, [*APK, *repository], "none")
+            validate_supplement_catalog(catalog, identity)
+            if supplement == adguard_feed:
+                validate_adguard_profile(catalog, adguard_profile)
+            elif "adguardhome" in catalog and (adguard_profile or
+                    catalog["adguardhome"]["version"] in {v for _, v in ADGUARD_PROFILES.values()}):
+                raise ValueError("Use a separate explicit AdGuard Home profile feed, not --supplement")
             feed_apk += repository
         if supplements:
             available = packages(connection, feed_apk, "none")
             if (available.get("kernel", {}).get("version"), available.get("kernel", {}).get("arch")) != (identity.kernel, identity.architecture):
                 raise RuntimeError("Combined package feed changes the kernel identity.")
+        if adguard_profile:
+            validate_adguard_profile({"adguardhome": available.get("adguardhome", {})}, adguard_profile)
+        elif available.get("adguardhome", {}).get("version") == ADGUARD_PROFILES["experimental"][1]:
+            raise ValueError("Experimental AdGuard Home requires explicit profile selection")
+        if not adguard_profile:
+            version = available.get("adguardhome", installed.get("adguardhome", {})).get("version")
+            for name, (title, profile_version) in ADGUARD_PROFILES.items():
+                if version == profile_version:
+                    featured["adguardhome"] = title
         if terminal:
             package_menu(connection, feed_apk, installed, available,
-                         verify_identity=lambda: router_identity(connection) == identity)
+                         verify_identity=lambda: router_identity(connection) == identity, featured=featured)
             return
         serve_dashboard(
             PackageSession(
-                router, identity.kernel, installed, available, FEATURED,
+                router, identity.kernel, installed, available, featured,
                 partial(remote, connection), feed_apk,
                 partial(packages, connection, APK, "installed"),
                 partial(resources, connection), feed_label=label,
@@ -347,13 +436,15 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                           "architecture": identity.architecture, "build_id": identity.build_id,
                           "source": identity.source, "radio": identity.radio},
                 verify_identity=lambda: router_identity(connection) == identity,
+                explicit_packages=("adguardhome",),
                 profile=lambda: world_profile(remote(connection, ["cat", "/etc/apk/world"], capture=True).stdout),
             ),
             launch_browser=launch_browser,
         )
 
 
-def install(router, feed, *, channel="auto", terminal, launch_browser, supplements=()):
+def install(router, feed, *, channel="auto", terminal, launch_browser, supplements=(),
+            adguard_profile="auto", adguard_feed=None):
     with TemporaryDirectory(prefix="jidu6111-", dir="/tmp") as temp:
         workspace = Path(temp)
         with router_connection(router, workspace) as (connection, forward, address):
@@ -371,6 +462,12 @@ def install(router, feed, *, channel="auto", terminal, launch_browser, supplemen
             else:
                 label = "Local signed package feed"
                 feed = snapshot_feed(feed, workspace / "feed")
+            selected = adguard_profile_feed(identity, adguard_profile, adguard_feed)
+            engine_name, engine_feed = None, None
+            if selected:
+                engine_name, engine_path = selected
+                engine_feed = snapshot_supplement(engine_path, workspace / "adguard-profile", identity)
+                label += " · " + ADGUARD_PROFILES[engine_name][0]
             staged = [snapshot_supplement(path, workspace / f"supplement-{i}", identity)
                       for i, path in enumerate(supplements)]
             if staged:
@@ -378,6 +475,7 @@ def install(router, feed, *, channel="auto", terminal, launch_browser, supplemen
             install_with_feed(
                 connection, forward, address, router, feed, label, identity, installed,
                 terminal=terminal, launch_browser=launch_browser, supplements=staged,
+                adguard_profile=engine_name, adguard_feed=engine_feed,
             )
 
 
@@ -391,6 +489,9 @@ def main():
         help="release channel (default: prefer a matching Stable, then Development)",
     )
     parser.add_argument("--supplement", type=Path, action="append", default=[], help="matching signed supplemental feed directory; repeat as needed")
+    parser.add_argument("--adguard-profile", choices=("auto", "none", *ADGUARD_PROFILES),
+                        default="auto", help="select one exact-firmware AdGuard Home engine feed")
+    parser.add_argument("--adguard-feed", type=Path, help="override the selected signed engine feed directory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--terminal", action="store_true", help="use the numbered terminal menu")
     mode.add_argument("--no-browser", action="store_true", help="print the dashboard URL without opening it")
@@ -404,6 +505,7 @@ def main():
         install(
             args.router, args.feed, channel=args.channel,
             terminal=args.terminal, launch_browser=not args.no_browser, supplements=args.supplement,
+            adguard_profile=args.adguard_profile, adguard_feed=args.adguard_feed,
         )
     except (EOFError, KeyboardInterrupt):
         print()

@@ -105,8 +105,14 @@ python3 -B scripts/materialize-adguardhome.py optimized /private/agh-optimized
 python3 -B scripts/materialize-adguardhome.py experimental /private/agh-experimental
 ```
 
-Run the existing exact-SDK package builder once for each snapshot, with its
-own output directory and test-only key. Both packages have the name
+For sequential test-only qualification, `scripts/build-adguardhome-profiles.py`
+accepts the exact channel/tag, canonical public verification key, isolated test
+key and a new output directory. It attempts each build with eight jobs and
+retries with four only after a failed eight-job attempt. Retain separate logs.
+Use the existing team build lock when other agents are active.
+
+Alternatively, run the existing exact-SDK package builder once for each snapshot,
+with its own output directory and test-only key. Both packages have the name
 `adguardhome`, but distinct APK versions and recipe digests. The installed
 profile marker is `/usr/share/adguardhome/engine-profile`. Preserve both
 qualified artifacts for explicit package-level switching. Never combine the
@@ -114,6 +120,32 @@ experimental and optimized APKs in one automatic update feed; the solver
 would prefer r4. A switch back to r3 is an intentional downgrade and must
 follow the existing recovery and configuration backup procedure. No hot
 switching or second daemon is required.
+
+### Package installer
+
+Once separately authorized trusted signing has produced both installable feeds,
+store them under the matching firmware build ID:
+
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r3/`
+  — AdGuard Home — Optimized.
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r4/`
+  — AdGuard Home — Experimental Filter.
+
+The default state root is `~/.local/state`. Run `make install-packages` to
+discover an installable profile, or select one explicitly:
+
+```sh
+make install-packages ADGUARD_PROFILE=optimized
+make install-packages ADGUARD_PROFILE=experimental
+```
+
+Use `ADGUARD_FEED=/private/signed-feed` with an explicit profile to override
+the location, or `ADGUARD_PROFILE=none` to use only the ordinary base feed.
+Only one engine feed is available in each session. The installer requires
+the matching signed firmware receipt, asset hashes, architecture and native
+APK verification. Test-only qualification outputs are not installable.
+The installer does not automatically downgrade an installed r4 to r3;
+use the separately authorized recovery procedure for that transition.
 
 The experimental branch has known rule-attribution differences and remains
 test-only until independently qualified. Do not assume shared fixes remove

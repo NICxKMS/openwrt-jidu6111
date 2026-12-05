@@ -107,14 +107,14 @@ function selectPackage(name) {
 }
 const featureNames={
   "luci-app-sqm":"Smart Queue Management","luci-app-nicx-telemetry":"Nicx Router Monitor",
-  "luci-app-adguardhome":"AdGuard Home","luci-app-adblock-fast":"Adblock Fast",
+  "luci-app-adguardhome":"AdGuard Home settings (LuCI)","luci-app-adblock-fast":"Adblock Fast",
   "luci-app-https-dns-proxy":"Encrypted DNS","luci-proto-wireguard":"WireGuard",
   "luci-app-nlbwmon":"Bandwidth monitor","luci-app-statistics":"System graphs",
   "vnstat2":"Traffic totals","zram-swap":"Compressed swap","htop":"Process monitor"
 };
 const groupNames={network:"Networking & VPN",dns:"DNS & privacy",monitoring:"Monitoring",system:"System & storage",drivers:"Drivers & libraries",other:"Other"};
-const featureOrder=["luci-app-sqm","luci-proto-wireguard","luci-app-adblock-fast","luci-app-adguardhome","luci-app-https-dns-proxy","luci-app-nicx-telemetry","luci-app-nlbwmon","vnstat2","htop","zram-swap","luci-app-statistics"];
-function packageName(p){return featureNames[p.name]||p.title||p.name;}
+const featureOrder=["luci-app-sqm","luci-proto-wireguard","luci-app-adblock-fast","adguardhome","luci-app-adguardhome","luci-app-https-dns-proxy","luci-app-nicx-telemetry","luci-app-nlbwmon","vnstat2","htop","zram-swap","luci-app-statistics"];
+function packageName(p){return p.name==="adguardhome" ? (p.title||p.name) : (featureNames[p.name]||p.title||p.name);}
 function packageAction(p){
   const action=actionFor(p);
   const selected=state.selected.has(p.name);
@@ -140,6 +140,10 @@ function featureCard(p){
   top.append(title,statusFor(p));
   const bottom=node("div",undefined,"feature-bottom"),meta=node("div",undefined,"feature-meta");
   meta.append(node("code",p.name,"feature-name"));
+  if(p.name==="adguardhome"){
+    meta.append(node("small",p.installed?"Installed: "+p.installed:"Not installed"));
+    if(p.available)meta.append(node("small","Feed: "+p.version));
+  }
   bottom.append(meta,packageAction(p));
   card.append(node("span",groupNames[category(p.name)],"feature-category"),top,node("p",featured[p.name]?.description||p.description||"No description supplied.","feature-description"),bottom);
   return card;

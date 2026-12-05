@@ -105,6 +105,15 @@ class PackageDashboardTests(unittest.TestCase):
         self.plan += "(5/5) Installing libc (1)\n"
         self.assertEqual(self.dashboard.review({"names": ["htop", "nano"]})[0], 422)
 
+    def test_engine_changes_require_explicit_selection(self):
+        self.dashboard.explicit_packages = frozenset({"adguardhome"})
+        self.available["adguardhome"] = {"version": "1.0.1-r4", "installed-size": 1}
+        self.free = 101
+        self.plan = "(1/2) Installing htop (1.0-r1)\n(2/2) Installing adguardhome (1.0.1-r4)\n"
+        self.assertEqual(self.dashboard.review({"names": ["htop"]})[0], 422)
+        self.assertIsNone(self.dashboard.preview)
+        self.assertEqual(self.dashboard.review({"names": ["htop", "adguardhome"]})[0], 200)
+
     def test_rejects_preview_when_package_will_not_fit(self):
         self.free = 99
         status, body = self.dashboard.review({"names": ["htop"]})

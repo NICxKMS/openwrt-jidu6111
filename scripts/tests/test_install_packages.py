@@ -142,6 +142,41 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assets differ"):
                 INSTALLER.snapshot_supplement(source, root / "modified", self.identity)
 
+    def test_adguard_profile_discovery_requires_install_receipt_and_explicit_experimental(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opt = root / self.identity.build_id / "adguardhome" / "1.0.1-r3"
+            exp = root / self.identity.build_id / "adguardhome" / "1.0.1-r4"
+            for path in (opt, exp):
+                path.mkdir(parents=True)
+                (path / "qualification.json").write_text("{}")
+            self.assertIsNone(INSTALLER.adguard_profile_feed(self.identity, state_root=root))
+            with self.assertRaisesRegex(ValueError, "No installable signed"):
+                INSTALLER.adguard_profile_feed(self.identity, "experimental", state_root=root)
+            (exp / "firmware.json").write_text("{}")
+            with patch.object(sys.stdin, "isatty", return_value=False):
+                self.assertIsNone(INSTALLER.adguard_profile_feed(self.identity, state_root=root))
+            (opt / "firmware.json").write_text("{}")
+            with patch.object(sys.stdin, "isatty", return_value=False):
+                self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, state_root=root),
+                                 ("optimized", opt))
+            with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value="2"):
+                self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, state_root=root),
+                                 ("experimental", exp))
+            self.assertIsNone(INSTALLER.adguard_profile_feed(self.identity, "none", state_root=root))
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                INSTALLER.adguard_profile_feed(self.identity, explicit=exp, state_root=root)
+
+    def test_adguard_profile_catalog_matches_only_one_exact_daemon(self):
+        opt = {"adguardhome": {"version": "1.0.1-r3"}}
+        exp = {"adguardhome": {"version": "1.0.1-r4"}}
+        INSTALLER.validate_adguard_profile(opt, "optimized")
+        INSTALLER.validate_adguard_profile(exp, "experimental")
+        for catalog, profile in ((opt, "experimental"), (exp, "optimized"),
+                                 ({**exp, "other": {"version": "1"}}, "experimental")):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                INSTALLER.validate_adguard_profile(catalog, profile)
+
     def test_supplement_requires_kernel_compatible_packages(self):
         module = {"arch": self.identity.architecture, "depends": ["kernel=" + self.identity.kernel]}
         INSTALLER.validate_supplement_catalog({"kmod-demo": module}, self.identity)
