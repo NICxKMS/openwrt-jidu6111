@@ -15,7 +15,7 @@ source revision that contains it; do not copy a recipe from an unknown build.
 
 | Optional component | Maintained source | Candidate version |
 | --- | --- | --- |
-| AdGuard Home | `sources/supplements/adguardhome/README.md` and native recipe | 1.0.0-r5 |
+| AdGuard Home | `sources/supplements/adguardhome/README.md` and native recipe | 1.0.0-r6 |
 | CAKE autorate | `sources/supplements/cake-autorate/README.md` and native recipe | 3.2.2-r2 |
 | Vantage core, theme, traffic, optional APS and Tailscale tiles | `sources/supplements/vantage/README.md` and pinned materializer | 1.3.0-r2 |
 | DNS enforcement operator helper | `scripts/router/README.md` and `scripts/router/dns-enforcement` | Source-revision managed |
