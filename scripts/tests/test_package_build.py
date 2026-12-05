@@ -44,6 +44,41 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual(main(), 0)
                 self.assertEqual(build.call_args.args[0].verbosity, expected)
 
+    def test_strict_base_pins_every_concrete_version(self):
+        from package_build import base_package_constraints
+        kernel = self.dev["kernel"]
+        installed = {"kernel": [kernel, "aarch64_cortex-a53"], "libc": ["1.2.6-r5", "aarch64_cortex-a53"]}
+        self.assertEqual(base_package_constraints(installed, kernel, exact=True),
+                         (f"kernel={kernel}", "libc=1.2.6-r5"))
+
+    def test_recipe_tree_binds_contents_mode_and_rejects_nested_links(self):
+        from package_build import recipe_tree_digest, recipe_provenance
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Makefile").write_text("PKG_VERSION:=1\n")
+            script = root / "script"
+            script.write_text("hello")
+            before = recipe_tree_digest(root)
+            self.assertEqual(recipe_provenance(root), {"tree_sha256": before})
+            script.chmod(0o755)
+            self.assertNotEqual(recipe_tree_digest(root), before)
+            script.write_text("changed")
+            changed = recipe_tree_digest(root)
+            self.assertNotEqual(changed, before)
+            (root / "bad").symlink_to("/etc/passwd")
+            with self.assertRaisesRegex(ValueError, "regular files"):
+                recipe_tree_digest(root)
+
+    def test_qualification_options_are_explicit(self):
+        from unittest.mock import patch
+        from package_build import main
+        argv = ["package_build.py", "build", "--channel", "development", "--key", "/test/key",
+                "--output", "/test/out", "--exact-base", "--qualification-public-key", "/test/public", "demo"]
+        with patch.object(sys, "argv", argv), patch("package_build.compile_package") as build:
+            self.assertEqual(main(), 0)
+            self.assertTrue(build.call_args.args[0].exact_base)
+            self.assertEqual(build.call_args.args[0].qualification_public_key, Path("/test/public"))
+
     def test_external_sdk_compiler_is_relocated_without_original_tree(self):
         from package_build import external_toolchain_archive, restore_external_toolchain
         with tempfile.TemporaryDirectory() as directory:
