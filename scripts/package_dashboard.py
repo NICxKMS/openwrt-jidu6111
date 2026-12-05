@@ -103,7 +103,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.json_response(400, {"message": "Invalid request."})
             return
 
-        schemas = {"/api/preview": {"names", "upgrade"}, "/api/install": {"id"},
+        schemas = {"/api/preview": {"names", "upgrade", "engine_switch"}, "/api/install": {"id"},
                    "/api/profile": set(), "/api/refresh": set(), "/api/close": set()}
         if self.path not in schemas:
             self.json_response(404, {"message": "Action not found."})

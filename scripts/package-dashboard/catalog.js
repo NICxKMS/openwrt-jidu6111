@@ -13,7 +13,7 @@ export const featured = {
   },
   "adguardhome": {
     category: "dns", description: "AdGuard Home DNS filtering daemon. Choose the optimized or experimental engine feed when launching the installer.",
-    note: "The named engine is the feed candidate, not necessarily the installed engine. Preserve configuration and recovery artifacts before upgrading. Experimental filtering may change rule attribution. Returning to a lower version requires the documented recovery procedure.",
+    note: "The named engine is the feed candidate, not necessarily the installed engine. Preserve configuration and recovery artifacts before upgrading. Experimental filtering may change rule attribution. Switching engines restarts DNS. Keep the previous signed feed, a configuration backup and working DNS fallback.",
   },
   "luci-app-adguardhome": {
     category: "dns", description: "Filter ads and trackers across your network with AdGuard Home.",
@@ -80,6 +80,7 @@ export function filterPackages(packages, {query, filter, group, sort, updates}) 
 export function actionFor(pkg) {
   if (!pkg || !pkg.available || pkg.name === "kernel") return null;
   if (!pkg.installed) return "install";
+  if (pkg.engine_switch_available) return "switch";
   return pkg.update_available ? "update" : null;
 }
 

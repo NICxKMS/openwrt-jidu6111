@@ -198,14 +198,14 @@ def world_profile(world):
     return sorted(names)
 
 
-def package_menu(ssh, apk, installed, available, verify_identity=lambda: True, *, featured=None):
+def package_menu(ssh, apk, installed, available, verify_identity=lambda: True, *, featured=None, engine_switch_pair=None):
     """Use the same transaction engine as the browser, without an HTTP server."""
     import time
     featured = FEATURED if featured is None else featured
     kernel = installed.get("kernel", {}).get("version")
     engine = PackageSession("terminal", kernel, installed, available, featured,
                        partial(remote, ssh), apk, partial(packages, ssh, APK, "installed"),
-                       partial(resources, ssh), verify_identity=verify_identity, explicit_packages=("adguardhome",))
+                       partial(resources, ssh), verify_identity=verify_identity, explicit_packages=("adguardhome",), engine_switch_pair=engine_switch_pair)
     choices = [name for name in featured if name in available]
     while True:
         print("\nJIDU6111 package installer")
@@ -229,12 +229,16 @@ def package_menu(ssh, apk, installed, available, verify_identity=lambda: True, *
             continue
         names = [numbered[value] for value in selection]
         upgrade = len(names) == 1 and names[0] == "adguardhome" and names[0] in engine.installed
-        status, plan = engine.review({"names": names, **({"upgrade": True} if upgrade else {})})
+        switch = upgrade and engine.can_switch_engine()
+        status, plan = engine.review({"names": names, **({"engine_switch": True} if switch else
+                                                       {"upgrade": True} if upgrade else {})})
         if status != 200:
             print(plan["message"])
             continue
         print(plan["output"])
-        if input("Install these changes? [y/N] ").strip().lower() not in ("y", "yes"):
+        if switch:
+            print("Engine switching restarts DNS. Keep a configuration backup, working DNS fallback and the previous signed feed.")
+        if input("Switch engine? [y/N] " if switch else "Install these changes? [y/N] ").strip().lower() not in ("y", "yes"):
             continue
         # Defer SIGINT across admission and the entire wait. An admitted
         # transaction owns the feed until its worker has reached a final state.
@@ -422,9 +426,16 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
             for name, (title, profile_version) in ADGUARD_PROFILES.items():
                 if version == profile_version:
                     featured["adguardhome"] = title
+        switch_pair = None
+        if adguard_profile:
+            if adguard_profile == "experimental":
+                switch_pair = (ADGUARD_PROFILES["optimized"][1], ADGUARD_PROFILES["experimental"][1], "Upgrading")
+            else:
+                switch_pair = (ADGUARD_PROFILES["experimental"][1], ADGUARD_PROFILES["optimized"][1], "Downgrading")
         if terminal:
             package_menu(connection, feed_apk, installed, available,
-                         verify_identity=lambda: router_identity(connection) == identity, featured=featured)
+                         verify_identity=lambda: router_identity(connection) == identity, featured=featured,
+                         engine_switch_pair=switch_pair)
             return
         serve_dashboard(
             PackageSession(
@@ -436,7 +447,7 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                           "architecture": identity.architecture, "build_id": identity.build_id,
                           "source": identity.source, "radio": identity.radio},
                 verify_identity=lambda: router_identity(connection) == identity,
-                explicit_packages=("adguardhome",),
+                explicit_packages=("adguardhome",), engine_switch_pair=switch_pair,
                 profile=lambda: world_profile(remote(connection, ["cat", "/etc/apk/world"], capture=True).stdout),
             ),
             launch_browser=launch_browser,

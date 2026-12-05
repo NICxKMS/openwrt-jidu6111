@@ -92,8 +92,8 @@ function selectPackage(name) {
   else {
     // Keep updates individually reviewed until mixed transactions are validated
     // against the native APK version on the supported firmware.
-    if((action==="update" && state.selected.size) || [...state.selected.values()].includes("update")) {
-      notice("Review the existing selection first. Updates are reviewed one at a time.",true);return;
+    if((action!=="install" && state.selected.size) || [...state.selected.values()].some(a=>a!=="install")) {
+      notice("Review the existing selection first. Updates and engine switches are reviewed one at a time.",true);return;
     }
     state.selected.set(name,action);
   }
@@ -119,7 +119,7 @@ function packageAction(p){
   const action=actionFor(p);
   const selected=state.selected.has(p.name);
   const component=role(p.name).component;
-  const label=selected?"Selected":component?"Details":action==="update"?"Queue update":action?"Add":"Details";
+  const label=selected?"Selected":component?"Details":action==="switch"?"Switch engine":action==="update"?"Queue update":action?"Add":"Details";
   const add=button(label,()=>action&&(!component||selected)?selectPackage(p.name):showDetails(p.name),action&&!selected&&!component?"primary":"secondary");
   add.dataset.package=p.name;
   add.disabled=!!action&&!allowed()&&(!component||selected);
@@ -128,8 +128,8 @@ function packageAction(p){
   return add;
 }
 function statusFor(p){
-  const status=node("span",p.update_available?"Update available":p.installed?(p.available?"Installed":"Outside feed"):"Not installed","status");
-  status.dataset.kind=p.update_available?"update":p.installed?"installed":"available";
+  const status=node("span",p.engine_switch_available?"Switch available":p.update_available?"Update available":p.installed?(p.available?"Installed":"Outside feed"):"Not installed","status");
+  status.dataset.kind=p.engine_switch_available||p.update_available?"update":p.installed?"installed":"available";
   return status;
 }
 function featureCard(p){
@@ -221,7 +221,7 @@ function renderQueueDialog(){
   list.replaceChildren();
   for(const [name,action] of state.selected){
     const row=node("div",undefined,"queue-item"), label=node("div");
-    label.append(node("strong",packageName(find(name)||{name})),node("code",name),node("span",action==="update"?"Update":"Install","muted"));
+    label.append(node("strong",packageName(find(name)||{name})),node("code",name),node("span",action==="switch"?"Switch engine":action==="update"?"Update":"Install","muted"));
     const remove=button("Remove",()=>selectPackage(name),"quiet");remove.disabled=!allowed();remove.setAttribute("aria-label","Remove "+name+" from queue");
     row.append(label,remove);list.append(row);
   }
@@ -241,11 +241,11 @@ function showDetails(name) {
     const tools=["gawk","grep","sed","coreutils-sort"].filter(n=>actionFor(find(n))==="install"&&!state.selected.has(n));
     if(tools.length){
       const add=button("Queue recommended processing tools",()=>{
-        if(!allowed()||[...state.selected.values()].includes("update"))return;
+        if(!allowed()||[...state.selected.values()].some(a=>a!=="install"))return;
         for(const n of tools)if(actionFor(find(n))==="install")state.selected.set(n,"install");
         saveQueue();$("details").close();renderLibrary();
       });
-      add.disabled=!allowed()||[...state.selected.values()].includes("update");
+      add.disabled=!allowed()||[...state.selected.values()].some(a=>a!=="install");
       body.append(add);
     }
   }
@@ -270,7 +270,7 @@ function showDetails(name) {
   }
   const actions=node("div",undefined,"action-row");
   try{const u=new URL(p.url);if(["https:","http:"].includes(u.protocol)){const a=node("a","Project website ↗","button secondary");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";actions.append(a);}}catch{}
-  if(actionFor(p)){const b=button(state.selected.has(name)?"Remove from queue":role(name).component?"Queue component explicitly":"Add to queue",()=>{$("details").close();selectPackage(name);},"primary");b.disabled=!allowed();actions.append(b);}
+  if(actionFor(p)){const b=button(state.selected.has(name)?"Remove from queue":role(name).component?"Queue component explicitly":actionFor(p)==="switch"?"Switch engine":"Add to queue",()=>{$("details").close();selectPackage(name);},"primary");b.disabled=!allowed();actions.append(b);}
   body.append(actions);if(!$("details").open)$("details").showModal();else $("close-details").focus();
 }
 function applyCatalog(data) {
@@ -320,6 +320,7 @@ function renderTransaction() {
   if(plan){
     content.append(node("h2","Review package changes"),node("p","The native APK solver selected these exact versions. Confirm only if the changes are expected.","muted"));
     content.append(node("p","Target: "+state.data.router+" · "+state.data.feed_label,"transaction-target"));
+    if(plan.engine_switch)content.append(node("p","This switches the AdGuard Home filtering engine and may interrupt DNS. Before confirming, keep a configuration backup, working DNS fallback, and the previous signed engine feed. A successful APK transaction does not prove DNS service health.","notice"));
     const summary=node("div",undefined,"plan-summary");
     for(const [k,v] of [["Operations",plan.changes.length],["Estimated installed size",bytes(plan.size)],["Free storage",bytes(plan.storage?.free)]]){const cell=node("div");cell.append(node("span",k),node("strong",v));summary.append(cell);}
     content.append(summary,node("p","Estimate includes full installed sizes, not the net storage difference. Plan expires at "+time(plan.expires_at)+".","muted"));
@@ -335,12 +336,12 @@ function renderTransaction() {
       for(const change of items){
         const row=node("div",undefined,"change-row");const name=node("div");
         name.append(node("code",change.name),node("small",change.version));
-        row.append(node("strong",change.action==="Installing"?"Install":"Update"),name,node("span",bytes(change.size),"muted"));group.append(row);
+        row.append(node("strong",change.action==="Installing"?"Install":change.action==="Downgrading"?"Downgrade":"Update"),name,node("span",bytes(change.size),"muted"));group.append(row);
       }
     }
     logView(content,plan.output);
     const actions=node("div",undefined,"action-row");
-    const confirm=button("Confirm installation",submit,"primary");confirm.disabled=!allowed()||Date.now()/1000>=plan.expires_at;confirm.id="confirm";
+    const confirm=button(plan.engine_switch?"Confirm engine switch":"Confirm installation",submit,"primary");confirm.disabled=!allowed()||Date.now()/1000>=plan.expires_at;confirm.id="confirm";
     const back=button("Back to selection",()=>{state.preview=null;route("packages",true);});back.disabled=state.busy;
     actions.append(confirm,back);content.append(actions);
   }else if(state.pending){
@@ -400,7 +401,7 @@ async function review() {
   state.preview=null;state.viewed=null;state.reviewError=null;busy(true);route("transactions",true);notice("Checking native package dependencies and router state…");
   try {
     const names=[...state.selected.keys()], updates=[...state.selected].filter(([,a])=>a==="update").map(([n])=>n);
-    const plan=await api("preview",{names,upgrade:updates.length===1});
+    const plan=await api("preview",{names,upgrade:updates.length===1,engine_switch:names.length===1&&state.selected.get(names[0])==="switch"});
     applyCatalog(plan.catalog);
     if(state.page==="transactions"){
       state.preview=plan;notice("");
@@ -465,7 +466,7 @@ $("profile-file").addEventListener("change",async e=>{
     const installed=names.filter(n=>find(n)?.installed), available=names.filter(n=>actionFor(find(n))==="install"), missing=names.filter(n=>!installed.includes(n)&&!available.includes(n));
     const panel=$("restore-result");panel.hidden=false;panel.replaceChildren(node("h2","Restore preview"));
     for(const [label,items] of [["Already installed",installed],["Available to install",available],["Unavailable or protected",missing]]){const d=node("details");d.append(node("summary",label+" ("+items.length+")"),node("p",items.join(", ")||"None","muted"));panel.append(d);}
-    const add=button("Queue "+available.length+" available packages",()=>{if(!allowed())return;if([...state.selected.values()].includes("update")){notice("Review or clear the queued update first.",true);return;}for(const n of available)if(actionFor(find(n))==="install")state.selected.set(n,"install");saveQueue();route("packages",true);},"primary");add.disabled=!available.length;panel.append(add);
+    const add=button("Queue "+available.length+" available packages",()=>{if(!allowed())return;if([...state.selected.values()].some(a=>a!=="install")){notice("Review or clear the queued update first.",true);return;}for(const n of available)if(actionFor(find(n))==="install")state.selected.set(n,"install");saveQueue();route("packages",true);},"primary");add.disabled=!available.length;panel.append(add);
   }catch(error){notice(error.message,true);}
 });
 const theme=read("theme",matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light",true);

@@ -21,16 +21,25 @@ def expected_inventory(snapshot, changes):
     return versions(snapshot) | {item["name"]: item["version"] for item in changes}
 
 
-def reviewed_changes(output, names, available, *, upgrade=False):
+def reviewed_changes(output, names, available, *, upgrade=False, engine_switch=None):
     """Validate native APK's proposed actions; both installer UIs use this."""
+    operations = apk_operations(output)
+    if engine_switch is not None:
+        old, new, action = engine_switch
+        if names != ["adguardhome"] or operations != [(action, "adguardhome", f"{old} -> {new}")]:
+            raise ValueError("Engine switching must change only the exact reviewed AdGuard Home version.")
+        if available.get("adguardhome", {}).get("version") != new:
+            raise ValueError("The engine feed no longer matches the reviewed version.")
     changes = []
-    for action, name, detail in apk_operations(output):
+    for action, name, detail in operations:
         entry = available.get(name, {})
         size = entry.get("installed-size", 0)
         if not isinstance(size, int) or size < 0:
             size = 0
         changes.append({"action": action, "name": name, "version": detail.split(" -> ")[-1],
                         "requested": name in names, "size": size})
+    if engine_switch is not None:
+        return changes, sum(change["size"] for change in changes)
     requested = {name: "Upgrading" if upgrade else "Installing" for name in names}
     actions = {change["name"]: change["action"] for change in changes}
     if (any(actions.get(name) != action for name, action in requested.items())
@@ -45,7 +54,7 @@ def reviewed_changes(output, names, available, *, upgrade=False):
 
 class PackageSession:
     def __init__(self, router, kernel, installed, available, featured, remote, apk, refresh, resources,
-                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None, explicit_packages=()):
+                 *, feed_label="Signed package feed", verify_identity=lambda: True, profile=None, identity=None, explicit_packages=(), engine_switch_pair=None):
         self.router = router
         self.kernel = kernel
         self.feed_label = feed_label
@@ -57,6 +66,7 @@ class PackageSession:
         self.available = available
         self.featured = featured
         self.explicit_packages = frozenset(explicit_packages)
+        self.engine_switch_pair = engine_switch_pair
         self.remote = remote
         self.apk = apk
         self.refresh = refresh
@@ -112,6 +122,13 @@ class PackageSession:
     def refresh_updates(self):
         self.updates, self.update_versions = self.compare_updates(self.installed)
 
+    def can_switch_engine(self):
+        if self.engine_switch_pair is None:
+            return False
+        old, new, _ = self.engine_switch_pair
+        return (self.installed.get("adguardhome", {}).get("version") == old and
+                self.available.get("adguardhome", {}).get("version") == new)
+
     def catalog(self):
         with self.state_lock:
             return self._catalog()
@@ -142,7 +159,9 @@ class PackageSession:
                     "installed_depends": self.installed.get(name, {}).get("depends", []),
                     "title": self.featured.get(name),
                     "available": name in self.available,
-                    "update_available": name in self.updates,
+                    "update_available": name in self.updates and not (
+                        name == "adguardhome" and self.can_switch_engine()),
+                    "engine_switch_available": name == "adguardhome" and self.can_switch_engine(),
                     "size": entry.get("installed-size"),
                     "download": entry.get("file-size", 0),
                     "depends": entry.get("depends", []),
@@ -194,16 +213,25 @@ class PackageSession:
             return 409, {"message": "Verify the previous installation before starting another."}
         names = payload.get("names")
         upgrade = payload.get("upgrade", False)
+        switch = payload.get("engine_switch", False)
         if (
-            not isinstance(upgrade, bool) or not isinstance(names, list)
+            not isinstance(upgrade, bool) or not isinstance(switch, bool) or (upgrade and switch)
+            or not isinstance(names, list)
             or not names or len(names) > len(self.available)
             or any(not isinstance(name, str) or name == "kernel" or name not in self.available for name in names)
         ):
             return 400, {"message": "Choose packages from the signed feed."}
+        if switch and names != ["adguardhome"]:
+            return 400, {"message": "Select only AdGuard Home to switch engines."}
         if upgrade and len(names) != 1:
             return 400, {"message": "Choose one installed package to update."}
         self.sync()
-        if upgrade:
+        if switch:
+            if not self.can_switch_engine():
+                return 400, {"message": "Select a matching signed engine feed and an installed supported profile."}
+        elif upgrade:
+            if names[0] == "adguardhome" and self.can_switch_engine():
+                return 400, {"message": "Use Switch engine to change filtering profiles explicitly."}
             if names[0] not in self.installed:
                 return 400, {"message": "Choose one installed package to update."}
             if self.update_versions is None:
@@ -219,7 +247,8 @@ class PackageSession:
             return 422, {"message": "APK could not resolve these packages.", "output": result.stdout}
         preview_id = secrets.token_urlsafe(18)
         try:
-            changes, size = reviewed_changes(result.stdout, names, self.available, upgrade=upgrade)
+            changes, size = reviewed_changes(result.stdout, names, self.available, upgrade=upgrade,
+                                             engine_switch=self.engine_switch_pair if switch else None)
         except ValueError as error:
             return 422, {"message": str(error), "output": result.stdout}
         if any(change["name"] in self.explicit_packages and not change["requested"] for change in changes):
@@ -228,7 +257,7 @@ class PackageSession:
         if not self.has_space(size):
             return 422, {"message": "The selected packages exceed the router's free storage."}
         self.preview = {
-            "size": size, "upgrade": upgrade,
+            "size": size, "upgrade": upgrade, "engine_switch": switch,
             "id": preview_id, "names": names, "output": result.stdout,
             "snapshot": deepcopy(self.installed),
             "expires": time.monotonic() + PLAN_TTL,
@@ -237,6 +266,7 @@ class PackageSession:
         }
         return 200, {
             "id": preview_id, "names": names, "output": result.stdout, "changes": changes,
+            "engine_switch": switch,
             "size": size, "expires_at": self.preview["expires_at"],
             "storage": self.metrics.get("storage"), "catalog": self.catalog(),
         }
@@ -273,7 +303,10 @@ class PackageSession:
                 "preview_id": preview["id"], "apk_exit": None,
                 "versions": {name: self.available[name]["version"] for name in preview["names"]},
                 "upgrade": preview["upgrade"],
-                "message": "Updating the selected package…" if preview["upgrade"] else "Installing packages on the router…",
+                "engine_switch": preview["engine_switch"],
+                "message": ("Switching AdGuard Home engine…" if preview["engine_switch"] else
+                            "Updating the selected package…" if preview["upgrade"] else
+                            "Installing packages on the router…"),
             }
             self.history[preview["id"]] = self.job
             # Keep bounded session history; old plan IDs cannot be admitted again.
@@ -330,7 +363,8 @@ class PackageSession:
                    and sorted(self.operations + apk_operations(self.operation_tail)) == apk_operations(plan["output"]))
         success = matched and job["apk_exit"] == 0
         if success:
-            message = "Package updated." if job["upgrade"] else "Packages installed."
+            message = ("Engine package changed; check DNS service health." if job.get("engine_switch")
+                       else "Package updated." if job["upgrade"] else "Packages installed.")
         elif job["apk_exit"] not in (None, 0):
             message = "APK reported an error during the reviewed changes. Check the log."
         else:

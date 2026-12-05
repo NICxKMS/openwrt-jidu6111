@@ -117,8 +117,8 @@ with its own output directory and test-only key. Both packages have the name
 profile marker is `/usr/share/adguardhome/engine-profile`. Preserve both
 qualified artifacts for explicit package-level switching. Never combine the
 experimental and optimized APKs in one automatic update feed; the solver
-would prefer r4. A switch back to r3 is an intentional downgrade and must
-follow the existing recovery and configuration backup procedure. No hot
+would prefer r4. A switch back to r3 is an intentional downgrade, reviewed by the installer
+with the same configuration backup and recovery prerequisites. No hot
 switching or second daemon is required.
 
 ### Package installer
@@ -144,8 +144,13 @@ the location, or `ADGUARD_PROFILE=none` to use only the ordinary base feed.
 Only one engine feed is available in each session. The installer requires
 the matching signed firmware receipt, asset hashes, architecture and native
 APK verification. Test-only qualification outputs are not installable.
-The installer does not automatically downgrade an installed r4 to r3;
-use the separately authorized recovery procedure for that transition.
+When the other known engine is installed, the matching signed feed exposes
+a separate Switch engine action. It previews and admits only the exact
+r3-to-r4 or r4-to-r3 transaction, with no other APK changes. Ordinary updates
+cannot perform that transition. Keep a configuration backup, working DNS
+fallback and the previous signed feed before confirming; the installer
+verifies APK state but does not automatically validate DNS health or roll
+back the service. Hardware qualification remains a separate requirement.
 
 The experimental branch has known rule-attribution differences and remains
 test-only until independently qualified. Do not assume shared fixes remove
