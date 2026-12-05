@@ -1,0 +1,135 @@
+#!/bin/bash
+# procd owns one primary instance. Never create/remove qdiscs or change SQM UCI.
+set -u
+set -o pipefail
+export LC_ALL=C
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+fail() { printf 'cake-autorate: %s\n' "$*" >&2; exit 1; }
+get() { uci -q get "$1"; }
+valid_if() { [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$ ]]; }
+valid_rate() { [[ $1 =~ ^[1-9][0-9]{0,8}$ ]]; }
+trusted_config() {
+	local mode
+	[[ -O $1 && ! -L $1 ]] || return 1
+	mode=$(stat -c '%a' "$1") || return 1
+	[[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 022) == 0 ))
+}
+
+profile=${1:?configuration path required}
+[[ -f $profile && -d ${profile%/*} ]] &&
+	trusted_config "$profile" && trusted_config "${profile%/*}" ||
+	fail 'configuration must be owned by the service user and not writable by others'
+bash -n "$profile" || fail 'invalid shell configuration'
+[[ $(get cake-autorate.primary.enabled) == 1 ]] || exit 0
+# Keep the kernel lock for the entire controller lifetime, including child
+# cleanup. The pinned BusyBox configuration provides flock. Do not unlink it.
+umask 077
+# /var/lock is world-writable on OpenWrt. Use its root-owned run directory.
+lock_dir=/var/run
+lock_file="$lock_dir/cake-autorate-primary.lock"
+[[ -d $lock_dir ]] && trusted_config "$lock_dir" ||
+	fail 'unsafe instance lock directory'
+if [[ -e $lock_file || -L $lock_file ]]; then
+	[[ -f $lock_file ]] && trusted_config "$lock_file" ||
+		fail 'unsafe instance lock file'
+fi
+exec 9>>"$lock_file" || fail 'cannot open instance lock'
+flock -n 9 || fail 'another controller still owns the instance lock'
+section=$(get cake-autorate.primary.sqm_section) || fail 'select an SQM section'
+network=$(get cake-autorate.primary.network) || fail 'select a logical network'
+[[ $section =~ ^[a-zA-Z0-9_]+$ && $network =~ ^[a-zA-Z0-9_]+$ ]] ||
+	fail 'invalid or missing named SQM section/logical network'
+export CAKE_AUTORATE_SCRIPT_PREFIX=/usr/lib/cake-autorate
+export CAKE_AUTORATE_CONFIG_PREFIX="${profile%/*}"
+# Administrator-owned configuration intentionally uses bash, as does upstream.
+. "$CAKE_AUTORATE_SCRIPT_PREFIX/defaults.sh"
+. "$profile"
+valid_if "$ul_if" && valid_if "$dl_if" && [[ $dl_if == ifb* && $ul_if != "$dl_if" ]] ||
+	fail 'invalid CAKE interfaces'
+[[ $pinger_binary == fping ]] || fail 'this package supports the declared fping dependency'
+[[ $adjust_dl_shaper_rate =~ ^[01]$ && $adjust_ul_shaper_rate =~ ^[01]$ ]] ||
+	fail 'invalid rate-adjustment flags'
+for direction in dl ul; do
+	for bound in min base max; do
+		name="${bound}_${direction}_shaper_rate_kbps"
+		valid_rate "${!name}" || fail 'invalid rate bounds'
+	done
+	min="min_${direction}_shaper_rate_kbps"
+	base="base_${direction}_shaper_rate_kbps"
+	max="max_${direction}_shaper_rate_kbps"
+	(( ${!min} <= ${!base} && ${!base} <= ${!max} )) || fail 'unordered rate bounds'
+done
+
+# Only exactly one root qdisc of type cake, not mq, cake_mq or child CAKE.
+root_handle() {
+	tc qdisc show dev "$1" 2>/dev/null |
+		awk '$1=="qdisc" && $4=="root" { n++; if ($2=="cake" && $3 ~ /^[0-9a-fA-F]+:$/) h=$3 } END { if(n==1 && h!="") print h; else exit 1 }'
+}
+
+mapping() {
+	[[ $(get cake-autorate.primary.sqm_section) == "$section" &&
+	   $(get cake-autorate.primary.network) == "$network" &&
+	   $(get "sqm.$section") == queue &&
+	   $(get "sqm.$section.enabled") == 1 &&
+	   $(get "sqm.$section.interface") == "$ul_if" &&
+	   $(get "sqm.$section.qdisc") == cake ]] || return 1
+	local upload download redirect up down status device l3_device
+	status=$(ubus call "network.interface.$network" status 2>/dev/null) || return 1
+	[[ $(jsonfilter -s "$status" -e '@.up') == true ]] || return 1
+	device=$(jsonfilter -s "$status" -e '@.device') || device=''
+	l3_device=$(jsonfilter -s "$status" -e '@.l3_device') || l3_device=''
+	[[ $device == "$ul_if" || $l3_device == "$ul_if" ]] || return 1
+	upload=$(get "sqm.$section.upload") && download=$(get "sqm.$section.download") &&
+		valid_rate "$upload" && valid_rate "$download" || return 1
+	redirect=$(tc -p filter show parent ffff: dev "$ul_if" 2>/dev/null |
+		awk 'match($0,/Redirect to device [^ )]+/) { n++; d=substr($0,RSTART+19,RLENGTH-19) } END { if(n==1) print d; else exit 1 }') || return 1
+	[[ $redirect == "$dl_if" ]] || return 1
+	up=$(root_handle "$ul_if") && down=$(root_handle "$dl_if") || return 1
+	printf '%s %s %s %s\n' "$up" "$down" "$upload" "$download"
+}
+
+# Bound readiness wait; procd owns retry limits. Opt-out interrupts the wait.
+snapshot=''
+for ((attempt=0; attempt<6; attempt++)); do
+	[[ $(get cake-autorate.primary.enabled) == 1 ]] || exit 0
+	if snapshot=$(mapping); then break; fi
+	sleep 5
+done
+[[ -n $snapshot ]] || fail 'no unambiguous ordinary SQM CAKE pair'
+read -r up_handle down_handle fixed_up fixed_down <<< "$snapshot"
+
+# A stopped or failed controller leaves shaping in place. Restore only the
+# original SQM rates while the same queue handles and configuration still match.
+restore_rates() {
+	local current
+	current=$(mapping) || return 0
+	[[ $current == "$snapshot" ]] || return 0
+	if ((adjust_ul_shaper_rate)); then
+		tc qdisc change dev "$ul_if" root handle "$up_handle" cake bandwidth "${fixed_up}Kbit" ||
+			printf 'cake-autorate: upload restore failed; restart SQM manually\n' >&2
+	fi
+	if ((adjust_dl_shaper_rate)); then
+		tc qdisc change dev "$dl_if" root handle "$down_handle" cake bandwidth "${fixed_down}Kbit" ||
+			printf 'cake-autorate: download restore failed; restart SQM manually\n' >&2
+	fi
+}
+
+stopping=0
+child=''
+stop_child() {
+	stopping=1
+	[[ -z $child ]] || kill -TERM "$child" 2>/dev/null || :
+}
+trap stop_child TERM INT
+/bin/bash "$CAKE_AUTORATE_SCRIPT_PREFIX/cake-autorate.sh" "$profile" &
+child=$!
+# If TERM arrived between starting and recording the PID, forward it now.
+((stopping == 0)) || stop_child
+wait "$child" || :
+# A trapped signal can interrupt wait before upstream's cleanup has completed.
+if ((stopping)); then wait "$child" || :; fi
+trap '' TERM INT
+restore_rates
+((stopping)) && exit 0
+fail 'controller exited unexpectedly'
