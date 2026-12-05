@@ -1,11 +1,12 @@
 ## Change and scope
 
-Problem, intended outcome, concrete changes, affected contracts and intentionally excluded work.
+Problem, intended outcome, concrete changes, affected contracts and intentionally excluded work. One coherent outcome; related changes only. For firmware differential review, identify the exact last Stable and candidate and the downstream changes under review.
 
 ## PR structure
 
 - Target branch / immediate parent (protected integration branch by default):
-- Related or dependent PRs and required review/merge order, if applicable:
+- Related/dependent PRs and native GitHub stack link/order, if applicable:
+- Changed-file count (target ≤140; explain any justified exception):
 - Why a separate PR is justified, or which existing scope is being extended:
 - Superseded PRs and preservation evidence, if applicable (original heads, changed paths, evolved source, features and tests):
 

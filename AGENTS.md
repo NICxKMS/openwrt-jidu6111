@@ -72,12 +72,18 @@ Read [release-operations.md](docs/release-operations.md) for the release lifecyc
 
 ### Pull request structure and lifecycle
 
-Keep build/package infrastructure separate from kernel/board feature changes when independently reviewable. Stack only when a genuine dependency exists. Monitoring software and its releases belong in the monitoring repository.
+Keep each PR focused on one coherent outcome: only related code, tests, documentation and necessary dependencies. Aim for at most 140 changed files per PR; split larger work at meaningful boundaries rather than arbitrary file counts. Keep independently reviewable build/package infrastructure separate from kernel/board changes. Monitoring software and its releases belong in the monitoring repository.
+
+For genuine dependencies, use GitHub native stacked PRs (official `gh stack` extension or GitHub UI), verify native stack membership and order, and target the immediate parent. Independent PRs target the integration branch; do not create artificial stacks. Native stack tooling does not override the existing prohibition on unauthorized history rewriting.
+
+Agents may contribute related fixes, tests and documentation to another agent's existing PR without coordinator approval. Coordinate directly, verify current remote head, avoid concurrent writes to the same branch/worktree, and preserve all unrelated work. Do not create duplicate PRs or add unrelated changes.
+
+This is a personal router project: favor simple, practical engineering. Do not add frameworks, abstractions, infrastructure or speculative features without a demonstrated need.
 
 #### Plan and create
 - Read the current Git state, open pull requests (PRs), their actual diffs and dependencies before changing source. Check the repository, worktree, branch and remote head; preserve other agents' uncommitted work.
 - Use one cohesive PR for an independently reviewable and testable outcome. Continue the existing PR when fixes, review feedback, tests or documentation belong to its scope. Separate unrelated work; avoid competing PRs and unnecessary fragmentation.
-- Target the repository's protected integration branch by default. Use a temporary task branch and isolated worktree. Stack PRs only for a real source or build dependency, targeting the immediate parent branch. Keep stacks shallow and document dependency, review and merge order. Cross-repository dependencies are links and compatibility contracts, not Git stacks.
+- Target the repository's protected integration branch by default. Use a temporary task branch and isolated worktree. Stack PRs only for a real source or build dependency, targeting the immediate parent branch. Keep native stacks shallow and document dependency, review and merge order. Cross-repository dependencies are links and compatibility contracts, not Git stacks.
 - Open a draft using the repository PR template. Give it a descriptive title, clear scope, base, dependencies, acceptance criteria and known limitations. Keep commits focused and preserve repository ownership boundaries.
 
 #### Update, validate and review
@@ -98,6 +104,8 @@ Keep build/package infrastructure separate from kernel/board feature changes whe
 - At handoff, report current PR links, head/base revisions, draft or merge status, required checks, unresolved reviews, dependencies, blockers and next maintainer actions. Be concise; do not invent completed checks or impose unnecessary process on small changes.
 
 ## 7. Verification and review
+
+For firmware differential review, compare the exact last Stable release and exact candidate. Review only our downstream changes since Stable: added or modified patches, drivers, board overlays, package selection/configuration, feed overlays and repository-owned scripts or other changes. Inspect upstream context only to verify applicability, interactions, compatibility or defects attributable to our changes. Do not undertake exhaustive upstream OpenWrt/kernel/package review or fix unrelated upstream defects. Preserve all applicable safety and validation requirements.
 
 Match validation depth to the risk and scope:
 
