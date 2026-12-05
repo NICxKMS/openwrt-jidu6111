@@ -146,7 +146,7 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             opt = root / self.identity.build_id / "adguardhome" / "1.0.1-r5"
-            exp = root / self.identity.build_id / "adguardhome" / "1.0.1-r6"
+            exp = root / self.identity.build_id / "adguardhome" / "1.0.1-r7"
             for path in (opt, exp):
                 path.mkdir(parents=True)
                 (path / "qualification.json").write_text("{}")
@@ -178,7 +178,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_adguard_profile_catalog_matches_only_one_exact_daemon(self):
         opt = {"adguardhome": {"version": "1.0.1-r5"}}
-        exp = {"adguardhome": {"version": "1.0.1-r6"}}
+        exp = {"adguardhome": {"version": "1.0.1-r7"}}
         INSTALLER.validate_adguard_profile(opt, "optimized")
         INSTALLER.validate_adguard_profile(exp, "experimental")
         for catalog, profile in ((opt, "experimental"), (exp, "optimized"),
@@ -188,12 +188,14 @@ class InstallerTests(unittest.TestCase):
 
     def test_adguard_engine_switch_from_current_and_historical_versions(self):
         for installed, profile, expected in (
-            ("1.0.1-r3", "experimental", ("1.0.1-r3", "1.0.1-r6", "Upgrading")),
+            ("1.0.1-r3", "experimental", ("1.0.1-r3", "1.0.1-r7", "Upgrading")),
             ("1.0.1-r4", "optimized", ("1.0.1-r4", "1.0.1-r5", "Upgrading")),
-            ("1.0.1-r5", "experimental", ("1.0.1-r5", "1.0.1-r6", "Upgrading")),
-            ("1.0.1-r6", "optimized", ("1.0.1-r6", "1.0.1-r5", "Downgrading")),
+            ("1.0.1-r5", "experimental", ("1.0.1-r5", "1.0.1-r7", "Upgrading")),
+            ("1.0.1-r7", "optimized", ("1.0.1-r7", "1.0.1-r5", "Downgrading")),
             ("1.0.1-r3", "optimized", None),
             ("1.0.1-r4", "experimental", None),
+            ("1.0.1-r6", "experimental", None),
+            ("1.0.1-r6", "optimized", ("1.0.1-r6", "1.0.1-r5", "Downgrading")),
             ("1.0.0-r4", "optimized", None),
         ):
             with self.subTest(installed=installed, profile=profile):

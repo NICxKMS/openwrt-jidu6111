@@ -23,7 +23,7 @@ class ProfileBuildTests(unittest.TestCase):
             folder = root / "nested/recipe"
             folder.mkdir(parents=True)
             (folder / "Makefile").write_text(prefix + "\n.PHONY: show\nshow:\n\t@echo $(PKG_RELEASE)\n")
-            for profile, release in (("optimized", "5"), ("experimental", "6")):
+            for profile, release in (("optimized", "5"), ("experimental", "7")):
                 (folder / "engine-profile").write_text(profile + "\n")
                 output = subprocess.check_output(
                     ["make", "-s", "-f", str(folder / "Makefile"), "TOPDIR=" + str(root), "show"],

@@ -120,7 +120,7 @@ Each row links to the exact repository patch. The catalog includes all **60 inve
 | [980-agh-pr8498-rebuild-lifecycle.patch](../sources/supplements/adguardhome/patches/980-agh-pr8498-rebuild-lifecycle.patch) | Serialize rebuild and close; release unpublished storage on failure. |
 | [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
 | [110 optimized review corrections](../sources/supplements/adguardhome/dependency-patches/110-urlfilter-optimized-review-correctness.patch) | Preserve scanner bytes and Unicode matching; correct hostname normalization and deduplication test. |
-| [120 experimental review corrections](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-review-correctness.patch) | Preserve scanner bytes and Unicode matching, reject folded regexp shortcuts, share ordered compact network index, and test FIFO buckets. |
+| [120 experimental review corrections](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-review-correctness.patch) | Preserve scanner bytes and Unicode matching, reject folded regexp shortcuts, retain the experimental split index with accepted attribution differences, and test FIFO buckets. |
 
 ## Main OpenWrt overlay
 

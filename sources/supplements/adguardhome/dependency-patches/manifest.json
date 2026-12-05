@@ -128,7 +128,7 @@
         {
           "id": "urlfilter-experimental-review-correctness",
           "path": "120-urlfilter-experimental-review-correctness.patch",
-          "sha256": "3db99bf521cc1bba8560ffebbd2e5ebf76d2cf444cd3e4e14305a25e7ef0cf21",
+          "sha256": "4aabce3f94b3705288164cd2b5604e1c6844a5dbf66c092165658f1956bf3d22",
           "depends_on": [
             "urlfilter-experimental"
           ],

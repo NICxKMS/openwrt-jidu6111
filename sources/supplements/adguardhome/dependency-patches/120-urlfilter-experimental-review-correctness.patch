@@ -1,5 +1,5 @@
 diff --git a/dnsengine.go b/dnsengine.go
-index bb16805..633f772 100644
+index bb16805..77cf481 100644
 --- a/dnsengine.go
 +++ b/dnsengine.go
 @@ -2,6 +2,7 @@ package urlfilter
@@ -10,60 +10,7 @@ index bb16805..633f772 100644
  
  	"github.com/AdguardTeam/golibs/container"
  	"github.com/AdguardTeam/golibs/syncutil"
-@@ -23,12 +24,7 @@ type DNSEngine struct {
- 	// "0.0.0.0 example.com") in a compact pointer-free hash table.
- 	hostDomains *lookup.SimpleDomainIndex
- 
--	// simpleDomains indexes pure domain rules ("||domain^", "@@||domain^") in a
--	// compact pointer-free hash table.
--	simpleDomains *lookup.SimpleDomainIndex
--
--	// simpleIDsPool reuses candidate StorageID slices for simpleDomains
--	// lookups.
-+	// simpleIDsPool reuses candidate IDs for exact host lookups.
- 	simpleIDsPool *syncutil.Pool[[]filterlist.StorageID]
- 
- 	// networkEngine is the network engine constructed from the network rules.
-@@ -58,14 +54,11 @@ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
- 		rulesPool:     syncutil.NewSlicePool[*rules.HostRule](1),
- 	}
- 
--	// Pass 1: count simple domain rules and host rule hostnames without
--	// allocating so both indexes are allocated once at their exact final size.
--	simpleCount, hostCount := s.NewRuleStorageScanner().CountFastDomains()
-+	// Count exact host rules to preallocate their compact index. All network
-+	// candidates share one ordered index, including unparsed simple rules.
-+	_, hostCount := s.NewRuleStorageScanner().CountFastDomains()
- 	listCount := s.ListCount()
- 	maxListSize := s.MaxListSizeEstimate()
--	if simpleCount > 0 {
--		e.simpleDomains = lookup.NewSimpleDomainIndex(simpleCount, listCount, maxListSize)
--	}
- 	if hostCount > 0 {
- 		e.hostDomains = lookup.NewSimpleDomainIndex(hostCount, listCount, maxListSize)
- 	}
-@@ -81,14 +74,15 @@ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
- 		}
- 
- 		if dom != nil {
--			if e.simpleDomains != nil && e.simpleDomains.AddBytes(dom, listID, ruleIdx) {
--				e.rulesCount++
--
-+			// Pure domain rules have no modifiers and their shortcut is exactly
-+			// the domain. Insert in the same order and bucket selection as
-+			// parsed rules; only parse a rule when its shortcut is ineligible.
-+			id := filterlist.NewStorageID(listID, ruleIdx)
-+			if netEng.shortcutsIndex.Add(&rules.NetworkRule{Shortcut: strings.ToLower(string(dom))}, id) {
-+				netEng.rulesCount++
- 				continue
- 			}
- 
--			// Fallback if ruleIdx, list count, or capacity exceeds
--			// SimpleDomainIndex limits.
- 			var err error
- 			f, err = s.RetrieveRule(filterlist.NewStorageID(listID, ruleIdx))
- 			if err != nil || f == nil {
-@@ -146,7 +140,7 @@ func (e *DNSEngine) getRequestFromPool(dReq *DNSRequest) (req *rules.Request) {
+@@ -146,7 +147,7 @@ func (e *DNSEngine) getRequestFromPool(dReq *DNSRequest) (req *rules.Request) {
  
  	urlStr := "http://" + dReq.Hostname
  	req.URL = urlStr
@@ -72,67 +19,33 @@ index bb16805..633f772 100644
  	req.Hostname = dReq.Hostname
  	req.Domain = ""
  	req.RequestType = rules.TypeDocument
-@@ -172,42 +166,15 @@ func (e *DNSEngine) MatchRequestInto(req *DNSRequest, res *DNSResult) (matched b
- 		return false
- 	}
- 
--	var idsPtr *[]filterlist.StorageID
--	var simpleIDs []filterlist.StorageID
--	if e.simpleDomains != nil {
--		idsPtr = e.simpleIDsPool.Get()
--		*idsPtr = e.simpleDomains.AppendMatching((*idsPtr)[:0], req.Hostname)
--		simpleIDs = *idsPtr
--	}
--
--	if len(simpleIDs) > 0 || e.networkEngine.RulesCount() > 0 {
-+	if e.networkEngine.RulesCount() > 0 {
+@@ -184,6 +185,8 @@ func (e *DNSEngine) MatchRequestInto(req *DNSRequest, res *DNSResult) (matched b
  		r := e.getRequestFromPool(req)
  		defer e.reqPool.Put(r)
--
--		for _, id := range simpleIDs {
--			nr := e.rulesStorage.RetrieveNetworkRule(id)
--			if nr != nil && nr.Match(r) {
--				res.NetworkRules = append(res.NetworkRules, nr)
--			}
--		}
--
--		if idsPtr != nil {
--			e.simpleIDsPool.Put(idsPtr)
--			idsPtr = nil
--		}
--
--		if e.networkEngine.RulesCount() > 0 {
--			res.NetworkRules = e.networkEngine.AppendAllMatching(res.NetworkRules, r)
--		}
--
-+		res.NetworkRules = e.networkEngine.AppendAllMatching(res.NetworkRules, r)
- 		resultRule := rules.GetDNSBasicRule(res.NetworkRules)
- 		if resultRule != nil {
- 			res.NetworkRule = resultRule
--
- 			return true
- 		}
--	} else if idsPtr != nil {
--		e.simpleIDsPool.Put(idsPtr)
- 	}
  
- 	if e.hostDomains == nil && len(e.ruleIndex) == 0 {
++		// Experimental policy: simple candidates precede general candidates.
++		// Equal-priority winning-rule attribution can differ from upstream.
+ 		for _, id := range simpleIDs {
+ 			nr := e.rulesStorage.RetrieveNetworkRule(id)
+ 			if nr != nil && nr.Match(r) {
 diff --git a/dnsengine_test.go b/dnsengine_test.go
-index 11ee375..2fde975 100644
+index 11ee375..4ebf319 100644
 --- a/dnsengine_test.go
 +++ b/dnsengine_test.go
-@@ -1219,3 +1219,21 @@ func ruleListFromPath(tb testing.TB, path string, id rules.ListID) (l *filterlis
+@@ -1219,3 +1219,23 @@ func ruleListFromPath(tb testing.TB, path string, id rules.ListID) (l *filterlis
  		IgnoreCosmetic: true,
  	})
  }
 +
-+func TestDNSEngine_reviewAttribution(t *testing.T) {
++func TestDNSEngine_experimentalAttributionAndPriority(t *testing.T) {
 +	t.Parallel()
 +	for _, tc := range []struct{ rules, host, want string }{
-+		{"||example.org/*\n||example.org^", "example.org", "||example.org/*"},
++		{"||example.org/*\n||example.org^", "example.org", "||example.org^"},
 +		{"||example.org^\n||example.org/*", "example.org", "||example.org^"},
 +		{"||example.org^", "EXAMPLE.ORG", "||example.org^"},
 +		{"||abc.example^$important", "ABC.EXAMPLE", "||abc.example^$important"},
++		{"||example.org^\n@@||example.org/*", "example.org", "@@||example.org/*"},
++		{"@@||example.org^\n||example.org/*$important", "example.org", "||example.org/*$important"},
 +	} {
 +		t.Run(tc.rules+tc.host, func(t *testing.T) {
 +			e := urlfilter.NewDNSEngine(newTestRuleStorage(t, uftest.ListID1, tc.rules))
@@ -235,72 +148,32 @@ index d8bf6bc..b856815 100644
 +		assert.False(t, ok)
 +	}
 +}
-diff --git a/internal/lookup/shortcut.go b/internal/lookup/shortcut.go
-index d1e5ded..540b517 100644
---- a/internal/lookup/shortcut.go
-+++ b/internal/lookup/shortcut.go
-@@ -301,7 +301,7 @@ func appendRuleShortcuts(orig []shortcut, r *rules.NetworkRule) (res []shortcut)
- 	}
- 
- 	s := r.Shortcut
--	for i := range len(s) - shortcutLength + 1 {
-+	for i := range len(s) - shortcutLength {
- 		res = append(res, packShortcut(s, i))
- 	}
- 
-@@ -411,7 +411,7 @@ func (idx *ShortcutIndex) AppendMatching(
- 
- 	useBloom := len(idx.shortcuts) <= shortcutBloomMaxKeys
- 	sc := uint64(s[0])<<24 | uint64(s[1])<<16 | uint64(s[2])<<8 | uint64(s[3])
--	for i := shortcutLength - 1; i < l; i++ {
-+	for i := shortcutLength - 1; i < l-1; i++ {
- 		sc = ((sc << 8) | uint64(s[i])) & shortcutMask
- 		if useBloom && !idx.bloomMayContain(shortcut(sc)) {
- 			continue
 diff --git a/internal/lookup/shortcut_test.go b/internal/lookup/shortcut_test.go
-index 8a73743..79e2aba 100644
+index 8a73743..8c84d0a 100644
 --- a/internal/lookup/shortcut_test.go
 +++ b/internal/lookup/shortcut_test.go
-@@ -31,7 +31,7 @@ func TestShortcutIndex_Add(t *testing.T) {
- 		name: "no_shortcuts_url",
- 		text: testRuleTextNoShortcutsURL,
- 	}, {
--		want: assert.True,
-+		want: assert.False,
- 		name: "exact_shortcut_length",
- 		text: "||a.com^",
- 	}, {
 @@ -168,17 +168,18 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
  	t.Run("multi_rule_fifo_order", func(t *testing.T) {
  		t.Parallel()
  
 -		// Two rules sharing the same 6-char shortcut must be returned in FIFO
-+		// Two rules sharing the only eligible five-byte window of a six-byte shortcut must be returned in FIFO
++		// Two rules sharing the only five-byte shortcut window must be returned in FIFO
  		// insertion order both before and after binary round-trip.
 -		rulesText := "||abcdef^$script\n||abcdef^$image\n"
-+		first := "||ab.com^$script\n"
-+		rulesText := first + "||ab.com^$image\n"
++		first := "||a.com^$script\n"
++		rulesText := first + "||a.com^$image\n"
  		sMulti := newStorage(t, rulesText)
  		idxMulti := lookup.NewShortcutIndex()
  		loadIndex(t, idxMulti, sMulti)
  
 -		r := rules.NewRequestForHostname("abcdef")
-+		r := rules.NewRequestForHostname("ab.com")
++		r := rules.NewRequestForHostname("a.com")
  		want := []filterlist.StorageID{
  			filterlist.NewStorageID(1, 0),
 -			filterlist.NewStorageID(1, 17),
 +			filterlist.NewStorageID(1, int64(len(first))),
  		}
  		assert.Equal(t, want, idxMulti.AppendMatching(nil, r))
- 
-@@ -198,7 +199,7 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
- 		loadIndex(t, idxExact, sExact)
- 
- 		r := rules.NewRequestForHostname("a.com")
--		assertMatch(t, idxExact, r, filterlist.NewStorageID(1, 0))
-+		assert.Empty(t, idxExact.AppendMatching(nil, r))
- 	})
- }
  
 diff --git a/rules/network.go b/rules/network.go
 index 8707951..a1a7157 100644

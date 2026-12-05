@@ -82,7 +82,7 @@ The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
 bounded to 16,384 entries per storage. The default optimized profile is 1.0.1-r5. The experimental profile is
-1.0.1-r6 and selects the complete pinned urlfilter revision 909f167 instead
+1.0.1-r7 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -117,7 +117,7 @@ with its own output directory and test-only key. Both packages have the name
 profile marker is `/usr/share/adguardhome/engine-profile`. Preserve both
 qualified artifacts for explicit package-level switching. Never combine the
 experimental and optimized APKs in one automatic update feed; the solver
-would prefer r6. A switch back to r5 is an intentional downgrade, reviewed by the installer
+would prefer r7. A switch back to r5 is an intentional downgrade, reviewed by the installer
 with the same configuration backup and recovery prerequisites. No hot
 switching or second daemon is required.
 
@@ -128,7 +128,7 @@ store them under the matching firmware build ID:
 
 - `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r5/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r6/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1-r7/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -146,7 +146,7 @@ the matching signed firmware receipt, asset hashes, architecture and native
 APK verification. Test-only qualification outputs are not installable.
 When the other known engine is installed, the matching signed feed exposes
 a separate Switch engine action. It previews and admits only the exact
-r5-to-r6 or r6-to-r5 transaction (or an explicit switch from historical r3/r4), with no other APK changes. Ordinary updates
+r5-to-r7 or r7-to-r5 transaction (or an explicit switch from historical r3/r4/r6), with no other APK changes. Ordinary updates
 cannot perform that transition. Keep a configuration backup, working DNS
 fallback and the previous signed feed before confirming; the installer
 verifies APK state but does not automatically validate DNS health or roll
@@ -154,15 +154,17 @@ back the service. Hardware qualification remains a separate requirement.
 
 Review fixes preserve bytes returned with errors, route non-ASCII URL
 patterns to the rune-aware regexp, and correct lowercase DNS request fields.
-The experimental variant also rejects case-folded regexp shortcuts and uses
-one ordered compact shortcut index for simple and general network rules.
-The fast scanner, packed shortcut storage, bounded parsed-rule cache and
-compact host index remain. This trades some of the original experimental
-memory savings for candidate ordering compatibility. The focused differential
-fixture matches the baseline except for the intended mixed-case correction;
-complete real-filter attribution, performance and hardware acceptance still
-require qualification. r3/r4 are historical signed artifacts, not the corrected
-profiles; never reuse those versions for changed bytes.
+The experimental variant also rejects case-folded regexp shortcuts.
+At the owner's direction it retains the original ultra-compact split index
+and shortcut-window policy. Simple network matches precede general matches;
+equal-priority rule and list attribution can therefore differ from the
+pinned release. This is an accepted experimental trade-off, not a claim of
+full equivalence. The 116-case differential fixture has six known attribution
+differences versus optimized; matched-rule sets and match status agree in
+that fixture. Full real-filter and hardware qualification remains required.
+The optimized r5 retains its compatibility-oriented ordering. r3/r4/r6
+identify earlier source revisions; never reuse those versions for changed
+bytes.
 
 ## Neighbor identity (optional)
 
