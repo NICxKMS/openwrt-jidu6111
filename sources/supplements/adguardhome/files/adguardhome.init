@@ -17,6 +17,25 @@ boot() {
 	start "$@"
 }
 
+# Never recursively chown an existing directory. Create only a missing leaf
+# under a root-owned non-writable parent, or accept an already owned 0700 leaf.
+safe_owned_dir() {
+	local path="$1" uid="$2" gid="$3" parent
+	[ ! -L "$path" ] || return 1
+	if [ ! -e "$path" ]; then
+		parent=$(dirname "$path")
+		[ -d "$parent" ] && [ "$(readlink -f "$parent")" = "$parent" ] || return 1
+		case "$(stat -c '%u:%a' "$parent")" in 0:755|0:750|0:700|0:1777) ;; *) return 1;; esac
+		mkdir -m 0700 "$path" || return 1
+		chown "$uid:$gid" "$path" || return 1
+	fi
+	[ -d "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
+		[ "$(stat -c '%u:%g:%a' "$path")" = "$uid:$gid:700" ] || {
+		echo 'AdGuard directory must be dedicated, non-symlink and service-owned mode 0700.' >&2
+		return 1
+	}
+}
+
 start_service() {
 	if [ -n "$ADGUARDHOME_BOOT" ]; then
 		# Do not start yet, wait for triggers
@@ -27,9 +46,12 @@ start_service() {
 
 	local config_name='config'
 	local config_file config group user verbose work_dir workdir
-	local gc maxprocs memlimit
+	local gc maxprocs memlimit enabled neighbor_interface filter_cache_dir
 
 	uci_validate_section 'adguardhome' 'adguardhome' "$config_name" \
+		'enabled:bool:0' \
+		'neighbor_interface:string' \
+		'filter_cache_dir:string' \
 		'gc:uinteger:0' \
 		'group:string:adguardhome' \
 		'config:string' \
@@ -47,34 +69,79 @@ start_service() {
 	[ -n "$config" ] && config_file="$config"
 	[ -n "$workdir" ] && work_dir="$workdir"
 
-	local config_dir
+	[ "$enabled" = 1 ] || return 0
+	local uid gid config_dir real_work cache identity_dir
+	uid=$(id -u "$user") || return 1
+	gid=$(awk -F: -v g="$group" '$1 == g {print $3}' /etc/group)
+	[ "$uid" -gt 0 ] && [ -n "$gid" ] && [ "$gid" -gt 0 ] || return 1
+
 	config_dir=$(dirname "$config_file")
-	if [ "$config_dir" = '/etc' ]; then
-		echo 'AdGuard Home config must be stored in its own directory, and not in /etc' >&2
-		return 1
+	# Only explicitly dedicated config and RAM work directories are accepted.
+	[ "$config_dir" = /etc/adguardhome ] || {
+		echo 'Use the dedicated /etc/adguardhome config directory.' >&2; return 1;
+	}
+	safe_owned_dir "$config_dir" "$uid" "$gid" || return 1
+	[ ! -L "$config_file" ] || return 1
+	if [ -e "$config_file" ]; then
+		[ -f "$config_file" ] &&
+			[ "$(stat -c '%u:%g' "$config_file")" = "$uid:$gid" ] || return 1
+		case "$(stat -c '%a' "$config_file")" in 600|640|644) ;; *) return 1;; esac
 	fi
-	mkdir -m 0700 -p "$config_dir"
-	chown -R "$user":"$group" "$config_dir"
 
-	mkdir -m 0700 -p "$work_dir"
-	chown -R "$user":"$group" "$work_dir"
-
-	# A separate, root-owned, read-only neighbor snapshot; no credentials.
-	local identity_dir=/tmp/adguard-client-identity
-	if [ ! -L "$identity_dir" ] && mkdir -p -m 0755 "$identity_dir" &&
-	   [ "$(ls -ldn "$identity_dir" | awk '{print $3}')" = 0 ] && chmod 0755 "$identity_dir"; then
-		procd_open_instance client_identity
-		procd_set_param command /usr/libexec/adguardhome-neighbors
-		procd_set_param respawn
-		procd_close_instance
+	# Base boot creates /var -> /tmp but not necessarily /tmp/lib.
+	if [ "$work_dir" = /var/lib/adguardhome ]; then
+		[ ! -L /tmp/lib ] || return 1
+		if [ ! -e /tmp/lib ]; then mkdir -m 0755 /tmp/lib || return 1; fi
+		[ -d /tmp/lib ] && [ "$(stat -c '%u:%g:%a' /tmp/lib)" = 0:0:755 ] || return 1
+	fi
+	real_work=$(readlink -f "$work_dir") || return 1
+	case "$real_work" in /tmp/*) ;; *) echo 'AdGuard work directory must be RAM-backed.' >&2; return 1;; esac
+	safe_owned_dir "$real_work" "$uid" "$gid" || return 1
+	[ "$(stat -f -c '%T' "$real_work")" = tmpfs ] || return 1
+	# Reject an unexpected data symlink before starting the unprivileged daemon.
+	[ ! -L "$real_work/data" ] || return 1
+	cache=
+	if [ -n "$filter_cache_dir" ]; then
+		cache=$(readlink -f "$filter_cache_dir") || return 1
+		[ "$cache" = "$filter_cache_dir" ] && [ -d "$cache" ] || return 1
+		case "$cache" in /etc/adguardhome/filters|/mnt/*/adguardhome-filters) ;; *)
+			echo 'Use a dedicated persistent filter cache directory.' >&2; return 1;; esac
+		safe_owned_dir "$cache" "$uid" "$gid" || return 1
+		# The unprivileged process creates a missing link after reboot. Never
+		# overwrite an existing directory or a link to an unexpected target.
+		if [ -e "$real_work/data/filters" ] || [ -L "$real_work/data/filters" ]; then
+			[ -L "$real_work/data/filters" ] &&
+				[ "$(readlink -f "$real_work/data/filters")" = "$cache" ] || return 1
+		fi
 	else
-		identity_dir=
+		[ ! -L "$real_work/data/filters" ] || {
+			echo 'Persistent filter link exists without explicit filter_cache_dir.' >&2
+			return 1
+		}
+	fi
+
+	identity_dir=
+	if [ -n "$neighbor_interface" ]; then
+		case "$neighbor_interface" in -*|*[!A-Za-z0-9_.:-]*) return 1;; esac
+		identity_dir=/tmp/adguard-client-identity
+		if [ ! -L "$identity_dir" ] && mkdir -p -m 0755 "$identity_dir" &&
+		   [ "$(stat -c '%u:%g:%a' "$identity_dir")" = 0:0:755 ]; then
+			procd_open_instance client_identity
+			procd_set_param command /usr/libexec/adguardhome-neighbors "$neighbor_interface"
+			procd_set_param respawn
+			procd_close_instance
+		else
+			echo 'Unsafe neighbor snapshot directory; identity disabled.' >&2
+			identity_dir=
+		fi
 	fi
 
 	procd_open_instance adguardhome
 
 	procd_set_param command "$PROG"
 
+	[ -z "$identity_dir" ] || procd_append_param env ADGUARDHOME_NEIGHBOR_IDENTITY=1
+	[ -z "$cache" ] || procd_append_param env ADGUARDHOME_FILTER_CACHE="$cache"
 	[ "$gc" -le 0 ] || procd_append_param env GOGC="$gc"
 	[ "$maxprocs" -le 0 ] || procd_append_param env GOMAXPROCS="$maxprocs"
 	[ "$memlimit" -le 0 ] || procd_append_param env GOMEMLIMIT="$memlimit"
@@ -102,6 +169,7 @@ start_service() {
 	# config directory must be writable to write new config files
 	procd_add_jail_mount_rw "$config_dir"
 	procd_add_jail_mount_rw "$work_dir"
+	case "$cache" in ""|/etc/adguardhome/filters) ;; *) procd_add_jail_mount_rw "$cache";; esac
 
 	[ -z "$identity_dir" ] || procd_add_jail_mount "$identity_dir"
 	procd_add_jail_mount '/etc/hosts'

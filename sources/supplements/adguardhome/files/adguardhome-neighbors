@@ -1,16 +1,32 @@
 #!/bin/sh
-# Publish a bounded, LAN-only neighbor snapshot for the unprivileged DNS process.
+# Publish a bounded, opt-in, root-owned neighbor snapshot. No authentication.
 set -eu
+set -o pipefail
 umask 022
+iface="${1:-}"
+case "$iface" in ''|-*|*[!A-Za-z0-9_.:-]*) exit 1;; esac
 dir=/tmp/adguard-client-identity
-[ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(ls -ldn "$dir" | awk '{print $3}')" = 0 ]
+[ ! -L "$dir" ] && [ -d "$dir" ] &&
+    [ "$(stat -c '%u:%g:%a' "$dir")" = 0:0:755 ]
+tmp=
+cleanup() { [ -z "$tmp" ] || rm -f "$tmp"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 while :; do
-    if ip neigh show dev br-lan > "$dir/raw.$$"; then
-        awk '$2 == "lladdr" && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT)$/ && $1 ~ /^[0-9a-fA-F:.]+$/ && $3 ~ /^[0-9a-fA-F:]+$/ {print $1, $3}' "$dir/raw.$$" | head -n 256 > "$dir/new.$$"
-        mv -f "$dir/new.$$" "$dir/neighbors"
+    tmp=$(mktemp "$dir/new.XXXXXX")
+    if timeout 5 ip neigh show dev "$iface" | awk '
+        $2 == "lladdr" && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT)$/ &&
+        $1 ~ /^[0-9a-fA-F:.]+$/ && $3 ~ /^[0-9a-fA-F:]+$/ {
+            line = $1 " " $3
+            bytes += length(line) + 1
+            if (++n > 256 || bytes > 32768) exit 1
+            print line
+        }' > "$tmp"; then
+        chmod 0644 "$tmp"
+        mv -f "$tmp" "$dir/neighbors"
     else
-        rm -f "$dir/neighbors"
+        rm -f "$dir/neighbors" "$tmp"
     fi
-    rm -f "$dir/raw.$$"
+    tmp=
     sleep 10
 done
