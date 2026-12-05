@@ -13,6 +13,18 @@ SPEC.loader.exec_module(materializer)
 
 
 class VantageMaterializationTests(unittest.TestCase):
+    def test_production_pin_and_package_contract(self):
+        # Independently checked against the pinned upstream Git object and archive.
+        self.assertEqual(materializer.URL, 'https://github.com/anothaDev/luci-theme-vantage.git')
+        self.assertEqual(materializer.COMMIT, 'b166c48591ca333d488d36a906d79ef69959ca8f')
+        self.assertEqual(materializer.TREE, '25ab1b0898b30b3e8f1da1a3fa63b512cb2784b4')
+        self.assertEqual(materializer.ARCHIVE_SHA256,
+                         '68fd00b869037ffad92f94ff0401e81e765aeff9e4134601a67f99b4adc7b809')
+        self.assertEqual(materializer.PACKAGES,
+                         ('luci-app-vantage', 'luci-app-vantage-aps',
+                          'luci-app-vantage-tailscale', 'luci-app-vantage-traffic',
+                          'luci-theme-vantage'))
+
     def test_pinned_archive_materializes_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
