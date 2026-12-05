@@ -21,6 +21,8 @@ def git(source, *args):
 
 
 def materialize(output, source=None):
+    if not hasattr(tarfile, "data_filter"):
+        raise ValueError("Vantage materialization requires Python with tarfile.data_filter support (3.10.12+, 3.11.4+, or 3.12+)")
     output = output.absolute()
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise ValueError('OUTPUT must be a new directory under an existing parent')
