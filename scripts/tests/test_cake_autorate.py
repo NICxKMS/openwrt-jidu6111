@@ -56,6 +56,10 @@ sqm.queue1.download) echo 30000;;
 esac
 ''')
         self.script(self.bin / 'ubus', '''#!/bin/bash
+if [[ -e $NET_DOWN ]]; then
+  echo '{"up":false,"device":"wan","l3_device":"wan"}'
+  exit 0
+fi
 case "$MODE" in
 net_wrong) echo '{"up":true,"device":"wrong","l3_device":"wrong"}';;
 net_down) echo '{"up":false,"device":"wan","l3_device":"wan"}';;
@@ -107,7 +111,7 @@ esac
 
     def env(self, mode, enabled='1'):
         return dict(os.environ, MODE=mode, ENABLED=enabled, TRACE=str(self.trace),
-                    CHANGED=str(self.root / 'changed'))
+                    CHANGED=str(self.root / 'changed'), NET_DOWN=str(self.root / 'net-down'))
 
     def run_case(self, mode, enabled='1'):
         return subprocess.run(['/bin/bash', str(self.runfile), str(self.profile)],
@@ -168,8 +172,27 @@ esac
             self.assertEqual(self.events(), ['child'])
             proc.terminate()
             self.assertEqual(proc.wait(timeout=5), 0)
-            self.assertEqual(self.events()[1], 'stopped')
-            self.assertEqual(len(self.events()), 4)
+            self.assertEqual(self.events(), ['child', 'stopped',
+                             'qdisc change dev wan root handle 8001: cake bandwidth 20000Kbit',
+                             'qdisc change dev ifb4wan root handle 8001: cake bandwidth 30000Kbit'])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_link_down_stop_leaves_queues_untouched(self):
+        proc = subprocess.Popen(['/bin/bash', str(self.runfile), str(self.profile)],
+                                env=self.env('running'), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                if self.events(): break
+                time.sleep(0.02)
+            self.assertEqual(self.events(), ['child'])
+            (self.root / 'net-down').touch()
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertEqual(self.events(), ['child', 'stopped'])
         finally:
             if proc.poll() is None:
                 proc.kill()

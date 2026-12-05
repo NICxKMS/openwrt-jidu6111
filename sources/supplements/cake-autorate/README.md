@@ -41,8 +41,12 @@ queue replacements; those changes while it is running are unsupported.
 To turn off, set the UCI flag to 0, commit, stop and disable the service.
 Stopping does not delete queues. If the same mapping, handles and configured
 rates are still present, the supervisor attempts to restore SQM's fixed
-rates; a replaced/disabled/changed queue is left untouched. If rates are not
-restored, restart SQM explicitly and verify fixed shaping. A forced kill or
+rates; a replaced/disabled/changed queue is left untouched. Restoration also
+requires the selected network to remain up. An ifdown stop does not touch the
+queues after the link becomes unavailable; adapted rates can remain until SQM
+recreates or resets them. After reconnect, verify fixed-rate SQM before starting
+the controller. If rates are not restored, restart SQM explicitly and verify
+fixed shaping. A forced kill or
 power loss cannot guarantee restoration; verify SQM after reboot. Do not run
 the upstream script outside the single procd instance.
 
