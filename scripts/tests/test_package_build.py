@@ -69,6 +69,24 @@ class PackageBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "regular files"):
                 recipe_tree_digest(root)
 
+    def test_recipe_commit_is_not_claimed_for_ignored_inputs(self):
+        from unittest.mock import patch
+        from package_build import recipe_provenance
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            recipe = project / "sources/supplements/demo"
+            recipe.mkdir(parents=True)
+            (recipe / "Makefile").write_text("PKG_VERSION:=1\n")
+            (project / ".gitignore").write_text("ignored.txt\n")
+            subprocess.run(["git", "init", "-q", project], check=True)
+            subprocess.run(["git", "-C", project, "add", "."], check=True)
+            subprocess.run(["git", "-C", project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True)
+            with patch("package_build.__file__", str(project / "scripts/package_build.py")):
+                self.assertIn("source_commit", recipe_provenance(recipe))
+                (recipe / "ignored.txt").write_text("local-only")
+                self.assertNotIn("source_commit", recipe_provenance(recipe))
+
     def test_qualification_options_are_explicit(self):
         from unittest.mock import patch
         from package_build import main

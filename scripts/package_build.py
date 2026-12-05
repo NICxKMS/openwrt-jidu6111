@@ -460,6 +460,8 @@ def compile_package(args):
             installed = buildinfo["installed_packages"]
             if installed["dual-band"] != installed["wcss-off"]:
                 raise ValueError("The release radio profiles have different package inventories")
+            if getattr(args, "exact_base", False) and args.package in installed["dual-band"]:
+                raise ValueError("Exact-base qualification cannot replace an installed base package")
             build_supplement(args, sdk, staging, tag, expected, feed, key, public,
                              installed=installed["dual-band"])
 
@@ -655,7 +657,7 @@ def recipe_provenance(path):
     if directory.is_relative_to(project / "sources/supplements"):
         relative = directory.relative_to(project).as_posix()
         result["path"] = relative
-        status = subprocess.check_output(["git", "-C", project, "status", "--porcelain", "--untracked-files=all", "--", relative], text=True)
+        status = subprocess.check_output(["git", "-C", project, "status", "--porcelain", "--ignored", "--untracked-files=all", "--", relative], text=True)
         if not status:
             revision = subprocess.check_output(["git", "-C", project, "rev-parse", "HEAD"], text=True).strip()
             tracked = subprocess.check_output(["git", "-C", project, "ls-files", "--", relative], text=True)
@@ -685,7 +687,7 @@ def replace_recipe(source, recipes, name, replacement, *, expected_digest=None):
         shutil.rmtree(destination)
     elif destination.exists() or destination.is_symlink():
         raise ValueError(f"External recipe destination already exists for {name}")
-    shutil.copytree(replacement, destination, symlinks=False, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     if recipe_tree_digest(destination) != captured:
         raise ValueError("Recipe changed during copying")
     if local_luci:
@@ -736,19 +738,24 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
     canonical_public = getattr(args, "canonical_public", public)
     (keys / "public-key.pem").write_bytes(canonical_public)
     qualification = bool(getattr(args, "qualification_public_key", None))
-    if qualification:
-        (keys / "qualification-key.pem").write_bytes(public)
     apk = (source / "staging_dir/host/bin/apk", "--root", root, "--keys-dir", "etc/apk/keys")
     baseline = canonical / "packages.adb"
     command(*apk, "verify", baseline)
     canonical_entries = package_entries(apk, baseline)
+    verify_apk = apk
+    if qualification:
+        test_keys = root / "etc/apk/test-keys"
+        test_keys.mkdir()
+        (test_keys / "test-key.pem").write_bytes(public)
+        verify_apk = (*apk[:-1], "etc/apk/test-keys")
+        (keys / "qualification-key.pem").write_bytes(public)
     if {entry["version"] for entry in canonical_entries if entry["name"] == "kernel"} != {expected["kernel"]}:
         raise ValueError("The canonical index doesn't match the selected release's kernel")
 
     with tempfile.TemporaryDirectory(prefix=".jidu6111-apk-", dir=args.output.parent) as output:
         result = Path(output) / "feed"
         result.mkdir()
-        command(*apk, "verify", *files)
+        command(*verify_apk, "verify", *files)
         all_index = staging / "built.adb"
         command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
         entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
@@ -766,12 +773,21 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
             shutil.copyfile(built[name], result / name)
         index = result / "packages.adb"
         command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-        command(*apk, "verify", index)
+        command(*verify_apk, "verify", index)
         constraint = f'{args.package}={selected[0]["version"]}'
-        simulate_install(apk, expected["architecture"], baseline, index, constraint)
-        resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
-        unused = [entry for entry in entries
-                  if (entry["name"], entry["version"], entry["arch"]) not in resolved]
+        constraints = base_package_constraints(installed, expected["kernel"], exact=exact)
+        if exact:
+            simulation = simulate_install(apk, expected["architecture"], baseline, index, constraint,
+                                          constraints=constraints)
+            verify_simulated_inventory(simulation, {name: version for name, (version, _) in installed.items()} |
+                                       {args.package: selected[0]["version"]})
+            chosen = set(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$', simulation, re.MULTILINE))
+            unused = [entry for entry in entries if (entry["name"], entry["version"]) not in chosen]
+        else:
+            simulate_install(apk, expected["architecture"], baseline, index, constraint)
+            resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
+            unused = [entry for entry in entries
+                      if (entry["name"], entry["version"], entry["arch"]) not in resolved]
         if selected[0] in unused:
             raise ValueError("APK dependency solver omitted the requested package")
         if unused:
@@ -780,13 +796,13 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
             # Regenerate and reverify the actual published subset, not just the
             # larger temporary candidate index.
             command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-            command(*apk, "verify", index)
-            simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
+            command(*verify_apk, "verify", index)
+            if not exact:
+                simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
         # The final subset must coexist with the entire base image, not just
         # resolve in an empty root. Allow compatible upgrades, but never a
         # different kernel or removal of a base package. A deliberate update
         # to a base package is still supported.
-        constraints = base_package_constraints(installed, expected["kernel"], exact=exact)
         output = simulate_install(apk, expected["architecture"], baseline, index, constraint,
                                   initialize=False, constraints=constraints)
         required = {name: version if exact else None for name, (version, _) in installed.items()}
