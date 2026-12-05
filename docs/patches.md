@@ -18,7 +18,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **36 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **39 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -32,18 +32,18 @@ Each row links to the exact repository patch. The catalog includes all **36 inve
 
 | Patch | Purpose |
 | --- | --- |
-| [102-wifi-ath11k-report-TX-retries-in-station-statistics.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/102-wifi-ath11k-report-TX-retries-in-station-statistics.patch) | Sum long/short retry counts in TX completion reports for station statistics; leave TX failure accounting to mac80211. |
+| [102-wifi-ath11k-report-TX-retries-in-station-statistics.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/102-wifi-ath11k-report-TX-retries-in-station-statistics.patch) | Count unacknowledged MPDUs in valid TX completion reports for station statistics; leave TX failure accounting to mac80211. |
 | [953-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/953-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch) | Compute 160 MHz NSS from radio chains and the firmware ratio; bound HE 160 and 80+80 MCS maps. |
 | [954-wifi-ath11k-initialise-the-CE-descriptor-waitqueue-o.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/954-wifi-ath11k-initialise-the-CE-descriptor-waitqueue-o.patch) | Initialize CE descriptor waitqueues once per device so recovery cannot reset a queue with sleeping senders. |
-| [955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch) | Keep registered mac80211 radio objects alive when firmware recovery fails. |
-| [956-wifi-ath11k-keep-the-srng-allocations-when-a-firmwar.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/956-wifi-ath11k-keep-the-srng-allocations-when-a-firmwar.patch) | Keep SRNG allocations during failed recovery so later teardown cannot access freed ring backing. |
+| [955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/955-wifi-ath11k-keep-the-radios-when-a-firmware-recovery.patch) | Keep registered mac80211 radio objects and existing debugfs state alive when firmware recovery fails. |
+| [956-wifi-ath11k-keep-the-srng-allocations-when-a-firmwar.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/956-wifi-ath11k-keep-the-srng-allocations-when-a-firmwar.patch) | Keep SRNG allocations during failed recovery, track CE ring setup and stop RX replenishment before cleanup. Preserve both pre- and post-poll CE crash checks. |
 | [957-wifi-ath11k-clear-CRASH_FLUSH-only-after-recovery-re.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-clear-CRASH_FLUSH-only-after-recovery-re.patch) | Keep CRASH_FLUSH set until CE and data rings are rebuilt. |
 | [957-wifi-ath11k-don-t-send-A-MSDUs-on-mesh-interfaces.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-don-t-send-A-MSDUs-on-mesh-interfaces.patch) | Limit mesh TX A-MSDU aggregation to one MSDU to avoid non-standard subframe lengths; RX behavior is retained. |
 | [957-wifi-ath11k-make-external-IRQ-control-idempotent.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-make-external-IRQ-control-idempotent.patch) | Guard physical IRQ transitions with NAPI lifecycle state; prevent repeated disables from increasing IRQ disable depth. |
 | [957-wifi-ath11k-require-unique-station-addresses-per-radio.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-require-unique-station-addresses-per-radio.patch) | Reject duplicate station addresses on the same radio across virtual interfaces. |
 | [958-wifi-ath11k-hold-back-WMI-commands-while-the-firmwar.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/958-wifi-ath11k-hold-back-WMI-commands-while-the-firmwar.patch) | Reject ordinary WMI sends during firmware restart, including retrying waiters; allow restart-worker setup. |
 | [958-wifi-ath11k-use-private-page-frag-caches-for-rxdma.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/958-wifi-ath11k-use-private-page-frag-caches-for-rxdma.patch) | Give RXDMA rings private page-fragment caches to isolate backing-page lifetimes and drain caches on teardown. |
-| [959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch) | Distribute independently vectored PCI data-path IRQs among CPUs and clear affinity hints on release. Shared MSI stays shared. |
+| [959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch) | Distribute independently vectored QCN9074 PCI data-path IRQs among CPUs, unwind setup failures and clear affinity hints on release. Shared MSI stays shared. |
 | [999-ath11k-reduce-rx-monitor-rings.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/999-ath11k-reduce-rx-monitor-rings.patch) | Limit RXDMA and monitor ring sizes to bound preallocated buffers on the 512 MB platform. |
 
 ### mac80211 queue memory
@@ -69,6 +69,9 @@ Each row links to the exact repository patch. The catalog includes all **36 inve
 
 | Patch | Purpose |
 | --- | --- |
+| [301-ubus-validate-concrete-lease-identities.patch](../sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch) | Reject wildcard and truncated identities in the new dnsmasq DHCP lease RPC without modifying the request buffer; limit client IDs to the 255-byte lease-file reader boundary and reject unsafe hostname tokens. |
+| [302-ubus-check-lease-reply-nests.patch](../sources/openwrt/package/network/services/dnsmasq/patches/302-ubus-check-lease-reply-nests.patch) | Return an RPC error when lease reply array or table allocation fails, avoiding an invalid blobmsg cookie. |
+| [303-ubus-reject-malformed-lease-requests.patch](../sources/openwrt/package/network/services/dnsmasq/patches/303-ubus-reject-malformed-lease-requests.patch) | Reject malformed add/delete requests before any lease mutation. |
 | [601-net-udp-keep-DHCP-out-of-GRO.patch](../sources/openwrt/target/linux/generic/hack-6.18/601-net-udp-keep-DHCP-out-of-GRO.patch) | Exclude DHCP traffic from UDP generic receive offload. |
 
 ### Wireless userspace: hostapd
@@ -105,7 +108,6 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | Linux 6.18.65 | Pin the kernel archive and checksum; maintain generic kernel patch compatibility and the mac80211 sysfs namespace guard. |
 | Kernel patch integration | Align generic networking, bridge/switchdev, PPPoE GRO/GSO, flowtable, IPv6, SMB, USB/PCI, crypto, MTD/block, LEDs and kernel tooling patch context with the pinned kernel. Not every context adjustment adds functionality. |
 | WCSS-off profile | Add a 5 GHz-only profile using the JIDU6111 board identifier and its dedicated DTS. |
-| netifd DHCP | Avoid sending lease-duration-only updates at renewal, reducing unnecessary firewall reloads. |
 | netifd handler utility | Stop line reading at end of output; avoid spinning on EOF. |
 | Wi-Fi regulatory handling | Only active radios contribute country configuration. |
 | Monitor interfaces | Register monitor-mode virtual interfaces with netifd. |

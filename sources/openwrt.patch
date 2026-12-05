@@ -56,7 +56,7 @@ index 27d1dd7d26..a14061a91a 100644
 @@ -14,3 +14,3 @@ PKG_SOURCE_VERSION:=7.2
  PKG_VERSION:=$(subst -,_,$(PKG_SOURCE_VERSION))
 -PKG_RELEASE:=18
-+PKG_RELEASE:=22
++PKG_RELEASE:=25
  PKG_LICENSE:=GPL-2.0-only
 diff --git a/package/kernel/mac80211/patches/build/150-sysfs-backport.patch b/package/kernel/mac80211/patches/build/150-sysfs-backport.patch
 index 877040f6ea..e1d4bc16de 100644
@@ -74,29 +74,8 @@ index d9479102ad..bf8c69d0bf 100644
 @@ -3,3 +3,3 @@ include $(TOPDIR)/rules.mk
  PKG_NAME:=netifd
 -PKG_RELEASE:=1
-+PKG_RELEASE:=4
++PKG_RELEASE:=5
  
-diff --git a/package/network/config/netifd/files/lib/netifd/dhcp.script b/package/network/config/netifd/files/lib/netifd/dhcp.script
-index db8deac9e6..39d7df68f8 100755
---- a/package/network/config/netifd/files/lib/netifd/dhcp.script
-+++ b/package/network/config/netifd/files/lib/netifd/dhcp.script
-@@ -16,2 +16,4 @@ set_classless_routes() {
- setup_interface () {
-+	local action="$1"
-+
- 	proto_init_update "*" 1
-@@ -61,3 +63,5 @@ setup_interface () {
- 	[ -n "$timezone" ] && json_add_int timezone "$timezone"
--	[ -n "$lease" ]    && json_add_int leasetime "$lease"
-+	# A changed value in the interface data makes netifd send ifupdate, and the
-+	# firewall reloads on it. Some servers vary the lease time at each renew.
-+	[ -n "$lease" ] && [ "$action" != renew ] && json_add_int leasetime "$lease"
- 	[ -n "$serverid" ] && json_add_string dhcpserver "$serverid"
-@@ -109,3 +113,3 @@ case "$1" in
- 	renew|bound)
--		setup_interface
-+		setup_interface "$1"
- 	;;
 diff --git a/package/network/config/netifd/files/lib/netifd/utils.uc b/package/network/config/netifd/files/lib/netifd/utils.uc
 index 8cfd326876..4541685c75 100644
 --- a/package/network/config/netifd/files/lib/netifd/utils.uc
@@ -317,7 +296,7 @@ index b54dfa99b8..835439bef4 100644
 @@ -7,3 +7,3 @@ include $(TOPDIR)/rules.mk
  PKG_NAME:=hostapd
 -PKG_RELEASE:=9
-+PKG_RELEASE:=13
++PKG_RELEASE:=14
  
 diff --git a/package/network/services/hostapd/patches/824-eloop-do-not-busy-loop-with-epoll-when-no-timeout-is-registered.patch b/package/network/services/hostapd/patches/824-eloop-do-not-busy-loop-with-epoll-when-no-timeout-is-registered.patch
 new file mode 100644
@@ -407,33 +386,62 @@ index 0000000000..0bf2f461e7
 + 		 conf->sae_pwe == SAE_PWE_BOTH);
 + #ifdef CONFIG_TESTING_OPTIONS
 diff --git a/package/network/services/hostapd/src/src/ap/ubus.c b/package/network/services/hostapd/src/src/ap/ubus.c
-index ea6bcba5f0..ae3dc776e1 100644
 --- a/package/network/services/hostapd/src/src/ap/ubus.c
 +++ b/package/network/services/hostapd/src/src/ap/ubus.c
-@@ -246,2 +246,5 @@ hostapd_bss_ban_client(struct hostapd_ubus_bss *ubus, u8 *addr, int time,
+@@ -244,6 +244,9 @@
+ 			return;
+ 
  		ban = os_zalloc(sizeof(*ban));
 +		if (!ban)
 +			return;
 +
  		memcpy(ban->addr, addr, sizeof(ban->addr));
-@@ -528,2 +531,5 @@ hostapd_bss_get_features(struct ubus_context *ctx, struct ubus_object *obj,
+ 		ban->avl.key = ban->addr;
+ 		avl_insert(&ubus->banned, &ban->avl);
+@@ -526,6 +529,9 @@
+ 	blob_buf_init(&b, 0);
+ 	blobmsg_add_u8(&b, "ht_supported", ht_supported(hapd->iface->hw_features));
  	blobmsg_add_u8(&b, "vht_supported", vht_supported(hapd->iface->hw_features));
 +	/* a channel switch (switch_chan, CHAN_SWITCH) can widen a radio set
 +	 * up narrower to 160 MHz: hostapd adds [VHT160] for it (patch 895) */
 +	blobmsg_add_u8(&b, "csa160", 1);
  #ifdef CONFIG_WPS
-@@ -1311,2 +1317,5 @@ static void switch_chan_fallback_cb(void *eloop_data, void *user_ctx)
+ 	blobmsg_add_u8(&b, "wps_link_start", 1);
+ 	blobmsg_add_u8(&b, "wps_link_cancel", 1);
+@@ -1309,6 +1315,9 @@
+ 	struct hostapd_iface *iface = eloop_data;
+ 	struct hostapd_freq_params *freq_params = user_ctx;
  
 +	/* keep the new channel through the restart, as CHAN_SWITCH does; on
 +	 * an ACS radio the setup would otherwise clear it and run ACS */
 +	iface->is_ch_switch_dfs = true;
  	hostapd_switch_channel_fallback(iface, freq_params);
-@@ -1335,2 +1344,3 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
+ }
+ 
+@@ -1333,6 +1342,7 @@
+ 	};
+ 	u8 chwidth = hostapd_get_oper_chwidth(iconf);
  	u8 seg0 = 0, seg1 = 0;
 +	u32 vht_capab;
  	int ret = UBUS_STATUS_OK;
-@@ -1392,2 +1402,10 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
+ 	int i;
  
+@@ -1390,7 +1400,26 @@
+ 		break;
+ 	}
+ 
+-	hostapd_set_freq_params(&css.freq_params, iconf->hw_mode,
++	/* Preserve caller-provided center frequencies before the helper resets
++	 * freq_params. In particular 160 MHz requires a valid center index. */
++	if (css.freq_params.center_freq1 &&
++	    ieee80211_freq_to_chan(css.freq_params.center_freq1, &seg0) ==
++	    NUM_HOSTAPD_MODES)
++		return UBUS_STATUS_INVALID_ARGUMENT;
++	if (css.freq_params.center_freq2 &&
++	    ieee80211_freq_to_chan(css.freq_params.center_freq2, &seg1) ==
++	    NUM_HOSTAPD_MODES)
++		return UBUS_STATUS_INVALID_ARGUMENT;
++
 +	/* the configured vht_capab has no [VHT160] below 160 MHz (#22436);
 +	 * hostapd_switch_channel() adds it for a switch to 160 MHz (patch 895),
 +	 * so check the new chandef against the hardware's here as well */
@@ -442,23 +450,45 @@ index ea6bcba5f0..ae3dc776e1 100644
 +	    (mode->vht_capab & VHT_CAP_SUPP_CHAN_WIDTH_MASK))
 +		vht_capab |= VHT_CAP_SUPP_CHAN_WIDTH_160MHZ;
 +
- 	hostapd_set_freq_params(&css.freq_params, iconf->hw_mode,
-@@ -1402,3 +1420,3 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
++	if (hostapd_set_freq_params(&css.freq_params, iconf->hw_mode,
+ 				css.freq_params.freq,
+ 				css.freq_params.channel, iconf->enable_edmg,
+ 				iconf->edmg_channel,
+@@ -1400,12 +1429,13 @@
+ 				css.freq_params.eht_enabled,
+ 				css.freq_params.sec_channel_offset,
  				chwidth, seg0, seg1,
 -				iconf->vht_capab,
 +				vht_capab,
  				mode ? &mode->he_capab[IEEE80211_MODE_AP] :
-@@ -1420,2 +1438,5 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
+ 				NULL,
+ 				mode ? &mode->eht_capab[IEEE80211_MODE_AP] :
+ 				NULL,
+-				hostapd_get_punct_bitmap(hapd));
++				hostapd_get_punct_bitmap(hapd)) < 0)
++		return UBUS_STATUS_INVALID_ARGUMENT;
+ 
+ 	for (i = 0; i < hapd->iface->num_bss && !ret; i++) {
+ 		struct hostapd_data *bss = hapd->iface->bss[i];
+@@ -1418,6 +1448,9 @@
+ 		return ret;
+ 
  	freq_params = malloc(sizeof(*freq_params));
 +	if (!freq_params)
 +		return UBUS_STATUS_UNKNOWN_ERROR;
 +
  	memcpy(freq_params, &css.freq_params, sizeof(*freq_params));
-@@ -1471,3 +1492,3 @@ hostapd_vendor_elements(struct ubus_context *ctx, struct ubus_object *obj,
+ 	eloop_register_timeout(0, 1, switch_chan_fallback_cb,
+ 			       hapd->iface, freq_params);
+@@ -1469,7 +1502,7 @@
+ 
+ 	elems = wpabuf_alloc(len);
  	if (elems == NULL)
 -		return 1;
 +		return UBUS_STATUS_UNKNOWN_ERROR;
  
+ 	if (hexstr2bin(pos, wpabuf_put(elems, len), len)) {
+ 		wpabuf_free(elems);
 diff --git a/package/network/utils/iw/Makefile b/package/network/utils/iw/Makefile
 index fceacf06f8..9e25c589d3 100644
 --- a/package/network/utils/iw/Makefile
@@ -1496,3 +1526,14 @@ diff --git a/package/system/procd/Makefile b/package/system/procd/Makefile
 +PKG_RELEASE:=4
  
  PKG_SOURCE_PROTO:=git
+--- a/package/network/services/dnsmasq/Makefile
++++ b/package/network/services/dnsmasq/Makefile
+@@ -10,7 +10,7 @@
+ PKG_NAME:=dnsmasq
+ PKG_UPSTREAM_VERSION:=2.93
+ PKG_VERSION:=$(subst test,~~test,$(subst rc,~rc,$(PKG_UPSTREAM_VERSION)))
+-PKG_RELEASE:=13
++PKG_RELEASE:=15
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_UPSTREAM_VERSION).tar.xz
+ PKG_SOURCE_URL:=https://thekelleys.org.uk/dnsmasq/

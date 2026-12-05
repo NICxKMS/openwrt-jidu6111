@@ -16,28 +16,100 @@ nothing changes. The affinity hint is cleared before the interrupt is
 freed.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+Downstream refresh from OpenWrt PR #26253. Include its PCI IRQ setup unwind prerequisite and restrict the affinity opt-in to QCN9074; unrelated QCN6122 enablement is omitted.
+Link: https://github.com/openwrt/openwrt/pull/26253
 ---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -459,6 +459,7 @@
+ 		.fixed_mem_region = false,
+ 		.static_window_map = true,
+ 		.hybrid_bus_type = false,
++		.spread_dp_irqs = true,
+ 		.fixed_fw_mem = false,
+ 		.support_off_channel_tx = false,
+ 		.supports_multi_bssid = false,
+--- a/drivers/net/wireless/ath/ath11k/hw.h
++++ b/drivers/net/wireless/ath/ath11k/hw.h
+@@ -218,6 +218,7 @@
+ 	bool fixed_mem_region;
+ 	bool static_window_map;
+ 	bool hybrid_bus_type;
++	bool spread_dp_irqs;
+ 	bool fixed_fw_mem;
+ 	bool support_off_channel_tx;
+ 	bool supports_multi_bssid;
 --- a/drivers/net/wireless/ath/ath11k/pcic.c
 +++ b/drivers/net/wireless/ath/ath11k/pcic.c
-@@ -333,8 +333,12 @@ static void ath11k_pcic_free_ext_irq(str
- 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
- 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+@@ -326,32 +326,45 @@
+ }
+ EXPORT_SYMBOL(ath11k_pcic_get_ce_msi_idx);
  
++static void ath11k_pcic_free_ext_irq_grp(struct ath11k_base *ab,
++					 struct ath11k_ext_irq_grp *irq_grp)
++{
++	int j;
++
++	for (j = 0; j < irq_grp->num_irq; j++) {
++		int irq = ab->irq_num[irq_grp->irqs[j]];
++
++		irq_update_affinity_hint(irq, NULL);
++		free_irq(irq, irq_grp);
++	}
++
++	netif_napi_del(&irq_grp->napi);
++	free_netdev(irq_grp->napi_ndev);
++}
++
+ static void ath11k_pcic_free_ext_irq(struct ath11k_base *ab)
+ {
+-	int i, j;
+-
+-	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+-		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+-
 -		for (j = 0; j < irq_grp->num_irq; j++)
 -			free_irq(ab->irq_num[irq_grp->irqs[j]], irq_grp);
-+		for (j = 0; j < irq_grp->num_irq; j++) {
-+			int irq = ab->irq_num[irq_grp->irqs[j]];
+-
+-		netif_napi_del(&irq_grp->napi);
+-		free_netdev(irq_grp->napi_ndev);
+-	}
+-}
+-
+-void ath11k_pcic_free_irq(struct ath11k_base *ab)
++	int i;
 +
-+			irq_update_affinity_hint(irq, NULL);
-+			free_irq(irq, irq_grp);
-+		}
++	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++)
++		ath11k_pcic_free_ext_irq_grp(ab, &ab->ext_irq_grp[i]);
++}
++
++static void ath11k_pcic_free_ce_irqs(struct ath11k_base *ab, int max_idx)
+ {
+ 	int i, irq_idx;
  
- 		netif_napi_del(&irq_grp->napi);
- 		free_netdev(irq_grp->napi_ndev);
-@@ -578,6 +582,27 @@ ath11k_pcic_get_msi_irq(struct ath11k_ba
- 	return ab->pci.ops->get_msi_irq(ab, vector);
+-	for (i = 0; i < ab->hw_params.ce_count; i++) {
++	for (i = 0; i < max_idx; i++) {
+ 		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
+ 			continue;
+ 		irq_idx = ATH11K_PCI_IRQ_CE0_OFFSET + i;
+ 		free_irq(ab->irq_num[irq_idx], &ab->ce.ce_pipe[i]);
+ 	}
+-
++}
++
++void ath11k_pcic_free_irq(struct ath11k_base *ab)
++{
++	ath11k_pcic_free_ce_irqs(ab, ab->hw_params.ce_count);
+ 	ath11k_pcic_free_ext_irq(ab);
  }
- 
+ EXPORT_SYMBOL(ath11k_pcic_free_irq);
+@@ -576,6 +589,27 @@
+ ath11k_pcic_get_msi_irq(struct ath11k_base *ab, unsigned int vector)
+ {
+ 	return ab->pci.ops->get_msi_irq(ab, vector);
++}
++
 +static void ath11k_pcic_ext_irq_set_affinity(struct ath11k_base *ab,
 +					     int grp_id, int irq)
 +{
@@ -57,19 +129,73 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +
 +	cpu = cpumask_local_spread(cpu, dev_to_node(ab->dev));
 +	irq_set_affinity_and_hint(irq, cpumask_of(cpu));
-+}
-+
+ }
+ 
  static int ath11k_pcic_ext_irq_config(struct ath11k_base *ab)
- {
- 	int i, j, n, ret, num_vectors = 0;
-@@ -651,6 +676,10 @@ static int ath11k_pcic_ext_irq_config(st
+@@ -645,12 +679,19 @@
+ 			if (ret) {
+ 				ath11k_err(ab, "failed request irq %d: %d\n",
+ 					   vector, ret);
++				/* only the IRQs before this one are requested */
++				irq_grp->num_irq = j;
+ 				for (n = 0; n <= i; n++) {
+ 					irq_grp = &ab->ext_irq_grp[n];
+-					free_netdev(irq_grp->napi_ndev);
++					ath11k_pcic_free_ext_irq_grp(ab, irq_grp);
  				}
  				return ret;
  			}
 +
-+			if (test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS,
-+				     &ab->dev_flags) && i < num_vectors)
++			if (ab->hw_params.spread_dp_irqs &&
++			    test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags) &&
++			    i < num_vectors)
 +				ath11k_pcic_ext_irq_set_affinity(ab, i, irq);
  		}
  		ath11k_pcic_ext_grp_disable(irq_grp);
  	}
+@@ -658,11 +699,12 @@
+ 	return 0;
+ fail_irq:
+ 	/* i ->napi_ndev was properly allocated. Free it also */
++	irq_grp->num_irq = j;
+ 	i += 1;
+ fail_allocate:
+ 	for (n = 0; n < i; n++) {
+ 		irq_grp = &ab->ext_irq_grp[n];
+-		free_netdev(irq_grp->napi_ndev);
++		ath11k_pcic_free_ext_irq_grp(ab, irq_grp);
+ 	}
+ 	return ret;
+ }
+@@ -693,8 +735,10 @@
+ 
+ 		msi_data = (msi_data_idx % msi_data_count) + msi_irq_start;
+ 		irq = ath11k_pcic_get_msi_irq(ab, msi_data);
+-		if (irq < 0)
++		if (irq < 0) {
++			ath11k_pcic_free_ce_irqs(ab, i);
+ 			return irq;
++		}
+ 
+ 		ce_pipe = &ab->ce.ce_pipe[i];
+ 
+@@ -707,6 +751,7 @@
+ 		if (ret) {
+ 			ath11k_err(ab, "failed to request irq %d: %d\n",
+ 				   irq_idx, ret);
++			ath11k_pcic_free_ce_irqs(ab, i);
+ 			return ret;
+ 		}
+ 
+@@ -717,8 +762,10 @@
+ 	}
+ 
+ 	ret = ath11k_pcic_ext_irq_config(ab);
+-	if (ret)
++	if (ret) {
++		ath11k_pcic_free_ce_irqs(ab, ab->hw_params.ce_count);
+ 		return ret;
++	}
+ 
+ 	return 0;
+ }

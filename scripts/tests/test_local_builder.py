@@ -178,6 +178,14 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("# CONFIG_CCACHE is not set", (tree / ".config").read_text())
             self.assertNotIn("CONFIG_CCACHE_DIR=", (tree / ".config").read_text())
+            # Reject missing selections exactly, without replacing the active config.
+            active = (tree / ".config").read_bytes()
+            conf.write_text('#!/bin/sh\nprintf "# CONFIG_CCACHE is not set\\n" > "$3"\n')
+            result = run("configure", "CCACHE=0")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Could not select # CONFIG_USE_LTO is not set", result.stderr)
+            self.assertEqual((tree / ".config").read_bytes(), active)
+            conf.write_text('#!/bin/sh\ncp "${1#--defconfig=}" "$3"\n')
             for invalid in (project / "cache", root / "builds/current/ccache"):
                 result = run("configure", f"JIDU6111_CCACHE_DIR={invalid}")
                 self.assertNotEqual(result.returncode, 0)
