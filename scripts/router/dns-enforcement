@@ -145,7 +145,10 @@ committed=0
 rollback() {
     rc=$?
     trap - EXIT
-    if [ "$rc" != 0 ] && [ "$committed" = 1 ]; then
+    if [ "$rc" != 0 ] && [ "$value" = 0 ]; then
+        # Emergency recovery is monotonic: never re-enable rules automatically.
+        echo 'Emergency off incomplete; inspect UCI and loaded firewall, then retry. No rules were automatically re-enabled.' >&2
+    elif [ "$rc" != 0 ] && [ "$committed" = 1 ]; then
         # Restore only options still equal to our committed value; never restore
         # a whole firewall file or overwrite a concurrently changed option.
         if ! no_pending; then

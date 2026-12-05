@@ -21,8 +21,10 @@ uses the BusyBox flock applet provided by the qualified firmware. The helper
 serializes its own calls and stages only named enabled options in a private
 UCI delta directory; it checks for competing edits before committing. It
 cannot lock every external firewall writer, so avoid concurrent firewall
-changes. On failure it attempts to restore only its changed options without
-overwriting unrelated configuration; inspect the diagnostic if recovery fails.
+changes. On failed activation it attempts to restore only its changed options without
+overwriting unrelated configuration. Emergency off never automatically re-enables
+rules, even when validation or reload fails; it reports failure and requires
+inspection of both saved and loaded rules before retrying.
 
 Before a firmware upgrade, disable enforcement if the optional resolver may
 not survive. If the helper is unavailable, disable the three named sections

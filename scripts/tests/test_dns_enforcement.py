@@ -49,7 +49,10 @@ if name == 'uci':
         save()
     else: fail()
 elif name == 'fw4':
-    if d.get('fail_check'): fail()
+    if d.get('fail_check'):
+        if d['fail_check']=='once':
+            d.pop('fail_check');save()
+        fail()
     if a==['print']:
         print('\n'.join('comment "!fw4: '+v+'"' for k,v in d['config'].items() if k.endswith('.name') and d['config'].get(k[:-5]+'.enabled','1')=='1'))
 elif name == 'firewall':
@@ -61,6 +64,7 @@ elif name == 'firewall':
     d['loaded'] = [v for k,v in d['config'].items() if k.endswith('.name')
                    and d['config'].get(k[:-5]+'.enabled','1')=='1']
     if d.pop('duplicate_once',False): d['loaded'] += d['loaded'][:1]
+    if d.pop('retain_once',False): d['loaded'] = ['DNS enforcement IPv4']
     save()
 elif name == 'nft':
     if d.get('fail_nft'): fail()
@@ -135,11 +139,13 @@ class RecoveryTests(unittest.TestCase):
         d=self.run_helper('on')
         self.assertEqual(d['loaded'],self.names)
     def test_failed_reload_scoped_rollback(self):
-        d=self.read();d['fail_reload_once']=True;self.write(d)
-        d=self.run_helper('off',False)
+        d=self.read();d['fail_reload_once']=True;d['healthy']=True
+        for k in self.keys: d['config'][k+'.enabled']='0'
+        d['loaded']=[];self.write(d)
+        d=self.run_helper('on',False)
         self.assertEqual(d['config']['firewall.unrelated.note'],'concurrent')
-        self.assertTrue(all(d['config'][k+'.enabled']=='1' for k in self.keys))
-        self.assertEqual(d['loaded'],self.names)
+        self.assertTrue(all(d['config'][k+'.enabled']=='0' for k in self.keys))
+        self.assertEqual(d['loaded'],[])
     def test_unsafe_lock_directory_refused(self):
         (self.root/'dns-enforcement').symlink_to(self.root/'bin',target_is_directory=True)
         d=self.run_helper('off',False)
@@ -166,9 +172,35 @@ class RecoveryTests(unittest.TestCase):
         d=self.run_helper('on',False)
         self.assertEqual(d['loaded'],[])
     def test_rollback_stage_failure_is_reported(self):
-        d=self.read();d['fail_reload_once']=True;d['fail_rollback_stage']=True;self.write(d)
-        self.run_helper('off',False)
+        d=self.read();d['fail_reload_once']=True;d['fail_rollback_stage']=True;d['healthy']=True
+        for k in self.keys: d['config'][k+'.enabled']='0'
+        d['loaded']=[];self.write(d)
+        self.run_helper('on',False)
         self.assertIn('Rollback could not be verified',self.stderr)
+    def test_on_failed_fw4_check_rolls_back(self):
+        d=self.read();d['healthy']=True;d['fail_check']='once'
+        for k in self.keys: d['config'][k+'.enabled']='0'
+        d['loaded']=[];self.write(d)
+        d=self.run_helper('on',False)
+        self.assertTrue(all(d['config'][k+'.enabled']=='0' for k in self.keys))
+        self.assertEqual(d['loaded'],[])
+    def test_off_failed_fw4_check_never_reenables(self):
+        d=self.read();d['fail_check']=True;self.write(d)
+        d=self.run_helper('off',False)
+        self.assertTrue(all(d['config'][k+'.enabled']=='0' for k in self.keys))
+        self.assertEqual(d['loaded'],self.names)
+        self.assertIn('Emergency off incomplete',self.stderr)
+    def test_off_loaded_rule_failure_never_reenables(self):
+        d=self.read();d['retain_once']=True;self.write(d)
+        d=self.run_helper('off',False)
+        self.assertTrue(all(d['config'][k+'.enabled']=='0' for k in self.keys))
+        self.assertEqual(d['loaded'],self.names[:1])
+    def test_off_failed_reload_never_reenables(self):
+        d=self.read();d['fail_reload_once']=True;self.write(d)
+        d=self.run_helper('off',False)
+        self.assertTrue(all(d['config'][k+'.enabled']=='0' for k in self.keys))
+        self.assertEqual(d['config']['firewall.unrelated.note'],'concurrent')
+        self.assertIn('Emergency off incomplete',self.stderr)
     def test_loaded_table_failure_is_failure(self):
         d=self.read();d['fail_nft']=True;self.write(d)
         self.run_helper('status',False)
