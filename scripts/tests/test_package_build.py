@@ -77,7 +77,12 @@ class PackageBuildTests(unittest.TestCase):
             before = recipe_tree_digest(root)
             self.assertEqual(recipe_provenance(root), {"tree_sha256": before})
             script.chmod(0o755)
-            self.assertNotEqual(recipe_tree_digest(root), before)
+            executable = recipe_tree_digest(root)
+            self.assertNotEqual(executable, before)
+            script.chmod(0o655)
+            self.assertNotEqual(recipe_tree_digest(root), executable)
+            script.chmod(0o755)
+            self.assertEqual(recipe_tree_digest(root), executable)
             script.write_text("changed")
             changed = recipe_tree_digest(root)
             self.assertNotEqual(changed, before)
@@ -102,6 +107,51 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertIn("source_commit", recipe_provenance(recipe))
                 (recipe / "ignored.txt").write_text("local-only")
                 self.assertNotIn("source_commit", recipe_provenance(recipe))
+
+    def test_qualification_key_identity_is_independent_of_pem_encoding(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from package_build import compile_package, ec_public_identity
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "fixture-key.pem"
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1",
+                            "-genkey", "-noout", "-out", key], check=True)
+            key.chmod(0o600)
+            public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout"])
+            compressed = subprocess.check_output(
+                ["openssl", "ec", "-in", key, "-pubout", "-conv_form", "compressed"],
+                stderr=subprocess.PIPE)
+            self.assertNotEqual(public, compressed)
+            self.assertEqual(ec_public_identity(public), ec_public_identity(compressed))
+            canonical = root / "public.pem"
+            for variant in (public.replace(b"\n", b"\r\n"), compressed):
+                canonical.write_bytes(variant)
+                args = SimpleNamespace(package="controller", recipe=None, dependency_recipe=[],
+                                       jobs="1", key=key, output=root / "output",
+                                       exact_base=True, qualification_public_key=canonical)
+                with patch("package_build.build_root") as workspace:
+                    with self.assertRaisesRegex(ValueError, "distinct test signing key"):
+                        compile_package(args)
+                    workspace.assert_not_called()
+            other = subprocess.check_output(
+                ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"])
+            other_public = subprocess.check_output(["openssl", "pkey", "-pubout"], input=other)
+            self.assertNotEqual(ec_public_identity(public), ec_public_identity(other_public))
+
+    def test_builder_digest_rejects_changes(self):
+        from unittest.mock import patch
+        from package_build import verify_builder_digest
+        with tempfile.TemporaryDirectory() as directory:
+            builder = Path(directory) / "package_build.py"
+            builder.write_text("initial builder")
+            captured = digest(builder)
+            with patch("package_build.__file__", str(builder)):
+                verify_builder_digest(captured)
+                builder.write_text("changed builder")
+                with self.assertRaisesRegex(ValueError, "builder changed"):
+                    verify_builder_digest(captured)
 
     def test_qualification_options_are_explicit(self):
         from unittest.mock import patch

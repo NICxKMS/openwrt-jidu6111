@@ -389,7 +389,21 @@ def package_workspace(root):
             os.close(fd)
 
 
+def ec_public_identity(public):
+    """Normalize EC public keys for identity comparison, not release fingerprints."""
+    return subprocess.check_output(
+        ["openssl", "ec", "-pubin", "-inform", "PEM", "-pubout",
+         "-conv_form", "uncompressed", "-param_enc", "named_curve", "-outform", "DER"],
+        input=public, stderr=subprocess.PIPE)
+
+
+def verify_builder_digest(expected):
+    if digest(Path(__file__)) != expected:
+        raise ValueError("Package builder changed during the build")
+
+
 def compile_package(args):
+    args.builder_sha256 = digest(Path(__file__))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
     overrides = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
@@ -407,7 +421,8 @@ def compile_package(args):
     public = command("openssl", "pkey", "-in", key, "-passin", "pass:", "-pubout")
     qualification_key = getattr(args, "qualification_public_key", None)
     canonical_public = qualification_key.read_bytes() if qualification_key else public
-    if qualification_key and (not args.exact_base or canonical_public == public):
+    if qualification_key and (not args.exact_base or
+                              ec_public_identity(canonical_public) == ec_public_identity(public)):
         raise ValueError("Qualification requires --exact-base and a distinct test signing key")
     args.canonical_public = canonical_public
     root = build_root()
@@ -661,7 +676,7 @@ def recipe_tree_digest(directory):
             continue
         if not stat.S_ISREG(mode):
             raise ValueError("RECIPE may contain only regular files and directories")
-        records.append([relative.as_posix(), bool(mode & 0o111), digest(path)])
+        records.append([relative.as_posix(), mode & 0o111, digest(path)])
     return sha256(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
@@ -825,15 +840,17 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
         required = {name: version if exact else None for name, (version, _) in installed.items()}
         verify_simulated_inventory(output, required |
                                    {"kernel": expected["kernel"], args.package: selected[0]["version"]})
+        verify_builder_digest(args.builder_sha256)
         receipt = {"tag": tag, "build": expected,
                    "assets": {path.name: digest(path) for path in result.iterdir()},
                    "recipes": getattr(args, "recipe_provenance", {}), "exact_base": exact,
-                   "builder_sha256": digest(Path(__file__)),
+                   "builder_sha256": args.builder_sha256,
                    "sdk_artifacts": getattr(args, "sdk_artifacts", {})}
         if qualification:
             receipt["qualification_only"] = True
             receipt["test_key_sha256"] = sha256(public).hexdigest()
         output_json(result / ("qualification.json" if qualification else "firmware.json"), receipt)
+        verify_builder_digest(args.builder_sha256)
         subprocess.run(["mv", "-nT", "--", result, args.output], check=True)
         if result.exists():
             raise ValueError("OUTPUT appeared during the build")
