@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **45 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **60 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -106,6 +106,21 @@ Each row links to the exact repository patch. The catalog includes all **45 inve
 | [930 fail-closed stage cleanup](../sources/supplements/adguardhome/patches/930-fail-closed-filter-stage-cleanup.patch) | Report staging cleanup failure before persistent replacement. |
 | [940 filter directory defaults](../sources/supplements/adguardhome/patches/940-preserve-filter-directory-defaults.patch) | Preserve upstream default filtering directory behavior; require absolute work directory for explicit persistent cache. |
 | [950 filter boundaries and setup](../sources/supplements/adguardhome/patches/950-validate-filter-boundaries-and-web-setup.patch) | Reject empty first downloads, enforce exact raw byte bounds, refuse unauthenticated existing configurations. |
+| [010-golibs-pr13-lazy-logging.patch](../sources/supplements/adguardhome/dependency-patches/010-golibs-pr13-lazy-logging.patch) | Lazy log formatting. |
+| [020-dnsproxy-pr554-lazy-dns-logging.patch](../sources/supplements/adguardhome/dependency-patches/020-dnsproxy-pr554-lazy-dns-logging.patch) | Avoid formatting disabled debug messages. |
+| [030-urlfilter-pr55-file-read.patch](../sources/supplements/adguardhome/dependency-patches/030-urlfilter-pr55-file-read.patch) | Correct offsets and long-line retrieval. |
+| [040-urlfilter-pr56-scanner.patch](../sources/supplements/adguardhome/dependency-patches/040-urlfilter-pr56-scanner.patch) | Reduce scanner allocations; preserve and report terminal I/O errors. |
+| [050-urlfilter-pr57-parser.patch](../sources/supplements/adguardhome/dependency-patches/050-urlfilter-pr57-parser.patch) | Avoid unnecessary host-rule parsing. |
+| [060-urlfilter-pr58-simple-match.patch](../sources/supplements/adguardhome/dependency-patches/060-urlfilter-pr58-simple-match.patch) | Direct simple domain matching with Unicode fallback and hostname normalization. |
+| [070-urlfilter-pr60-compact-index.patch](../sources/supplements/adguardhome/dependency-patches/070-urlfilter-pr60-compact-index.patch) | Compact shortcuts and host index; supersedes PR54/59; expose DNS engine construction failures and test deduplication. |
+| [080-urlfilter-pr60-preserve-window-order.patch](../sources/supplements/adguardhome/dependency-patches/080-urlfilter-pr60-preserve-window-order.patch) | Local compatibility adaptation preserves original shortcut ordering. |
+| [090-urlfilter-bounded-cache.patch](../sources/supplements/adguardhome/dependency-patches/090-urlfilter-bounded-cache.patch) | Bound parsed-rule cache with CLOCK eviction. |
+| [960-agh-pr8512-retry-backoff.patch](../sources/supplements/adguardhome/patches/960-agh-pr8512-retry-backoff.patch) | Cap retry interval. |
+| [970-agh-pr8517-custom-rule-lock.patch](../sources/supplements/adguardhome/patches/970-agh-pr8517-custom-rule-lock.patch) | Serialize custom-rule updates. |
+| [980-agh-pr8498-rebuild-lifecycle.patch](../sources/supplements/adguardhome/patches/980-agh-pr8498-rebuild-lifecycle.patch) | Serialize rebuild and close; release unpublished storage on failure. |
+| [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
+| [120 experimental local adaptations](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-local-adaptations.patch) | Consolidated local scanner, matching, attribution policy and regression corrections to the pinned experimental engine. |
+| [990 reject incomplete filter scans](../sources/supplements/adguardhome/patches/990-agh-reject-incomplete-filter-scans.patch) | Preserve the previous engine and metadata; retry failed local rebuilds and prevent publication after shutdown. |
 
 ## Main OpenWrt overlay
 

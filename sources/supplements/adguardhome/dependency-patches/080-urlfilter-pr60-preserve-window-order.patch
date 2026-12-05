@@ -1,0 +1,53 @@
+diff --git a/internal/lookup/shortcut.go b/internal/lookup/shortcut.go
+index a68f78da1d98241e031b3e2f714fe396d22720c2..08e30479393a4fbd81d7e98b7cabe53c5893b0b0 100644
+--- a/internal/lookup/shortcut.go
++++ b/internal/lookup/shortcut.go
+@@ -198,7 +198,7 @@ func appendRuleShortcuts(orig []shortcut, r *rules.NetworkRule) (res []shortcut)
+ 		return res
+ 	}
+ 
+-	for i := range len(r.Shortcut) - shortcutLength + 1 {
++	for i := range len(r.Shortcut) - shortcutLength {
+ 		res = append(res, newShortcut(r.Shortcut[i:]))
+ 	}
+ 
+@@ -305,7 +305,7 @@ func (idx *ShortcutIndex) AppendMatching(
+ 	res = orig
+ 
+ 	l := len(r.URLLowerCase)
+-	if l < shortcutLength {
++	if l <= shortcutLength {
+ 		return res
+ 	}
+ 
+@@ -313,7 +313,7 @@ func (idx *ShortcutIndex) AppendMatching(
+ 	// next byte in rather than reading the whole window again.
+ 	sc := newShortcut(r.URLLowerCase)
+ 	res = idx.appendRules(res, sc)
+-	for i := shortcutLength; i < l; i++ {
++	for i := shortcutLength; i < l-1; i++ {
+ 		sc = (sc<<8 | shortcut(r.URLLowerCase[i])) & shortcutMask
+ 		res = idx.appendRules(res, sc)
+ 	}
+diff --git a/internal/lookup/shortcut_test.go b/internal/lookup/shortcut_test.go
+index 2d85032ca5fd536391848351e3a4df7d9706e614..ce0cd4e9a5179b76b6e8808998cdb18f1d08da01 100644
+--- a/internal/lookup/shortcut_test.go
++++ b/internal/lookup/shortcut_test.go
+@@ -36,7 +36,7 @@ func TestShortcutIndex_Add(t *testing.T) {
+ 		name: "success",
+ 		text: testRuleText,
+ 	}, {
+-		want: assert.True,
++		want: assert.False,
+ 		name: "shortcut_length",
+ 		text: testRuleShortcutLength + "\n",
+ 	}}
+@@ -184,7 +184,7 @@ func TestShortcutIndex_AppendMatching_shortcutLength(t *testing.T) {
+ 			t.Parallel()
+ 
+ 			r := rules.NewRequestForHostname(hostname)
+-			assertMatch(t, idx, r, filterlist.NewStorageID(1, 0))
++			assertMatch(t, idx, r, filterlist.StorageID{})
+ 		})
+ 	}
+ }

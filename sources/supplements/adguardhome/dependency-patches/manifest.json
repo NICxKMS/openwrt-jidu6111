@@ -1,0 +1,130 @@
+{
+  "modules": [
+    {
+      "module": "github.com/AdguardTeam/golibs",
+      "version": "v0.35.20",
+      "base_commit": "c82db1cfdcd1e81401420b3ceaf295cc9e018429",
+      "patches": [
+        {
+          "id": "golibs-pr13",
+          "path": "010-golibs-pr13-lazy-logging.patch",
+          "sha256": "9851cb2ef0c982ed7e1e44fc84675b50213ab612606f913a7906677dc06e7517",
+          "depends_on": []
+        }
+      ],
+      "sum": "h1:Bwy8ARqWexButbhCbhCMvBJtNg2xbTd0jBmT95OaO3A=",
+      "mod_sum": "h1:Rovm3RZry+uYswnZBJ/YayQAxVbA4H2+1YSXLNJ1/gI="
+    },
+    {
+      "module": "github.com/AdguardTeam/dnsproxy",
+      "version": "v0.86.0",
+      "base_commit": "f2a42ab8563bf782c8c131b03ef2eb44569e7c9e",
+      "patches": [
+        {
+          "id": "dnsproxy-pr554",
+          "path": "020-dnsproxy-pr554-lazy-dns-logging.patch",
+          "sha256": "a550532c77ef1297ae85cc7e4e0cdaeb5b3aef5fe8fe7b29afa0179b0648ab8b",
+          "depends_on": [
+            "golibs-pr13"
+          ]
+        }
+      ],
+      "sum": "h1:t9966vx4c3Wm6/9dhM4YI9L6uvIJ/EMNw9JpbEAyKYw=",
+      "mod_sum": "h1:6kCM5M/gtuQr/0BjtnReHlK6+N0BTee+WHOq3m1JNq4="
+    },
+    {
+      "module": "github.com/AdguardTeam/urlfilter",
+      "version": "v0.23.4",
+      "base_commit": "dba702354cd6a5a0eed03b41da0b22dd46a42af0",
+      "patches": [
+        {
+          "id": "urlfilter-pr55",
+          "path": "030-urlfilter-pr55-file-read.patch",
+          "sha256": "6b7d8be8c61cb1c54955caf0ba5525ba2223f5c9ec92f2c48084687615fe69ab",
+          "depends_on": [],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-pr56",
+          "path": "040-urlfilter-pr56-scanner.patch",
+          "sha256": "75e5d0fa7e9def52950603678529189a1bdde24d391c0e10fe53141593d677ad",
+          "depends_on": [],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-pr57",
+          "path": "050-urlfilter-pr57-parser.patch",
+          "sha256": "214c79b4b0853fba16c0170c6100546c7fcf6621986ad752fae1256e8b5bed24",
+          "depends_on": [],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-pr58",
+          "path": "060-urlfilter-pr58-simple-match.patch",
+          "sha256": "2887cdccde41adae3d4650dd6f5f3d63a44797c9d4e3478af6e080d2e982d2f6",
+          "depends_on": [],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-pr60",
+          "path": "070-urlfilter-pr60-compact-index.patch",
+          "sha256": "a994f70b564ff874872638a5a51b8f9e15a878f0ffe9c3e1810c596c84832122",
+          "depends_on": [],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-window-order",
+          "path": "080-urlfilter-pr60-preserve-window-order.patch",
+          "sha256": "24bac81c3be8d4d6961b33f3ef289d69fe72b3037b724bdefb6c1d7493616f5a",
+          "depends_on": [
+            "urlfilter-pr60"
+          ],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-bounded-cache",
+          "path": "090-urlfilter-bounded-cache.patch",
+          "sha256": "15ae113cf948ba82cb1801fb380301f92d79f8973c0468cd82a3045c74ed078a",
+          "depends_on": [],
+          "profiles": [
+            "optimized"
+          ]
+        },
+        {
+          "id": "urlfilter-experimental",
+          "path": "100-urlfilter-experimental-909f167.patch",
+          "sha256": "effe91d35d8b77bad8e27e142377707cd4f0e14562ff13845e6b3b492859830a",
+          "depends_on": [],
+          "profiles": [
+            "experimental"
+          ]
+        },
+        {
+          "id": "urlfilter-experimental-local-adaptations",
+          "path": "120-urlfilter-experimental-local-adaptations.patch",
+          "sha256": "19b889a7add4b31062672844cd39b23e947fbe5fd89c512ebdb94c2d524c57c9",
+          "depends_on": [
+            "urlfilter-experimental"
+          ],
+          "profiles": [
+            "experimental"
+          ]
+        }
+      ],
+      "sum": "h1:3cwt5xj7lpK2t3sWtr9WI8mmsKP+RtpkdnEy7lrn8cg=",
+      "mod_sum": "h1:TgF1iQSfmuDVNCbbymZetj+8KsrhAin9sPwxJFZZg34="
+    }
+  ]
+}

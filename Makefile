@@ -48,7 +48,7 @@ help:
 	  'make release-dev     Stage a Development candidate and request publication' \
 	  'make promote         Stage the tested candidate and request Stable approval' \
 	  'make verify-router   Read the installed firmware identity over SSH' \
-	  'make install-packages Open the local browser package manager (ROUTER=<address>)' \
+	  'make install-packages ROUTER=<root@address>  Open package manager (ADGUARD_PROFILE=auto|optimized|experimental|none)' \
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
 	  'make clean-local     Explicitly clean local target outputs; FULL=1 also removes tools/toolchain.' \
@@ -175,8 +175,13 @@ build-firmware:
 	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)"
 
 .PHONY: install-packages
+ADGUARD_PROFILE ?= auto
+install-packages: export JIDU_ADGUARD_PROFILE := $(ADGUARD_PROFILE)
+install-packages: export JIDU_ADGUARD_FEED := $(ADGUARD_FEED)
 install-packages:
-	@python3 -B scripts/install-packages.py --router "$${JIDU_OP_ROUTER:-192.168.50.1}"
+	@set -- --router "$${JIDU_OP_ROUTER:-192.168.50.1}" --adguard-profile "$$JIDU_ADGUARD_PROFILE"; \
+	  if [ -n "$$JIDU_ADGUARD_FEED" ]; then set -- "$$@" --adguard-feed "$$JIDU_ADGUARD_FEED"; fi; \
+	  python3 -B scripts/install-packages.py "$$@"
 
 verify-router:
 	@python3 -B scripts/release_feed.py identify --router "$${JIDU_OP_ROUTER:-192.168.50.1}"

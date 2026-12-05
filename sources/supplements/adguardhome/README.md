@@ -1,4 +1,4 @@
-# AdGuard Home 1.0.1-r1 (opt-in supplement)
+# AdGuard Home 1.0.1 (opt-in supplement)
 
 This maintained native recipe updates the OpenWrt AdGuard Home packaging to
 upstream v1.0.1 (commit `7a5e3850720d4479be09824b5663c08bcb0e897d`). Source and
@@ -24,6 +24,13 @@ enforcement. The unconfigured web setup remains loopback-only. An existing confi
 without a named web user and bcrypt password hash is refused before listeners
 start. Preserve the existing YAML and repair it offline; do not delete it
 to force setup or silently disable authentication.
+
+The UCI `memlimit` is a canonical decimal MiB integer (1–4096), or zero
+to leave GOMEMLIMIT unset. The upper bound guards invalid configuration,
+not RSS. Convert legacy byte values explicitly before enabling (134217728
+bytes = 128 MiB). Invalid or oversized values are refused; the conffile
+is never automatically rewritten. Restore the matching saved configuration
+when rolling back to a byte-based version.
 
 The init script accepts the dedicated /etc/adguardhome config directory and
 a dedicated mode-0700 service-owned absolute RAM work directory under /tmp (the normal
@@ -64,6 +71,100 @@ not rewrite the list bytes, but successful unchanged checks update its
 mtime to preserve the refresh schedule across reboot. This is a small
 metadata write, not zero NAND writes. The configured update interval is
 unchanged.
+
+## Downstream Go optimizations
+
+The recipe prepares checksum-pinned golibs, dnsproxy and urlfilter modules in
+the generated Go workspace; it never edits the shared module cache. The
+ordered manifest binds official module checksums and every patch digest.
+The existing patch catalog records upstream provenance and dependencies.
+The compact shortcut index includes the host-index sizing correction; do
+not additionally apply PR54 or PR59. The local window-order adaptation
+preserves the pinned release's matching order. The parsed-rule cache is
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r2. The experimental profile is
+1.0.1x-r2 and selects the complete pinned urlfilter revision 909f167 instead
+of the optimized urlfilter series. All common application, golibs and
+dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
+fingerprint and forced-GC policy changes. Existing staging, subscription
+identity, persistence, and DNS recovery behavior remain in place.
+
+Build using the exact SDK and qualification workflow. Verify the generated
+module replacements and binary build metadata; a local replacement has no
+upstream module sum in the binary, so the recipe tree and manifest are part
+of its provenance. The shared scanner-publication patch requires the scanner error contract in the optimized PR56/PR60 adaptations or the experimental local adaptations, selected by the dependency manifest. Related review corrections are consolidated into their logical parent patches; the pinned experimental contributor patch remains unchanged. The preparation helper verifies the module checksums
+before patching. Any patch or module change requires a new package release
+and fresh qualification.
+
+### Build both profiles
+
+From the firmware repository, create separate recipe snapshots in a private
+directory using the same pinned firmware SDK:
+
+```sh
+python3 -B scripts/materialize-adguardhome.py optimized /private/agh-optimized
+python3 -B scripts/materialize-adguardhome.py experimental /private/agh-experimental
+```
+
+For sequential test-only qualification, `scripts/build-adguardhome-profiles.py`
+accepts the exact channel/tag, canonical public verification key, isolated test
+key and a new output directory. It attempts each build with eight jobs and
+retries with four only after a failed eight-job attempt. Retain separate logs.
+Use the existing team build lock when other agents are active.
+
+Alternatively, run the existing exact-SDK package builder once for each snapshot,
+with its own output directory and test-only key. Both packages have the name
+`adguardhome`, but distinct APK versions and recipe digests. The installed
+profile marker is `/usr/share/adguardhome/engine-profile`. APK versions use
+`o` for optimized and `x` for experimental with independent numeric revisions.
+The source pin and embedded upstream version remain 1.0.1. Preserve both
+qualified artifacts for explicit package-level switching. Never combine the
+experimental and optimized APKs in one automatic update feed; the solver
+would prefer the x-suffixed version. A switch back to the o-suffixed version is an intentional downgrade, reviewed by the installer
+with the same configuration backup and recovery prerequisites. No hot
+switching or second daemon is required.
+
+### Package installer
+
+Once separately authorized trusted signing has produced both installable feeds,
+store them under the matching firmware build ID:
+
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r2/`
+  — AdGuard Home — Optimized.
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r2/`
+  — AdGuard Home — Experimental Filter.
+
+The default state root is `~/.local/state`. Run `make install-packages` to
+discover an installable profile, or select one explicitly:
+
+```sh
+make install-packages ADGUARD_PROFILE=optimized
+make install-packages ADGUARD_PROFILE=experimental
+```
+
+Use `ADGUARD_FEED=/private/signed-feed` with an explicit profile to override
+the location, or `ADGUARD_PROFILE=none` to use only the ordinary base feed.
+Only one engine feed is available in each session. The installer requires
+the matching signed firmware receipt, asset hashes, architecture and native
+APK verification. Test-only qualification outputs are not installable.
+When the other known engine is installed, the matching signed feed exposes
+a separate Switch engine action. It previews and admits only the exact
+o-to-x or x-to-o transaction, with no other APK changes. Ordinary updates
+cannot perform that transition. Keep a configuration backup, working DNS
+fallback and the previous signed feed before confirming; the installer
+verifies APK state but does not automatically validate DNS health or roll
+back the service. Hardware qualification remains a separate requirement.
+
+Review fixes preserve bytes returned with errors, route non-ASCII URL
+patterns to the rune-aware regexp, and correct lowercase DNS request fields.
+The experimental variant also rejects case-folded regexp shortcuts.
+At the owner's direction it retains the original ultra-compact split index
+and shortcut-window policy. Simple network matches precede general matches;
+equal-priority rule and list attribution can therefore differ from the
+pinned release. This is an accepted experimental trade-off, not a claim of
+full equivalence. The 116-case differential fixture has six known attribution
+differences versus optimized; matched-rule sets and match status agree in
+that fixture. Full real-filter and hardware qualification remains required.
+The optimized profile retains its compatibility-oriented ordering.
 
 ## Neighbor identity (optional)
 

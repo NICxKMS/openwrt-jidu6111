@@ -1,0 +1,90 @@
+diff --git a/filterlist/file.go b/filterlist/file.go
+index 605bdb58b450cfd3b99b83ae78bf7409aa14d7e9..cdbff17f51174155d32a42f73a7f8fce5841f9e1 100644
+--- a/filterlist/file.go
++++ b/filterlist/file.go
+@@ -136,21 +136,27 @@ func (f *File) readLine(offset int64) (line string, err error) {
+ 	bufPtr := f.bytesPool.Get()
+ 	defer f.bytesPool.Put(bufPtr)
+ 
+-	var n int
++	buf := *bufPtr
+ 	var read int
+ 	for {
+-		n, err = f.file.ReadAt((*bufPtr)[read:], offset+int64(n))
+-		if n == 0 {
+-			return string(*bufPtr), err
++		if read == len(buf) {
++			grown := make([]byte, len(buf)*2)
++			copy(grown, buf)
++			buf = grown
+ 		}
+ 
+-		idx := bytes.IndexByte((*bufPtr)[read:read+n], '\n')
+-		if idx == -1 {
+-			read += n
++		var n int
++		n, err = f.file.ReadAt(buf[read:], offset+int64(read))
++		if n > 0 {
++			if idx := bytes.IndexByte(buf[read:read+n], '\n'); idx != -1 {
++				return string(buf[:read+idx]), nil
++			}
+ 
+-			continue
++			read += n
+ 		}
+ 
+-		return string((*bufPtr)[:read+idx]), nil
++		if err != nil {
++			return string(buf[:read]), err
++		}
+ 	}
+ }
+diff --git a/filterlist/file_test.go b/filterlist/file_test.go
+index b124c1902bb7dc5bcc57a83d8ea17db1ad2d67e1..ec58de8207b062db1a406846b41f979fc10ec0c2 100644
+--- a/filterlist/file_test.go
++++ b/filterlist/file_test.go
+@@ -1,7 +1,9 @@
+ package filterlist_test
+ 
+ import (
++	"os"
+ 	"path/filepath"
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/AdguardTeam/golibs/testutil"
+@@ -62,6 +64,34 @@ func TestFile_RuleListScanner(t *testing.T) {
+ 	assert.Equal(t, uftest.ListID1, f.GetFilterListID())
+ }
+ 
++func TestFile_RetrieveRule_longAndEOF(t *testing.T) {
++	t.Parallel()
++
++	// Build a rule longer than the 4 KiB read buffer followed by a final rule
++	// with no trailing newline.
++	longRule := "||" + strings.Repeat("a", 5000) + ".example^"
++	eofRule := "||eof.example^"
++	content := longRule + "\n" + eofRule
++
++	p := filepath.Join(t.TempDir(), "rules.txt")
++	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
++
++	fl, err := filterlist.NewFile(&filterlist.FileConfig{
++		Path: p,
++		ID:   uftest.ListID1,
++	})
++	require.NoError(t, err)
++	testutil.CleanupAndRequireSuccess(t, fl.Close)
++
++	r1, err := fl.RetrieveRule(0)
++	require.NoError(t, err)
++	assert.Equal(t, longRule, r1.Text())
++
++	r2, err := fl.RetrieveRule(int64(len(longRule) + 1))
++	require.NoError(t, err)
++	assert.Equal(t, eofRule, r2.Text())
++}
++
+ func BenchmarkFile_RetrieveRule(b *testing.B) {
+ 	conf := &filterlist.FileConfig{
+ 		Path: testFileRuleList,

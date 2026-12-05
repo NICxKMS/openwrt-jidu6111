@@ -89,7 +89,7 @@ start_service() {
 		'jail_mount:list(string)' \
 		'jail_mount_rw:list(string)' \
 		'maxprocs:uinteger:0' \
-		'memlimit:uinteger:0' \
+		'memlimit:string:0' \
 		'user:string:adguardhome' \
 		'verbose:bool:0' \
 		'workdir:string' \
@@ -100,6 +100,18 @@ start_service() {
 	[ -n "$workdir" ] && work_dir="$workdir"
 
 	[ "$enabled" = 1 ] || return 0
+	# Do not reinterpret preserved legacy byte-valued limits as MiB.
+	case "$memlimit" in
+		0) ;;
+		''|0*|*[!0-9]*)
+			echo 'AdGuard memlimit must be a decimal MiB integer (0 disables).' >&2
+			return 1 ;;
+		*)
+			if [ "${#memlimit}" -gt 4 ] || [ "$memlimit" -gt 4096 ]; then
+				echo 'AdGuard memlimit exceeds 4096 MiB; check legacy byte units and migrate explicitly.' >&2
+				return 1
+			fi ;;
+	esac
 	local uid gid config_dir real_work cache identity_dir
 	uid=$(id -u "$user") || return 1
 	gid=$(awk -F: -v g="$group" '$1 == g {print $3}' /etc/group)
@@ -187,7 +199,7 @@ start_service() {
 	[ -z "$cache" ] || procd_append_param env ADGUARDHOME_FILTER_CACHE="$cache"
 	[ "$gc" -le 0 ] || procd_append_param env GOGC="$gc"
 	[ "$maxprocs" -le 0 ] || procd_append_param env GOMAXPROCS="$maxprocs"
-	[ "$memlimit" -le 0 ] || procd_append_param env GOMEMLIMIT="${memlimit}MiB"
+	[ "$memlimit" = 0 ] || procd_append_param env GOMEMLIMIT="${memlimit}MiB"
 
 	# Restrict the unconfigured setup wizard to an authenticated SSH tunnel.
 	[ -e "$config_file" ] || procd_append_param command --web-addr 127.0.0.1:3000

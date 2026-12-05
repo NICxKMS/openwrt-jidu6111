@@ -1,0 +1,49 @@
+diff --git a/proxy/server.go b/proxy/server.go
+index 1bf9d73a3cad6ecd1c29cb7071fdd0d42dfc6a3a..c9a59f22f0c64c324f228ac5268ea828f0c783eb 100644
+--- a/proxy/server.go
++++ b/proxy/server.go
+@@ -223,7 +223,7 @@ func (p *Proxy) logDNSMessage(ctx context.Context, m *dns.Msg) {
+ 		msg = "in"
+ 	}
+ 
+-	slogutil.PrintLines(ctx, p.logger, slog.LevelDebug, msg, m.String())
++	slogutil.PrintStringerLines(ctx, p.logger, slog.LevelDebug, msg, m)
+ }
+ 
+ // logWithNonCrit logs the error on the appropriate level, depending on whether
+diff --git a/proxy/server_internal_test.go b/proxy/server_internal_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..74722afc2aa4c6e4299963759b2b3c8f5ee7967b
+--- /dev/null
++++ b/proxy/server_internal_test.go
+@@ -0,0 +1,30 @@
++package proxy
++
++import (
++	"testing"
++
++	"github.com/AdguardTeam/golibs/testutil"
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/assert"
++)
++
++func TestProxy_logDNSMessage_noDebug(t *testing.T) {
++	// Don't run in parallel, because [testing.AllocsPerRun] counts the
++	// allocations of all goroutines.
++
++	// testLogger discards all levels, including debug.
++	p := &Proxy{
++		logger: testLogger,
++	}
++
++	req := (&dns.Msg{}).SetQuestion("example.org.", dns.TypeA)
++	resp := (&dns.Msg{}).SetReply(req)
++	ctx := testutil.ContextWithTimeout(t, testTimeout)
++
++	allocs := testing.AllocsPerRun(100, func() {
++		p.logDNSMessage(ctx, req)
++		p.logDNSMessage(ctx, resp)
++	})
++
++	assert.Zero(t, allocs)
++}

@@ -1,0 +1,1176 @@
+diff --git a/dnsengine.go b/dnsengine.go
+index ea42ba8..72674a2 100644
+--- a/dnsengine.go
++++ b/dnsengine.go
+@@ -29,23 +29,21 @@ type DNSEngine struct {
+ 
+ 	// rulesCount is the number of rules loaded to the engine.
+ 	rulesCount uint64
++	// scanErr prevents consumers from publishing a partially scanned engine.
++	scanErr error
+ }
+ 
+-// bytesPerRuleEst is the estimate of how many bytes a single rule generally
+-// takes.  It is based on the AdGuard Base DNS list.
+-const bytesPerRuleEst = 64
+-
+ // NewDNSEngine parses the specified filter lists and returns a *DNSEngine built
+ // from them.  s must not be nil.
+ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
+-	numRulesEst := s.SizeEstimate() / bytesPerRuleEst
+-
+ 	e = &DNSEngine{
+ 		rulesStorage: s,
+-		ruleIndex:    make(map[string][]filterlist.StorageID, numRulesEst),
+-		rulesCount:   0,
+-		reqPool:      syncutil.NewPool(func() (v *rules.Request) { return &rules.Request{} }),
+-		rulesPool:    syncutil.NewSlicePool[*rules.HostRule](1),
++		// Don't size ruleIndex from the size of the lists, because it only
++		// contains the host rules, and most rules in DNS lists are network
++		// rules.
++		ruleIndex: map[string][]filterlist.StorageID{},
++		reqPool:   syncutil.NewPool(func() (v *rules.Request) { return &rules.Request{} }),
++		rulesPool: syncutil.NewSlicePool[*rules.HostRule](1),
+ 	}
+ 
+ 	netEng := NewNetworkEngineSkipStorageScan(s)
+@@ -64,12 +62,17 @@ func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
+ 		}
+ 	}
+ 
++	e.scanErr = scanner.Err()
+ 	e.rulesCount += netEng.rulesCount
+ 	e.networkEngine = netEng
+ 
+ 	return e
+ }
+ 
++// Err reports an input failure during engine construction. Consumers must
++// reject an engine with a non-nil error instead of publishing partial rules.
++func (e *DNSEngine) Err() error { return e.scanErr }
++
+ // Match finds a matching rule for the specified hostname.  It returns true and
+ // the list of rules found or false and nil.  A list of rules is returned when
+ // there are multiple host rules matching the same domain, for example:
+diff --git a/dnsengine_test.go b/dnsengine_test.go
+index e36346b..e7b03a3 100644
+--- a/dnsengine_test.go
++++ b/dnsengine_test.go
+@@ -2,6 +2,7 @@ package urlfilter_test
+ 
+ import (
+ 	"bufio"
++	"errors"
+ 	"net/netip"
+ 	"os"
+ 	"regexp"
+@@ -885,16 +886,16 @@ func BenchmarkDNSEngine_heapAlloc(b *testing.B) {
+ 	}
+ 
+ 	// Most recent results:
+-	//	goos: darwin
+-	//	goarch: arm64
++	//	goos: windows
++	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter
+-	//	cpu: Apple M3
+-	//	BenchmarkDNSEngine_heapAlloc/1_matching-8         	       8	 192417896 ns/op	 171684650 heap_after_compilation_bytes/op	 174154105 heap_after_matching_bytes/op	 140625226 heap_initial_bytes/op	33518451 B/op	  533789 allocs/op
+-	//	BenchmarkDNSEngine_heapAlloc/10_matching-8        	       2	 1429245396 ns/op	 171551868 heap_after_compilation_bytes/op	 195331496 heap_after_matching_bytes/op	 140615404 heap_initial_bytes/op	54716140 B/op	  1277712 allocs/op
+-	//	BenchmarkDNSEngine_heapAlloc/100_matching-8       	       1	 12506500041 ns/op	 171609656 heap_after_compilation_bytes/op	 281924200 heap_after_matching_bytes/op	 140574824 heap_initial_bytes/op	267684776 B/op	  8716885 allocs/op
+-	//	BenchmarkDNSEngine_heapAlloc/1_non_matching-8     	      58	  31100568 ns/op	 171625776 heap_after_compilation_bytes/op	 171629768 heap_after_matching_bytes/op	 140584160 heap_initial_bytes/op	31045626 B/op	  450720 allocs/op
+-	//	BenchmarkDNSEngine_heapAlloc/10_non_matching-8    	      58	  31121919 ns/op	 171625554 heap_after_compilation_bytes/op	 171629834 heap_after_matching_bytes/op	 140589035 heap_initial_bytes/op	31040805 B/op	  450729 allocs/op
+-	//	BenchmarkDNSEngine_heapAlloc/100_non_matching-8   	      58	  30898313 ns/op	 171626982 heap_after_compilation_bytes/op	 171634142 heap_after_matching_bytes/op	 140585366 heap_initial_bytes/op	31048792 B/op	  450819 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkDNSEngine_heapAlloc/1_matching-16         	       3	 392231167 ns/op	 104265677 heap_after_compilation_bytes/op	 149440405 heap_after_matching_bytes/op	  96721213 heap_initial_bytes/op	150036322 B/op	 1450767 allocs/op
++	//	BenchmarkDNSEngine_heapAlloc/10_matching-16        	       1	2605039700 ns/op	 149352896 heap_after_compilation_bytes/op	 149473520 heap_after_matching_bytes/op	 141779760 heap_initial_bytes/op	96490016 B/op	 2075951 allocs/op
++	//	BenchmarkDNSEngine_heapAlloc/100_matching-16       	       1	21544868400 ns/op	 149386248 heap_after_compilation_bytes/op	 149543368 heap_after_matching_bytes/op	 141779824 heap_initial_bytes/op	666513000 B/op	16947518 allocs/op
++	//	BenchmarkDNSEngine_heapAlloc/1_non_matching-16     	      18	  73210650 ns/op	 149402100 heap_after_compilation_bytes/op	 149405977 heap_after_matching_bytes/op	 141780031 heap_initial_bytes/op	33188093 B/op	  423527 allocs/op
++	//	BenchmarkDNSEngine_heapAlloc/10_non_matching-16    	      16	  72529438 ns/op	 149437574 heap_after_compilation_bytes/op	 149441443 heap_after_matching_bytes/op	 141780359 heap_initial_bytes/op	33259103 B/op	  423548 allocs/op
++	//	BenchmarkDNSEngine_heapAlloc/100_non_matching-16   	      15	  73904327 ns/op	 149425529 heap_after_compilation_bytes/op	 149429332 heap_after_matching_bytes/op	 141780503 heap_initial_bytes/op	33241893 B/op	  423728 allocs/op
+ }
+ 
+ // DNS filter paths for tests.
+@@ -993,8 +994,6 @@ func (m *dnsEngineMeasurement) run(
+ 	hostnames []string,
+ 	numIter int,
+ ) (allMatched bool) {
+-	runtime.GC()
+-
+ 	m.initialSum += heapAlloc()
+ 
+ 	dnsEngine := urlfilter.NewDNSEngine(s)
+@@ -1017,6 +1016,9 @@ func (m *dnsEngineMeasurement) run(
+ 
+ 	m.afterMatchingSum += heapAlloc()
+ 
++	// Don't let the engine be collected before the last measurement.
++	runtime.KeepAlive(dnsEngine)
++
+ 	return allMatched
+ }
+ 
+@@ -1044,11 +1046,11 @@ func BenchmarkDNSEngine_Match(b *testing.B) {
+ 	assert.True(b, match)
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkDNSEngine_Match-16    	      20	  61072490 ns/op	 3193156 B/op	   68918 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkDNSEngine_Match-16                        	      30	  37714360 ns/op	 4550203 B/op	   96892 allocs/op
+ }
+ 
+ func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
+@@ -1082,11 +1084,11 @@ func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
+ 	assert.True(b, match)
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkDNSEngine_MatchRequestInto-16    	      22	  50762008 ns/op	  814592 B/op	   27969 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkDNSEngine_MatchRequestInto-16             	      32	  36548475 ns/op	 2177073 B/op	   55942 allocs/op
+ }
+ 
+ func FuzzDNSEngine_Match(f *testing.F) {
+@@ -1132,3 +1134,31 @@ func ruleListFromPath(tb testing.TB, path string, id rules.ListID) (l *filterlis
+ 		IgnoreCosmetic: true,
+ 	})
+ }
++
++func TestDNSEngine_reviewMixedCase(t *testing.T) {
++	t.Parallel()
++	e := urlfilter.NewDNSEngine(newTestRuleStorage(t, uftest.ListID1, "||abc.example^$important"))
++	r, ok := e.Match("ABC.EXAMPLE")
++	require.True(t, ok)
++	require.NotNil(t, r.NetworkRule)
++	assert.Equal(t, "||abc.example^$important", r.NetworkRule.Text())
++}
++
++type reviewFailReader struct{}
++
++func (reviewFailReader) Read([]byte) (int, error) { return 0, errors.New("injected scan error") }
++
++type reviewFailList struct{ filterlist.Interface }
++
++func (l reviewFailList) NewScanner() *filterlist.RuleScanner {
++	return filterlist.NewRuleScanner(reviewFailReader{}, l.ListID(), true)
++}
++func TestDNSEngineRejectableScanError(t *testing.T) {
++	list := reviewFailList{filterlist.NewString(&filterlist.StringConfig{ID: uftest.ListID1, RulesText: "||first.example^"})}
++	store, err := filterlist.NewRuleStorage([]filterlist.Interface{list})
++	require.NoError(t, err)
++	defer store.Close()
++	require.ErrorContains(t, urlfilter.NewDNSEngine(store).Err(), "injected scan error")
++	good := newTestRuleStorage(t, uftest.ListID1, "||first.example^")
++	require.NoError(t, urlfilter.NewDNSEngine(good).Err())
++}
+diff --git a/filterlist/storageid.go b/filterlist/storageid.go
+index 18639c1..3cda538 100644
+--- a/filterlist/storageid.go
++++ b/filterlist/storageid.go
+@@ -17,7 +17,9 @@ type StorageID struct {
+ }
+ 
+ // NewStorageID converts a pair of a [rules.ListID] and rule-list index into a
+-// StorageID.  ruleIdx must not be negative.
++// StorageID.  ruleIdx must not be negative for the ID of a rule.  An ID with a
++// negative rule index never identifies a rule, so indexes use such IDs as
++// markers.
+ func NewStorageID(listID rules.ListID, ruleIdx int64) (id StorageID) {
+ 	return StorageID{
+ 		listID:  listID,
+@@ -25,6 +27,12 @@ func NewStorageID(listID rules.ListID, ruleIdx int64) (id StorageID) {
+ 	}
+ }
+ 
++// RuleIdx returns the index of the rule in its rule list.  It is negative if id
++// is not the ID of a rule, see [NewStorageID].
++func (id StorageID) RuleIdx() (ruleIdx int64) {
++	return id.ruleIdx
++}
++
+ // type check
+ var _ encoding.BinaryAppender = StorageID{}
+ 
+@@ -81,6 +89,13 @@ func (id *StorageID) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
+ 		return b, fmt.Errorf("decoding id values: %w", err)
+ 	}
+ 
++	// Only the IDs of rules are encoded.
++	err = validate.NotNegative("rule index", ruleIdx)
++	if err != nil {
++		// Don't wrap the error, because it's informative enough as is.
++		return b, err
++	}
++
+ 	id.listID = rules.ListID(listID)
+ 	id.ruleIdx = ruleIdx
+ 
+diff --git a/filterlist/storageid_test.go b/filterlist/storageid_test.go
+index c04c409..bbe13d8 100644
+--- a/filterlist/storageid_test.go
++++ b/filterlist/storageid_test.go
+@@ -23,6 +23,23 @@ func TestStorageID_UnmarshalBinary(t *testing.T) {
+ 	assert.Equal(t, orig, decoded)
+ }
+ 
++func TestStorageID_UnmarshalBinary_negativeRuleIdx(t *testing.T) {
++	t.Parallel()
++
++	data, err := filterlist.NewStorageID(1, -1).AppendBinary(nil)
++	require.NoError(t, err)
++
++	var decoded filterlist.StorageID
++	err = decoded.UnmarshalBinary(data)
++	assert.Error(t, err)
++}
++
++func TestStorageID_RuleIdx(t *testing.T) {
++	t.Parallel()
++
++	assert.Equal(t, int64(26), testStrgID1Rule2.RuleIdx())
++}
++
+ func BenchmarkStorageID_UnmarshalBinary(b *testing.B) {
+ 	orig := testStrgID1Rule2
+ 
+@@ -39,9 +56,9 @@ func BenchmarkStorageID_UnmarshalBinary(b *testing.B) {
+ 	require.Equal(b, orig, decoded)
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter/filterlist
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkStorageID_UnmarshalBinary-16    	80872926	        14.66 ns/op	       0 B/op	       0 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkStorageID_UnmarshalBinary-16    	68286187	        18.15 ns/op	       0 B/op	       0 allocs/op
+ }
+diff --git a/internal/lookup/domain.go b/internal/lookup/domain.go
+index 680f70a..54e1b3d 100644
+--- a/internal/lookup/domain.go
++++ b/internal/lookup/domain.go
+@@ -36,8 +36,14 @@ func NewDomainIndex() (idx *DomainIndex) {
+ 	}
+ }
+ 
+-// Add adds r to the index if r is eligible.  r must not be nil.
++// Add adds r to the index if r is eligible.  r must not be nil.  IDs with a
++// negative rule index aren't the IDs of rules and aren't added, since they
++// can't be decoded, see [filterlist.StorageID.UnmarshalBinaryRest].
+ func (idx *DomainIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok bool) {
++	if id.RuleIdx() < 0 {
++		return false
++	}
++
+ 	permittedDomains := r.GetPermittedDomains()
+ 	if len(permittedDomains) == 0 {
+ 		return false
+@@ -174,30 +180,38 @@ var _ ufencoding.BinaryUnmarshalerRest = (*DomainIndex)(nil)
+ 
+ // UnmarshalBinaryRest implements the [ufencoding.BinaryUnmarshalerRest]
+ // interface for *DomainIndex.  b should be data that has been encoded by
+-// [DomainIndex.AppendBinary].
++// [DomainIndex.AppendBinary].  If it returns an error, idx is empty.
+ func (idx *DomainIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
++	defer func() {
++		if err != nil {
++			// Don't leave the domains decoded before the error.
++			idx.Reset()
++		}
++	}()
++
+ 	rest = b
+ 	dec := ufcbor.NewDecoder()
+ 
+ 	l, rest := dec.DecodeMapStart(rest)
+ 
+ 	var keyBuffer []byte
+-	idx.domainsIndex = make(map[string][]filterlist.StorageID, l)
++	// Don't trust l for the size, since every entry takes more than one byte.
++	idx.domainsIndex = make(map[string][]filterlist.StorageID, min(l, uint64(len(rest))))
+ 	for range l {
+ 		keyBuffer, rest = dec.AppendBytes(keyBuffer[:0], rest)
++		err = dec.Err()
++		if err != nil {
++			return b, fmt.Errorf("decoding domain: %w", err)
++		}
+ 
+-		var idsLen uint64
+-		idsLen, rest = dec.DecodeArrayStart(rest)
+-
+-		ids := make([]filterlist.StorageID, 0, idsLen)
+-		for i := range idsLen {
+-			var id filterlist.StorageID
+-			rest, err = id.UnmarshalBinaryRest(rest)
+-			if err != nil {
+-				return b, fmt.Errorf("decoding domain %q: id at index %d: %w", keyBuffer, i, err)
+-			}
++		if _, ok := idx.domainsIndex[string(keyBuffer)]; ok {
++			return b, fmt.Errorf("decoding domain %q: duplicate domain", keyBuffer)
++		}
+ 
+-			ids = append(ids, id)
++		var ids []filterlist.StorageID
++		ids, rest, err = decodeIDs(&dec, rest)
++		if err != nil {
++			return b, fmt.Errorf("decoding domain %q: %w", keyBuffer, err)
+ 		}
+ 
+ 		idx.domainsIndex[string(keyBuffer)] = ids
+diff --git a/internal/lookup/domain_test.go b/internal/lookup/domain_test.go
+index 57ef1a0..b3983da 100644
+--- a/internal/lookup/domain_test.go
++++ b/internal/lookup/domain_test.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/AdguardTeam/urlfilter/filterlist"
+ 	"github.com/AdguardTeam/urlfilter/internal/lookup"
++	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
+ 	"github.com/AdguardTeam/urlfilter/internal/uftest"
+ 	"github.com/AdguardTeam/urlfilter/rules"
+ 	"github.com/fxamacker/cbor/v2"
+@@ -263,10 +264,92 @@ func BenchmarkDomainIndex_init_baseFilter(b *testing.B) {
+ 	}))
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkDomainIndex_init_baseFilter/add-16  	      15	  74477428 ns/op	59832396 B/op	  763929 allocs/op
+-	//	BenchmarkDomainIndex_init_baseFilter/unmarshal_binary-16         	    1180	   1004302 ns/op	  725402 B/op	   13025 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkDomainIndex_init_baseFilter/add-16            	      19	  59670737 ns/op	59986316 B/op	  760322 allocs/op
++	//	BenchmarkDomainIndex_init_baseFilter/unmarshal_binary-16         	    1393	    929873 ns/op	  725479 B/op	   13025 allocs/op
++}
++
++func TestDomainIndex_UnmarshalBinary_invalid(t *testing.T) {
++	t.Parallel()
++
++	enc := ufcbor.NewEncoder()
++
++	validID := filterlist.NewStorageID(uftest.ListID1, 0)
++	validIDData, err := validID.AppendBinary(nil)
++	require.NoError(t, err)
++
++	badID := filterlist.NewStorageID(uftest.ListID1, -1)
++	badIDData, err := badID.AppendBinary(nil)
++	require.NoError(t, err)
++
++	domain := []byte("example.org")
++
++	testCases := []struct {
++		name    string
++		wantErr string
++		data    []byte
++	}{{
++		name:    "cut_after_key_header",
++		wantErr: "",
++		data:    enc.EncodeMapStart(nil, 1)[:1:1],
++	}, {
++		name:    "cut_after_key",
++		wantErr: "decoding domain \"example.org\": decoding ids",
++		data:    enc.EncodeBytes(enc.EncodeMapStart(nil, 1), domain),
++	}, {
++		name:    "huge_ids_len",
++		wantErr: "",
++		data: append(
++			enc.EncodeArrayStart(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), domain), 1<<60),
++			validIDData...,
++		),
++	}, {
++		name:    "negative_rule_idx",
++		wantErr: "",
++		data: append(
++			enc.EncodeArrayStart(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), domain), 1),
++			badIDData...,
++		),
++	}}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++
++			// An empty wantErr only requires an error.
++			idx := lookup.NewDomainIndex()
++			assert.ErrorContains(t, idx.UnmarshalBinary(tc.data), tc.wantErr)
++		})
++	}
++}
++
++func TestDomainIndex_UnmarshalBinary_partial(t *testing.T) {
++	t.Parallel()
++
++	enc := ufcbor.NewEncoder()
++
++	validID := filterlist.NewStorageID(uftest.ListID1, 0)
++	validIDData, err := validID.AppendBinary(nil)
++	require.NoError(t, err)
++
++	badID := filterlist.NewStorageID(uftest.ListID1, -1)
++	badIDData, err := badID.AppendBinary(nil)
++	require.NoError(t, err)
++
++	// The first domain is valid, the second one has an ID with a negative rule
++	// index.
++	data := enc.EncodeMapStart(nil, 2)
++	data = enc.EncodeBytes(data, []byte("example.org"))
++	data = append(enc.EncodeArrayStart(data, 1), validIDData...)
++	data = enc.EncodeBytes(data, []byte("example.net"))
++	data = append(enc.EncodeArrayStart(data, 1), badIDData...)
++
++	idx := lookup.NewDomainIndex()
++	require.Error(t, idx.UnmarshalBinary(data))
++
++	r := rules.NewRequest("https://ads.example/", "https://example.org/", rules.TypeOther)
++	assertMatch(t, idx, r, filterlist.StorageID{})
+ }
+diff --git a/internal/lookup/shortcut.go b/internal/lookup/shortcut.go
+index 5121d11..a68f78d 100644
+--- a/internal/lookup/shortcut.go
++++ b/internal/lookup/shortcut.go
+@@ -8,6 +8,7 @@ import (
+ 	"slices"
+ 	"strings"
+ 
++	"github.com/AdguardTeam/golibs/errors"
+ 	"github.com/AdguardTeam/golibs/syncutil"
+ 	"github.com/AdguardTeam/urlfilter/filterlist"
+ 	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
+@@ -18,8 +19,53 @@ import (
+ // shortcutLength is the fixed length used to form URL "shortcuts".
+ const shortcutLength = 5
+ 
+-// shortcut is a single shortcut.
+-type shortcut string
++// shortcut is a single shortcut: its shortcutLength bytes packed into an
++// integer, the first byte being the most significant, so that shortcuts sort
++// like strings.  Integer keys use the fastest map implementation and contain no
++// pointers, so the index doesn't keep the texts of the rules in memory.
++type shortcut uint64
++
++// shortcutMask is the mask of the bytes of a shortcut.
++const shortcutMask shortcut = 1<<(8*shortcutLength) - 1
++
++// newShortcut returns the shortcut at the beginning of s.  len(s) must not be
++// less than shortcutLength.
++func newShortcut[T string | []byte](s T) (sc shortcut) {
++	for i := range shortcutLength {
++		sc = sc<<8 | shortcut(s[i])
++	}
++
++	return sc
++}
++
++// appendBytes appends the bytes of sc to orig and returns it.
++func (sc shortcut) appendBytes(orig []byte) (res []byte) {
++	res = orig
++	for i := shortcutLength - 1; i >= 0; i-- {
++		res = append(res, byte(sc>>(8*i)))
++	}
++
++	return res
++}
++
++// multipleID returns the marker that [ShortcutIndex.rules] contains for a
++// shortcut with more than one rule, whose IDs are at index i in
++// [ShortcutIndex.multiple].  Its rule index is negative, so that no rule has
++// it, see [filterlist.NewStorageID].  i must not be negative.
++func multipleID(i int) (id filterlist.StorageID) {
++	return filterlist.NewStorageID(0, -int64(i)-1)
++}
++
++// multipleIdx returns the index in [ShortcutIndex.multiple] for id from
++// [ShortcutIndex.rules].  ok is false if id is the ID of a rule.
++func multipleIdx(id filterlist.StorageID) (i int, ok bool) {
++	ruleIdx := id.RuleIdx()
++	if ruleIdx >= 0 {
++		return 0, false
++	}
++
++	return int(-ruleIdx - 1), true
++}
+ 
+ // ShortcutIndex is an index that relies on the rule shortcuts to quickly find
+ // matching rules:
+@@ -37,8 +83,17 @@ type ShortcutIndex struct {
+ 	// shortcutsPool contains slices of shortcuts for reuse.
+ 	shortcutsPool *syncutil.Pool[[]shortcut]
+ 
+-	// shortcuts is the index of a shortcut to its data.
+-	shortcuts map[shortcut][]filterlist.StorageID
++	// rules is the index of a shortcut to the ID of its rule.  For the
++	// shortcuts that have more than one rule, the ID is a marker for their IDs
++	// in multiple, see [multipleID].  Most shortcuts have one rule, so keeping
++	// its ID in the map saves a slice for each of them, and most lookups need
++	// one map.
++	rules map[shortcut]filterlist.StorageID
++
++	// multiple contains the IDs of the rules of the shortcuts that have more
++	// than one rule.  Finding them by their index in it rather than by
++	// shortcut saves a second map lookup for the common shortcuts.
++	multiple [][]filterlist.StorageID
+ }
+ 
+ // shortcutsInARuleEst is the estimate for the number of shortcuts in a rule
+@@ -49,12 +104,58 @@ const shortcutsInARuleEst = 16
+ func NewShortcutIndex() (idx *ShortcutIndex) {
+ 	return &ShortcutIndex{
+ 		shortcutsPool: syncutil.NewSlicePool[shortcut](shortcutsInARuleEst),
+-		shortcuts:     map[shortcut][]filterlist.StorageID{},
++		rules:         map[shortcut]filterlist.StorageID{},
+ 	}
+ }
+ 
+-// Add adds r to the index if r is eligible.  r must not be nil.
++// numRules returns the number of rules with the shortcut sc.
++func (idx *ShortcutIndex) numRules(sc shortcut) (n int) {
++	id, ok := idx.rules[sc]
++	if !ok {
++		return 0
++	} else if i, isMultiple := multipleIdx(id); isMultiple {
++		return len(idx.multiple[i])
++	}
++
++	return 1
++}
++
++// set sets the rules with the shortcut sc, which has no rules yet, to ids.  ids
++// must not be empty and must only contain the IDs of rules.
++func (idx *ShortcutIndex) set(sc shortcut, ids []filterlist.StorageID) {
++	if len(ids) == 1 {
++		idx.rules[sc] = ids[0]
++	} else {
++		idx.setMultiple(sc, ids)
++	}
++}
++
++// setMultiple sets the rules with the shortcut sc, which has no rules in
++// multiple yet, to ids.
++func (idx *ShortcutIndex) setMultiple(sc shortcut, ids []filterlist.StorageID) {
++	idx.rules[sc] = multipleID(len(idx.multiple))
++	idx.multiple = append(idx.multiple, ids)
++}
++
++// add adds the rule with id to the rules with the shortcut sc.
++func (idx *ShortcutIndex) add(sc shortcut, id filterlist.StorageID) {
++	prev, ok := idx.rules[sc]
++	if !ok {
++		idx.rules[sc] = id
++	} else if i, isMultiple := multipleIdx(prev); isMultiple {
++		idx.multiple[i] = append(idx.multiple[i], id)
++	} else {
++		idx.setMultiple(sc, []filterlist.StorageID{prev, id})
++	}
++}
++
++// Add adds r to the index if r is eligible.  r must not be nil.  IDs with a
++// negative rule index aren't the IDs of rules and aren't added.
+ func (idx *ShortcutIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok bool) {
++	if id.RuleIdx() < 0 {
++		return false
++	}
++
+ 	shortcutsPtr := idx.shortcutsPool.Get()
+ 	defer idx.shortcutsPool.Put(shortcutsPtr)
+ 
+@@ -64,23 +165,22 @@ func (idx *ShortcutIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok
+ 	}
+ 
+ 	var minSC shortcut
+-	minLen := uint64(math.MaxUint64)
++	minLen := math.MaxInt
+ 	for _, sc := range *shortcutsPtr {
+-		scIDs := idx.shortcuts[sc]
+-
+-		if scIDs == nil {
++		n := idx.numRules(sc)
++		if n == 0 {
+ 			minSC = sc
++
+ 			break
+ 		}
+ 
+-		lenSCIds := uint64(len(scIDs))
+-		if lenSCIds < minLen {
+-			minLen = lenSCIds
++		if n < minLen {
++			minLen = n
+ 			minSC = sc
+ 		}
+ 	}
+ 
+-	idx.shortcuts[minSC] = append(idx.shortcuts[minSC], id)
++	idx.add(minSC, id)
+ 
+ 	return true
+ }
+@@ -98,8 +198,8 @@ func appendRuleShortcuts(orig []shortcut, r *rules.NetworkRule) (res []shortcut)
+ 		return res
+ 	}
+ 
+-	for i := range len(r.Shortcut) - shortcutLength {
+-		res = append(res, shortcut(r.Shortcut[i:i+shortcutLength]))
++	for i := range len(r.Shortcut) - shortcutLength + 1 {
++		res = append(res, newShortcut(r.Shortcut[i:]))
+ 	}
+ 
+ 	return res
+@@ -155,16 +255,22 @@ func (idx *ShortcutIndex) AppendBinary(orig []byte) (res []byte, err error) {
+ 
+ 	enc := ufcbor.NewEncoder()
+ 
+-	res = enc.EncodeMapStart(res, uint64(len(idx.shortcuts)))
+-	for _, sc := range slices.Sorted(maps.Keys(idx.shortcuts)) {
+-		res = enc.EncodeBytes(res, []byte(sc))
++	var scBuf [shortcutLength]byte
++	res = enc.EncodeMapStart(res, uint64(len(idx.rules)))
++	for _, sc := range slices.Sorted(maps.Keys(idx.rules)) {
++		res = enc.EncodeBytes(res, sc.appendBytes(scBuf[:0]))
+ 
+-		ids := idx.shortcuts[sc]
++		ids := idx.appendRules(nil, sc)
+ 		res = enc.EncodeArrayStart(res, uint64(len(ids)))
+ 		for i, id := range ids {
+ 			res, err = id.AppendBinary(res)
+ 			if err != nil {
+-				return res, fmt.Errorf("shortcut %q: encoding id at index %d: %w", sc, i, err)
++				return res, fmt.Errorf(
++					"shortcut %q: encoding id at index %d: %w",
++					sc.appendBytes(nil),
++					i,
++					err,
++				)
+ 			}
+ 		}
+ 	}
+@@ -172,6 +278,24 @@ func (idx *ShortcutIndex) AppendBinary(orig []byte) (res []byte, err error) {
+ 	return res, nil
+ }
+ 
++// appendRules appends the IDs of the rules with the shortcut sc to orig and
++// returns it.
++func (idx *ShortcutIndex) appendRules(
++	orig []filterlist.StorageID,
++	sc shortcut,
++) (res []filterlist.StorageID) {
++	res = orig
++
++	id, ok := idx.rules[sc]
++	if !ok {
++		return res
++	} else if i, isMultiple := multipleIdx(id); isMultiple {
++		return append(res, idx.multiple[i]...)
++	}
++
++	return append(res, id)
++}
++
+ // AppendMatching appends the IDs of the rules matching r to orig and returns
+ // it.  r must not be nil.
+ func (idx *ShortcutIndex) AppendMatching(
+@@ -185,14 +309,13 @@ func (idx *ShortcutIndex) AppendMatching(
+ 		return res
+ 	}
+ 
+-	for i := range l - shortcutLength {
+-		sc := shortcut(r.URLLowerCase[i : i+shortcutLength])
+-		ids := idx.shortcuts[sc]
+-		if len(ids) == 0 {
+-			continue
+-		}
+-
+-		res = append(res, ids...)
++	// Each window shares all but one byte with the previous one, so shift the
++	// next byte in rather than reading the whole window again.
++	sc := newShortcut(r.URLLowerCase)
++	res = idx.appendRules(res, sc)
++	for i := shortcutLength; i < l; i++ {
++		sc = (sc<<8 | shortcut(r.URLLowerCase[i])) & shortcutMask
++		res = idx.appendRules(res, sc)
+ 	}
+ 
+ 	return res
+@@ -200,7 +323,9 @@ func (idx *ShortcutIndex) AppendMatching(
+ 
+ // Reset prepares idx for reuse.
+ func (idx *ShortcutIndex) Reset() {
+-	clear(idx.shortcuts)
++	clear(idx.rules)
++	clear(idx.multiple)
++	idx.multiple = idx.multiple[:0]
+ }
+ 
+ // type check
+@@ -220,8 +345,15 @@ var _ ufencoding.BinaryUnmarshalerRest = (*ShortcutIndex)(nil)
+ 
+ // UnmarshalBinaryRest implements the [ufencoding.BinaryUnmarshalerRest]
+ // interface for *ShortcutIndex.  b should be data that has been encoded by
+-// [ShortcutIndex.AppendBinary].
++// [ShortcutIndex.AppendBinary].  If it returns an error, idx is empty.
+ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
++	defer func() {
++		if err != nil {
++			// Don't leave the shortcuts decoded before the error.
++			idx.Reset()
++		}
++	}()
++
+ 	rest = b
+ 
+ 	dec := ufcbor.NewDecoder()
+@@ -229,25 +361,25 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
+ 	l, rest := dec.DecodeMapStart(rest)
+ 
+ 	var keyBuffer []byte
+-	idx.shortcuts = make(map[shortcut][]filterlist.StorageID, l)
++	// Don't trust l for the size, since every entry takes more than one byte.
++	idx.rules = make(map[shortcut]filterlist.StorageID, min(l, uint64(len(rest))))
++	idx.multiple = nil
+ 	for range l {
+-		keyBuffer, rest = dec.AppendBytes(keyBuffer[:0], rest)
+-
+-		var idsLen uint64
+-		idsLen, rest = dec.DecodeArrayStart(rest)
+-
+-		ids := make([]filterlist.StorageID, 0, idsLen)
+-		for i := range idsLen {
+-			var id filterlist.StorageID
+-			rest, err = id.UnmarshalBinaryRest(rest)
+-			if err != nil {
+-				return b, fmt.Errorf("decoding shortcut %q: id at index %d: %w", keyBuffer, i, err)
+-			}
++		var sc shortcut
++		sc, keyBuffer, rest, err = decodeShortcut(&dec, keyBuffer, rest)
++		if err != nil {
++			return b, fmt.Errorf("decoding shortcut: %w", err)
++		} else if _, ok := idx.rules[sc]; ok {
++			return b, fmt.Errorf("decoding shortcut %q: duplicate shortcut", keyBuffer)
++		}
+ 
+-			ids = append(ids, id)
++		var ids []filterlist.StorageID
++		ids, rest, err = decodeIDs(&dec, rest)
++		if err != nil {
++			return b, fmt.Errorf("decoding shortcut %q: %w", keyBuffer, err)
+ 		}
+ 
+-		idx.shortcuts[shortcut(keyBuffer)] = ids
++		idx.set(sc, ids)
+ 	}
+ 
+ 	err = dec.Err()
+@@ -257,3 +389,50 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
+ 
+ 	return rest, nil
+ }
++
++// decodeShortcut decodes a shortcut from b, using buf for its bytes.  key is
++// buf with the bytes of the shortcut.  dec must not be nil.
++func decodeShortcut(
++	dec *ufcbor.Decoder,
++	buf []byte,
++	b []byte,
++) (sc shortcut, key, rest []byte, err error) {
++	key, rest = dec.AppendBytes(buf[:0], b)
++	err = dec.Err()
++	if err != nil {
++		return 0, key, b, err
++	} else if len(key) != shortcutLength {
++		return 0, key, b, fmt.Errorf("%q: bad length %d", key, len(key))
++	}
++
++	return newShortcut(key), key, rest, nil
++}
++
++// decodeIDs decodes a non-empty array of rule IDs from b.  dec must not be nil.
++func decodeIDs(
++	dec *ufcbor.Decoder,
++	b []byte,
++) (ids []filterlist.StorageID, rest []byte, err error) {
++	n, rest := dec.DecodeArrayStart(b)
++	err = dec.Err()
++	if err != nil {
++		return nil, b, fmt.Errorf("decoding ids: %w", err)
++	} else if n == 0 {
++		return nil, b, errors.Error("no rule ids")
++	}
++
++	// Don't trust n for the capacity, since every encoded ID takes at least one
++	// byte.
++	ids = make([]filterlist.StorageID, 0, min(n, uint64(len(rest))))
++	for i := range n {
++		var id filterlist.StorageID
++		rest, err = id.UnmarshalBinaryRest(rest)
++		if err != nil {
++			return nil, b, fmt.Errorf("id at index %d: %w", i, err)
++		}
++
++		ids = append(ids, id)
++	}
++
++	return ids, rest, nil
++}
+diff --git a/internal/lookup/shortcut_test.go b/internal/lookup/shortcut_test.go
+index 545c16d..2d85032 100644
+--- a/internal/lookup/shortcut_test.go
++++ b/internal/lookup/shortcut_test.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/AdguardTeam/urlfilter/filterlist"
+ 	"github.com/AdguardTeam/urlfilter/internal/lookup"
++	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
+ 	"github.com/AdguardTeam/urlfilter/internal/uftest"
+ 	"github.com/AdguardTeam/urlfilter/rules"
+ 	"github.com/fxamacker/cbor/v2"
+@@ -34,6 +35,10 @@ func TestShortcutIndex_Add(t *testing.T) {
+ 		want: assert.True,
+ 		name: "success",
+ 		text: testRuleText,
++	}, {
++		want: assert.True,
++		name: "shortcut_length",
++		text: testRuleShortcutLength + "\n",
+ 	}}
+ 
+ 	for _, tc := range testCases {
+@@ -162,6 +167,136 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
+ 	}
+ }
+ 
++// testRuleShortcutLength is a rule with a shortcut of exactly shortcutLength
++// characters.
++const testRuleShortcutLength = "||ab.cd^"
++
++func TestShortcutIndex_AppendMatching_shortcutLength(t *testing.T) {
++	t.Parallel()
++
++	s := newStorage(t, testRuleShortcutLength+"\n")
++	idx := lookup.NewShortcutIndex()
++	loadIndex(t, idx, s)
++
++	// The shortcut is at the very end of the URLs of these requests.
++	for _, hostname := range []string{"ab.cd", "www.ab.cd"} {
++		t.Run(hostname, func(t *testing.T) {
++			t.Parallel()
++
++			r := rules.NewRequestForHostname(hostname)
++			assertMatch(t, idx, r, filterlist.NewStorageID(1, 0))
++		})
++	}
++}
++
++func TestShortcutIndex_Add_notRuleID(t *testing.T) {
++	t.Parallel()
++
++	r, err := rules.NewNetworkRule(testRule, uftest.ListID1)
++	require.NoError(t, err)
++
++	idx := lookup.NewShortcutIndex()
++
++	// IDs with a negative rule index are the index's own markers.
++	assert.False(t, idx.Add(r, filterlist.NewStorageID(uftest.ListID1, -1)))
++	assertMatch(t, idx, rules.NewRequestForHostname(uftest.Host), filterlist.StorageID{})
++}
++
++func TestShortcutIndex_Reset(t *testing.T) {
++	t.Parallel()
++
++	s := newBaseFilterStorage(t)
++
++	fresh := lookup.NewShortcutIndex()
++	loadIndex(t, fresh, s)
++
++	reused := lookup.NewShortcutIndex()
++	loadIndex(t, reused, newStorage(t, testRuleTextAll))
++	reused.Reset()
++	loadIndex(t, reused, s)
++
++	assertSameShortcutResults(t, fresh, reused)
++}
++
++func TestShortcutIndex_UnmarshalBinary_invalid(t *testing.T) {
++	t.Parallel()
++
++	enc := ufcbor.NewEncoder()
++
++	// appendIDs appends an encoded array of ids to orig.
++	appendIDs := func(orig []byte, ids ...filterlist.StorageID) (res []byte) {
++		res = enc.EncodeArrayStart(orig, uint64(len(ids)))
++		for _, id := range ids {
++			var err error
++			res, err = id.AppendBinary(res)
++			require.NoError(t, err)
++		}
++
++		return res
++	}
++
++	validID := filterlist.NewStorageID(uftest.ListID1, 0)
++	scBytes := []byte("abcde")
++
++	testCases := []struct {
++		name string
++		data []byte
++	}{{
++		name: "no_ids",
++		data: appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), scBytes)),
++	}, {
++		name: "negative_rule_idx",
++		data: appendIDs(
++			enc.EncodeBytes(enc.EncodeMapStart(nil, 1), scBytes),
++			filterlist.NewStorageID(uftest.ListID1, -1),
++		),
++	}, {
++		name: "duplicate_shortcut",
++		data: appendIDs(
++			enc.EncodeBytes(
++				appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 2), scBytes), validID),
++				scBytes,
++			),
++			validID,
++		),
++	}, {
++		name: "bad_shortcut_length",
++		data: appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), []byte("abcd")), validID),
++	}}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++
++			idx := lookup.NewShortcutIndex()
++			assert.Error(t, idx.UnmarshalBinary(tc.data))
++		})
++	}
++}
++
++func TestShortcutIndex_UnmarshalBinary_partial(t *testing.T) {
++	t.Parallel()
++
++	enc := ufcbor.NewEncoder()
++
++	validID := filterlist.NewStorageID(uftest.ListID1, 0)
++	validIDData, err := validID.AppendBinary(nil)
++	require.NoError(t, err)
++
++	// The first shortcut is valid, the second one has no rules.
++	data := enc.EncodeMapStart(nil, 2)
++	data = enc.EncodeBytes(data, []byte("abcde"))
++	data = append(enc.EncodeArrayStart(data, 1), validIDData...)
++	data = enc.EncodeBytes(data, []byte("fghij"))
++	data = enc.EncodeArrayStart(data, 0)
++
++	idx := lookup.NewShortcutIndex()
++	require.Error(t, idx.UnmarshalBinary(data))
++
++	r := rules.NewRequest("https://abcde.example/", "", rules.TypeOther)
++	assertMatch(t, idx, r, filterlist.StorageID{})
++}
++
+ func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
+ 	s := newStorage(b, testRuleTextAll)
+ 	idx := lookup.NewShortcutIndex()
+@@ -184,11 +319,11 @@ func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
+ 	assertMatch(b, idx, r, filterlist.NewStorageID(1, 0))
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkShortcutIndex_AppendMatching-16  	 6299392	       191.3 ns/op	       0 B/op	       0 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkShortcutIndex_AppendMatching-16                         	18647641	        69.35 ns/op	       0 B/op	       0 allocs/op
+ }
+ 
+ func BenchmarkShortcutIndex_AppendMatching_baseFilter(b *testing.B) {
+@@ -218,11 +353,11 @@ func BenchmarkShortcutIndex_AppendMatching_baseFilter(b *testing.B) {
+ 	assert.True(b, matched)
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkShortcutIndex_AppendMatching_baseFilter-16  	 1000000	      1039 ns/op	       0 B/op	       0 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkShortcutIndex_AppendMatching_baseFilter-16              	 1763043	       674.4 ns/op	       0 B/op	       0 allocs/op
+ }
+ 
+ func BenchmarkShortcutIndex_init_baseFilter(b *testing.B) {
+@@ -258,10 +393,10 @@ func BenchmarkShortcutIndex_init_baseFilter(b *testing.B) {
+ 	}))
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkShortcutIndex_init_baseFilter/add-16                    	      12	  95937651 ns/op	60541030 B/op	  820519 allocs/op
+-	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     100	  11775669 ns/op	 7743815 B/op	  132933 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkShortcutIndex_init_baseFilter/add-16                    	      15	  73419213 ns/op	59626280 B/op	  750434 allocs/op
++	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     177	   7033028 ns/op	 4648899 B/op	   66862 allocs/op
+ }
+diff --git a/networkengine.go b/networkengine.go
+index b712fd4..2f9dcfe 100644
+--- a/networkengine.go
++++ b/networkengine.go
+@@ -1,6 +1,8 @@
+ package urlfilter
+ 
+ import (
++	"slices"
++
+ 	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/syncutil"
+ 	"github.com/AdguardTeam/urlfilter/filterlist"
+@@ -139,9 +141,22 @@ func (e *NetworkEngine) AppendAllMatching(
+ 	*idsPtr = e.shortcutsIndex.AppendMatching(*idsPtr, r)
+ 	*idsPtr = e.domainsIndex.AppendMatching(*idsPtr, r)
+ 
+-	for _, id := range *idsPtr {
++	// The indexes return a rule once for every part of the request that it is
++	// indexed by, such as each window of the URL that has its shortcut, or
++	// each domain of the source in its domain modifier.  Keep the IDs of the
++	// matching rules at the start of ids, which has been read up to there, to
++	// skip them.  Few rules match a request, so checking them is cheap.
++	ids := *idsPtr
++	matched := 0
++	for _, id := range ids {
++		if slices.Contains(ids[:matched], id) {
++			continue
++		}
++
+ 		nr := e.ruleStorage.RetrieveNetworkRule(id)
+ 		if nr != nil && nr.Match(r) {
++			ids[matched] = id
++			matched++
+ 			res = append(res, nr)
+ 		}
+ 	}
+diff --git a/networkengine_test.go b/networkengine_test.go
+index 391ba9f..a4858a3 100644
+--- a/networkengine_test.go
++++ b/networkengine_test.go
+@@ -109,6 +109,44 @@ func TestMatchSimplePattern(t *testing.T) {
+ 	assert.NotNil(t, rule)
+ }
+ 
++func TestNetworkEngine_AppendAllMatching_duplicates(t *testing.T) {
++	t.Parallel()
++
++	testCases := []struct {
++		name      string
++		ruleText  string
++		url       string
++		sourceURL string
++	}{{
++		// The shortcut "abc.def" is twice in the URL.
++		name:      "shortcut",
++		ruleText:  "||abc.def^",
++		url:       "https://abc.def/abc.def/",
++		sourceURL: "",
++	}, {
++		// Both permitted domains are domains of the source.
++		name:      "domain",
++		ruleText:  "/ads$domain=example.org|sub.example.org",
++		url:       "https://ads.example/ads",
++		sourceURL: "https://sub.example.org/",
++	}}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++
++			s := newTestRuleStorage(t, uftest.ListID1, tc.ruleText)
++			engine := urlfilter.NewNetworkEngine(s)
++
++			r := rules.NewRequest(tc.url, tc.sourceURL, rules.TypeOther)
++			got := engine.AppendAllMatching(nil, r)
++			require.Len(t, got, 1)
++
++			assert.Equal(t, tc.ruleText, got[0].String())
++		})
++	}
++}
++
+ // BenchmarkNetworkEngine_heapAlloc is a benchmark used to measure changes in
+ // the heap-allocated memory during typical operation of a network engine.  It
+ // reports the following additional metrics:
+@@ -188,16 +226,16 @@ func BenchmarkNetworkEngine_heapAlloc(b *testing.B) {
+ 	}
+ 
+ 	// Most recent results:
+-	//	goos: linux
++	//	goos: windows
+ 	//	goarch: amd64
+ 	//	pkg: github.com/AdguardTeam/urlfilter
+-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+-	//	BenchmarkNetworkEngine_heapAlloc/1_matching-16         	      19	 596322530 ns/op	  26954900 heap_after_compilation_bytes/op	  43912191 heap_after_matching_bytes/op	  17014617 heap_initial_bytes/op	53033945 B/op	  478614 allocs/op
+-	//	BenchmarkNetworkEngine_heapAlloc/10_matching-16        	       2	5265160096 ns/op	  29720404 heap_after_compilation_bytes/op	  35210416 heap_after_matching_bytes/op	  17022604 heap_initial_bytes/op	57823092 B/op	  525983 allocs/op
+-	//	BenchmarkNetworkEngine_heapAlloc/100_matching-16       	       1	52285670563 ns/op	  27124520 heap_after_compilation_bytes/op	  59143136 heap_after_matching_bytes/op	  16805568 heap_initial_bytes/op	104155600 B/op	  999623 allocs/op
+-	//	BenchmarkNetworkEngine_heapAlloc/1_non_matching-16     	     220	  54164869 ns/op	  27103175 heap_after_compilation_bytes/op	  27064962 heap_after_matching_bytes/op	  16834564 heap_initial_bytes/op	35604989 B/op	  335118 allocs/op
+-	//	BenchmarkNetworkEngine_heapAlloc/10_non_matching-16    	     219	  54304573 ns/op	  27093596 heap_after_compilation_bytes/op	  27024218 heap_after_matching_bytes/op	  16843144 heap_initial_bytes/op	35605910 B/op	  335118 allocs/op
+-	//	BenchmarkNetworkEngine_heapAlloc/100_non_matching-16   	     214	  55357801 ns/op	  27251615 heap_after_compilation_bytes/op	  26951231 heap_after_matching_bytes/op	  16842193 heap_initial_bytes/op	35605147 B/op	  335117 allocs/op
++	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
++	//	BenchmarkNetworkEngine_heapAlloc/1_matching-16     	       3	 362883400 ns/op	  18828139 heap_after_compilation_bytes/op	  28123877 heap_after_matching_bytes/op	  15064453 heap_initial_bytes/op	50366536 B/op	  436823 allocs/op
++	//	BenchmarkNetworkEngine_heapAlloc/10_matching-16    	       1	3080689600 ns/op	  18830336 heap_after_compilation_bytes/op	  28310944 heap_after_matching_bytes/op	  15065056 heap_initial_bytes/op	55557064 B/op	  484343 allocs/op
++	//	BenchmarkNetworkEngine_heapAlloc/100_matching-16   	       1	30661133300 ns/op	  18829920 heap_after_compilation_bytes/op	  28217120 heap_after_matching_bytes/op	  15065832 heap_initial_bytes/op	101871664 B/op	  957971 allocs/op
++	//	BenchmarkNetworkEngine_heapAlloc/1_non_matching-16 	      28	  46468079 ns/op	  18829691 heap_after_compilation_bytes/op	  18831741 heap_after_matching_bytes/op	  15066084 heap_initial_bytes/op	32196658 B/op	  294555 allocs/op
++	//	BenchmarkNetworkEngine_heapAlloc/10_non_matching-16         	      21	  49842195 ns/op	  18830292 heap_after_compilation_bytes/op	  18832427 heap_after_matching_bytes/op	  15066749 heap_initial_bytes/op	32197112 B/op	  294557 allocs/op
++	//	BenchmarkNetworkEngine_heapAlloc/100_non_matching-16        	      24	  47848021 ns/op	  18831642 heap_after_compilation_bytes/op	  18833872 heap_after_matching_bytes/op	  15068161 heap_initial_bytes/op	32197175 B/op	  294557 allocs/op
+ }
+ 
+ // networkEngineMeasurement emulates a life cycle of a network filtering engine.
+@@ -216,8 +254,6 @@ func (m *networkEngineMeasurement) run(
+ ) {
+ 	tb.Helper()
+ 
+-	runtime.GC()
+-
+ 	m.initialSum += heapAlloc()
+ 
+ 	e := newTestNetworkEngine(tb)
+@@ -235,6 +271,9 @@ func (m *networkEngineMeasurement) run(
+ 	mustMatchOnce(tb, matchedOnce)
+ 
+ 	m.afterMatchingSum += heapAlloc()
++
++	// Don't let the engine be collected before the last measurement.
++	runtime.KeepAlive(e)
+ }
+ 
+ // reqTypeToInternal converts a string value from requests.json to a valid
+diff --git a/urlfilter_test.go b/urlfilter_test.go
+index 5faa3d1..4172d63 100644
+--- a/urlfilter_test.go
++++ b/urlfilter_test.go
+@@ -11,8 +11,12 @@ import (
+ )
+ 
+ // heapAlloc is a helper that returns the current heap-allocated bytes as
+-// counted by the runtime.
++// counted by the runtime.  It collects garbage first, so that the result is
++// the memory that is still in use, regardless of when the garbage collector
++// last ran.
+ func heapAlloc() (heap float64) {
++	runtime.GC()
++
+ 	m := runtime.MemStats{}
+ 	runtime.ReadMemStats(&m)
+ 

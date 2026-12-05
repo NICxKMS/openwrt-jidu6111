@@ -15,7 +15,7 @@ These are the maintained recipes at the current source revision. The recipe vers
 
 | Optional component | Maintained source | Recipe version |
 | --- | --- | --- |
-| AdGuard Home | [Native recipe and guide](../sources/supplements/adguardhome/README.md) | 1.0.1-r1 |
+| AdGuard Home | [Native recipe and guide](../sources/supplements/adguardhome/README.md) | 1.0.1o-r2 (optimized), 1.0.1x-r2 (experimental) |
 | CAKE autorate | [Native recipe and guide](../sources/supplements/cake-autorate/README.md) | 3.2.2-r2 |
 | Vantage core, theme, traffic, optional APS and Tailscale tiles | [Pinned materializer and guide](../sources/supplements/vantage/README.md) | 1.3.0-r2 |
 | DNS enforcement operator helper | [Operator guide](../scripts/router/README.md) and [script](../scripts/router/dns-enforcement) | Source revision |
@@ -70,6 +70,8 @@ filename. Test qualification is not proof of installed byte identity or of
 hardware behavior.
 
 ### AdGuard Home
+
+The optimized and experimental profiles are alternative builds of the same package, not concurrent services. Use the [profile build and installer guide](../sources/supplements/adguardhome/README.md#build-both-profiles) for exact SDK qualification and explicit engine switching. The experimental profile remains test-only pending independent correctness qualification. Do not place both versions in an automatic update feed.
 
 AdGuard Home is optional: keep dnsmasq DHCP and local-name handling, validate
 actual IPv4/IPv6 resolver bindings and advertised DNS, and avoid listener

@@ -142,6 +142,76 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assets differ"):
                 INSTALLER.snapshot_supplement(source, root / "modified", self.identity)
 
+    def test_adguard_profile_discovery_requires_install_receipt_and_explicit_experimental(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opt = root / self.identity.build_id / "adguardhome" / "1.0.1o-r2"
+            exp = root / self.identity.build_id / "adguardhome" / "1.0.1x-r2"
+            for path in (opt, exp):
+                path.mkdir(parents=True)
+                (path / "qualification.json").write_text("{}")
+            self.assertIsNone(INSTALLER.adguard_profile_feed(self.identity, state_root=root))
+            with self.assertRaisesRegex(ValueError, "No installable signed"):
+                INSTALLER.adguard_profile_feed(self.identity, "experimental", state_root=root)
+            (exp / "firmware.json").write_text("{}")
+            with patch.object(sys.stdin, "isatty", return_value=False):
+                self.assertIsNone(INSTALLER.adguard_profile_feed(self.identity, state_root=root))
+            (opt / "firmware.json").write_text("{}")
+            with patch.object(sys.stdin, "isatty", return_value=False):
+                self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, state_root=root),
+                                 ("optimized", opt))
+            with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value="2"):
+                self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, state_root=root),
+                                 ("experimental", exp))
+            self.assertIsNone(INSTALLER.adguard_profile_feed(self.identity, "none", state_root=root))
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                INSTALLER.adguard_profile_feed(self.identity, explicit=exp, state_root=root)
+
+    def test_adguard_empty_state_home_uses_home_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            opt = home / ".local/state/jidu6111/supplements" / self.identity.build_id / "adguardhome" / "1.0.1o-r2"
+            opt.mkdir(parents=True)
+            (opt / "firmware.json").write_text("{}")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": ""}), patch.object(Path, "home", return_value=home):
+                self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, "optimized"), ("optimized", opt))
+
+    def test_adguard_profile_catalog_matches_only_one_exact_daemon(self):
+        opt = {"adguardhome": {"version": "1.0.1o-r2"}}
+        exp = {"adguardhome": {"version": "1.0.1x-r2"}}
+        INSTALLER.validate_adguard_profile(opt, "optimized")
+        INSTALLER.validate_adguard_profile(exp, "experimental")
+        for catalog, profile in ((opt, "experimental"), (exp, "optimized"),
+                                 ({**exp, "other": {"version": "1"}}, "experimental")):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                INSTALLER.validate_adguard_profile(catalog, profile)
+
+    def test_adguard_engine_switch_from_current_and_historical_versions(self):
+        for installed, profile, expected in (
+            ("1.0.1-r3", "experimental", ("1.0.1-r3", "1.0.1x-r2", "Upgrading")),
+            ("1.0.1-r4", "optimized", ("1.0.1-r4", "1.0.1o-r2", "Upgrading")),
+            ("1.0.1-r5", "experimental", ("1.0.1-r5", "1.0.1x-r2", "Upgrading")),
+            ("1.0.1-r6", "optimized", ("1.0.1-r6", "1.0.1o-r2", "Upgrading")),
+            ("1.0.1-r7", "optimized", ("1.0.1-r7", "1.0.1o-r2", "Upgrading")),
+            ("1.0.1o-r1", "experimental", ("1.0.1o-r1", "1.0.1x-r2", "Upgrading")),
+            ("1.0.1x-r1", "optimized", ("1.0.1x-r1", "1.0.1o-r2", "Downgrading")),
+            ("1.0.1x-r1", "experimental", None),
+            ("1.0.1o-r1", "optimized", None),
+            ("1.0.1o-r2", "experimental", ("1.0.1o-r2", "1.0.1x-r2", "Upgrading")),
+            ("1.0.1x-r2", "optimized", ("1.0.1x-r2", "1.0.1o-r2", "Downgrading")),
+            ("1.0.1-r3", "optimized", None),
+            ("1.0.1-r4", "experimental", None),
+            ("1.0.1-r5", "optimized", None),
+            ("1.0.1-r6", "experimental", None),
+            ("1.0.1-r7", "experimental", None),
+            ("1.0.1o-r2", "optimized", None),
+            ("1.0.1x-r2", "experimental", None),
+            ("1.0.1x-r99", "optimized", None),
+            ("1.0.0-r4", "optimized", None),
+        ):
+            with self.subTest(installed=installed, profile=profile):
+                self.assertEqual(INSTALLER.adguard_engine_switch_pair(installed, profile), expected)
+
     def test_supplement_requires_kernel_compatible_packages(self):
         module = {"arch": self.identity.architecture, "depends": ["kernel=" + self.identity.kernel]}
         INSTALLER.validate_supplement_catalog({"kmod-demo": module}, self.identity)

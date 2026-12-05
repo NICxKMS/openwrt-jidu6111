@@ -84,6 +84,23 @@ start_service
         self.assertEqual(disabled.returncode, 0, disabled.stderr)
         self.assertNotIn('GOMEMLIMIT', disabled.stdout)
 
+    def test_memory_limit_rejects_legacy_and_invalid_values(self):
+        for value in ('134217728', '1048576', '4097', '999999999999999999999',
+                      '-1', '0x80', '0128', '128MiB', '1.5', '128 256', ''):
+            with self.subTest(value=value):
+                result = self.run_init(self.work, memlimit=value)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('AdGuard memlimit', result.stderr)
+                self.assertNotIn('set command', result.stdout)
+                self.assertNotIn('GOMEMLIMIT', result.stdout)
+
+    def test_memory_limit_is_stable_across_repeated_starts(self):
+        for value in (1, 128, 4096, 128):
+            with self.subTest(value=value):
+                result = self.run_init(self.work, memlimit=value)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'append env GOMEMLIMIT={value}MiB\n', result.stdout)
+
     def test_snapshot_producer_refuses_symlink_directory(self):
         target = self.root / 'target'
         target.mkdir()

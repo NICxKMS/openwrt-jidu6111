@@ -1,0 +1,202 @@
+diff --git a/filterlist/rulescanner.go b/filterlist/rulescanner.go
+index fa42296..ece4298 100644
+--- a/filterlist/rulescanner.go
++++ b/filterlist/rulescanner.go
+@@ -12,6 +12,9 @@ type RuleScanner struct {
+ 	// reader reads the source.
+ 	reader *bufio.Reader
+ 
++	// terminalErr is retained after the last buffered bytes are consumed.
++	terminalErr error
++
+ 	// currentRule is the last read rule.
+ 	currentRule rules.Rule
+ 
+@@ -65,25 +68,43 @@ func (s *RuleScanner) Rule() (r rules.Rule, idx int64) {
+ 	return s.currentRule, s.currentRuleIndex
+ }
+ 
+-// readNextLine reads the next line and returns it and the index of the
+-// beginning of the string.
++// Err reports a non-EOF terminal input error. A final record returned by
++// Scan may be accompanied by a terminal error; callers must check Err after
++// iteration before accepting a newly built list.
++func (s *RuleScanner) Err() error {
++	if s.terminalErr == io.EOF {
++		return nil
++	}
++	return s.terminalErr
++}
++
+ func (s *RuleScanner) readNextLine() (line string, idx int64, err error) {
+ 	lineIndex := s.currentPos
+-
+-	for {
+-		var bytes []byte
+-		bytes, err = s.reader.ReadBytes('\n')
+-		if len(bytes) > 0 {
+-			s.currentPos += int64(len(bytes))
+-
+-			return string(bytes), lineIndex, nil
+-		}
+-
+-		// TODO(d.kolyshev):  Do not overwrite error?
++	if s.terminalErr != nil {
++		return "", lineIndex, s.terminalErr
++	}
++	chunk, err := s.reader.ReadSlice('\n')
++	if err != bufio.ErrBufferFull {
+ 		if err != nil {
+-			return "", lineIndex, io.EOF
++			s.terminalErr = err
+ 		}
++		if len(chunk) == 0 {
++			return "", lineIndex, err
++		}
++		s.currentPos += int64(len(chunk))
++		return string(chunk), lineIndex, nil
++	}
++	full := make([]byte, len(chunk), len(chunk)*2)
++	copy(full, chunk)
++	for err == bufio.ErrBufferFull {
++		chunk, err = s.reader.ReadSlice('\n')
++		full = append(full, chunk...)
++	}
++	if err != nil {
++		s.terminalErr = err
+ 	}
++	s.currentPos += int64(len(full))
++	return string(full), lineIndex, nil
+ }
+ 
+ // isIgnored checks if the rule should be ignored by this scanner.
+diff --git a/filterlist/rulescanner_test.go b/filterlist/rulescanner_test.go
+index ab493d7..cb6fd91 100644
+--- a/filterlist/rulescanner_test.go
++++ b/filterlist/rulescanner_test.go
+@@ -1,6 +1,7 @@
+ package filterlist_test
+ 
+ import (
++	"errors"
+ 	"os"
+ 	"strings"
+ 	"testing"
+@@ -58,6 +59,27 @@ func TestRuleScanner_fileReader(t *testing.T) {
+ 	assert.False(t, scanner.Scan())
+ }
+ 
++func TestRuleScanner_longLine(t *testing.T) {
++	t.Parallel()
++
++	longRule := "||" + strings.Repeat("a", 5000) + ".example^"
++	nextRule := "||next.example^"
++	r := strings.NewReader(longRule + "\n" + nextRule)
++	scanner := filterlist.NewRuleScanner(r, uftest.ListID1, false)
++
++	require.True(t, scanner.Scan())
++	f, idx := scanner.Rule()
++	assert.Equal(t, longRule, f.Text())
++	assert.Equal(t, int64(0), idx)
++
++	require.True(t, scanner.Scan())
++	f, idx = scanner.Rule()
++	assert.Equal(t, nextRule, f.Text())
++	assert.Equal(t, int64(len(longRule)+1), idx)
++
++	assert.False(t, scanner.Scan())
++}
++
+ func BenchmarkRuleScanner_Scan(b *testing.B) {
+ 	r := strings.NewReader(testRuleText)
+ 	s := filterlist.NewRuleScanner(r, uftest.ListID1, false)
+@@ -79,3 +101,50 @@ func BenchmarkRuleScanner_Scan(b *testing.B) {
+ 	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+ 	//	BenchmarkRuleScanner_Scan-16       	31260648	        36.32 ns/op	       0 B/op	       0 allocs/op
+ }
++
++// finalErrorReader returns the last bytes and a non-EOF error together.
++type finalErrorReader struct{ remaining string }
++
++func (r *finalErrorReader) Read(p []byte) (n int, err error) {
++	n = copy(p, r.remaining)
++	r.remaining = r.remaining[n:]
++	if len(r.remaining) == 0 {
++		return n, errors.New("read failed")
++	}
++	return n, nil
++}
++
++func TestRuleScanner_finalReadError(t *testing.T) {
++	t.Parallel()
++	for _, last := range []string{"||last.example^", "||" + strings.Repeat("a", 5000) + ".example^"} {
++		t.Run(last[:10], func(t *testing.T) {
++			first := "||first.example^\n"
++			s := filterlist.NewRuleScanner(&finalErrorReader{remaining: first + last}, uftest.ListID1, false)
++			require.True(t, s.Scan())
++			require.True(t, s.Scan())
++			r, idx := s.Rule()
++			assert.Equal(t, last, r.Text())
++			assert.Equal(t, int64(len(first)), idx)
++			assert.False(t, s.Scan())
++			require.ErrorContains(t, s.Err(), "read failed")
++			assert.False(t, s.Scan())
++			zero := filterlist.NewRuleScanner(&finalErrorReader{}, uftest.ListID1, false)
++			assert.False(t, zero.Scan())
++			require.ErrorContains(t, zero.Err(), "read failed")
++		})
++	}
++}
++
++func TestRuleStorageScanner_terminalError(t *testing.T) {
++	failing := filterlist.NewRuleScanner(&finalErrorReader{remaining: "||first.example^"}, uftest.ListID1, false)
++	next := filterlist.NewRuleScanner(strings.NewReader("||next.example^"), uftest.ListID1, false)
++	sc := &filterlist.RuleStorageScanner{Scanners: []*filterlist.RuleScanner{failing, next}}
++	require.True(t, sc.Scan())
++	require.False(t, sc.Scan())
++	require.ErrorContains(t, sc.Err(), "read failed")
++	require.False(t, sc.Scan())
++	clean := filterlist.NewRuleScanner(strings.NewReader("||clean.example^"), uftest.ListID1, false)
++	require.True(t, clean.Scan())
++	require.False(t, clean.Scan())
++	require.NoError(t, clean.Err())
++}
+diff --git a/filterlist/rulestoragescanner.go b/filterlist/rulestoragescanner.go
+index a3816f8..d225c57 100644
+--- a/filterlist/rulestoragescanner.go
++++ b/filterlist/rulestoragescanner.go
+@@ -14,13 +14,14 @@ type RuleStorageScanner struct {
+ 
+ 	// currentScannerIdx is the index of the current scanner.
+ 	currentScannerIdx int
++	terminalErr       error
+ }
+ 
+ // Scan advances the RuleStorageScanner to the next rule, which will then be
+ // available through the Rule method.  It returns false when the scan stops,
+ // either by reaching the end of the input or an error.
+ func (s *RuleStorageScanner) Scan() (ok bool) {
+-	if len(s.Scanners) == 0 {
++	if s.terminalErr != nil || len(s.Scanners) == 0 {
+ 		return false
+ 	}
+ 
+@@ -35,6 +36,11 @@ func (s *RuleStorageScanner) Scan() (ok bool) {
+ 			return true
+ 		}
+ 
++		if err := s.currentScanner.Err(); err != nil {
++			s.terminalErr = err
++			return false
++		}
++
+ 		// Take the next scanner or just return false if there's nothing more
+ 		if s.currentScannerIdx == (len(s.Scanners) - 1) {
+ 			return false
+@@ -59,3 +65,6 @@ func (s *RuleStorageScanner) Rule() (r rules.Rule, id StorageID) {
+ 
+ 	return f, NewStorageID(rules.ListID(f.GetFilterListID()), idx)
+ }
++
++// Err reports a non-EOF failure in any underlying list.
++func (s *RuleStorageScanner) Err() error { return s.terminalErr }
