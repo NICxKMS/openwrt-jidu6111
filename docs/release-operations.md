@@ -1,5 +1,7 @@
 # Release operations
 
+Maintainer runbook. For downloading, installing or recovering firmware, use the [user guides](README.md#use-the-firmware).
+
 ## Release model
 
 The permanent source branch is `main`. Use temporary branches and isolated worktrees for development, review and fixes. Releases are immutable snapshots of reviewed source.
@@ -101,3 +103,15 @@ make patch-report
 ```
 
 Request native preparation for relevant kernel/driver changes. Review CodeRabbit findings against the actual source. Report physical-router results separately and never publish without the required approval.
+
+## Write release notes
+
+For future releases, use a short user-facing summary before engineering detail:
+
+- Supported model, intended channel and available radio variants (including WCSS-off's 43 MiB reservation trade-off).
+- What changed for users and any migration or package-feed requirements.
+- Asset purposes, checksums/manifest and exact build identity.
+- Known limitations, hardware-tested profiles and untested cases.
+- Installation and recovery links, preferably to documentation at the immutable source commit when available.
+
+Distinguish published artifacts from source-only features and test-key qualification. Link the source comparison for detailed changes instead of pasting a development log. Do not edit already immutable release notes or replace published assets to match newer documentation.

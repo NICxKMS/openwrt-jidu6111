@@ -1,4 +1,8 @@
-# Local building
+# Build firmware locally
+
+[Contributing](../CONTRIBUTING.md) · [All guides](README.md)
+
+This guide is for developers. To install a published image, use the [installation guide](user/installation.md); no compilation is needed.
 
 ## Requirements
 
@@ -23,7 +27,7 @@ The single [canonical configuration](../config/jidu6111.diffconfig) selects both
 | `make feeds` | Prepare sources and feeds |
 | `make configure` | Resolve the canonical configuration for both variants |
 | `make configure BUILD_RADIO=dual-band` | Select dual-band only |
-| `make configure BUILD_RADIO=wcss-off` | Select 5 GHz only |
+| `make configure BUILD_RADIO=wcss-off` | Select memory-optimized 5 GHz-only firmware |
 | `make menuconfig` | Customize the local experimental configuration |
 | `make download` | Prefetch source archives |
 | `make build` | Compile the configured tree |

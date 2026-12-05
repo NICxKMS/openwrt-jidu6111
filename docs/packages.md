@@ -1,4 +1,6 @@
-# Packages
+# Package development and reference
+
+For ordinary installation, start with the [user package guide](user/packages.md). This page covers compatibility, installer behavior, SDK builds and manual recovery.
 
 ## Package selection
 
@@ -17,15 +19,7 @@ AdGuard Home, collectd/RRD statistics and disk utilities such as blkid, dosfstoo
 
 ## Install packages with the browser dashboard
 
-Verify the router SSH host key independently and add it to known hosts. Configure authorized root SSH key authentication; load an encrypted SSH key into an agent when necessary.
-
-From the repository on your computer:
-
-```sh
-make install-packages ROUTER=192.168.50.1
-```
-
-Replace the address with your router's IP. The launcher reads firmware identity, selects the matching managed release (preferring Stable when it matches), verifies the assets and serves the feed privately through an SSH tunnel. It opens a local browser dashboard. Review dependency changes and confirm each operation. The installer does not rewrite the router's configured repositories.
+Follow the [user guide](user/packages.md#open-the-package-dashboard) for computer setup, SSH authentication, launching the dashboard and performing transactions. The installer reads firmware identity, selects the matching managed release (preferring Stable when it matches), verifies artifacts and serves the feed privately through an SSH tunnel. It does not rewrite the router's configured repositories.
 
 The dashboard provides:
 
@@ -65,7 +59,7 @@ This test uses a synthetic local router fixture, not live SSH or package install
 | `--terminal` | Use the numbered terminal menu |
 | `--no-browser` | Print the local dashboard URL |
 
-Before upgrading, export the package list using the dashboard. Back up service settings and data separately. After boot, restore the list to queue available missing requested packages. Inspect unavailable names and the proposed queue. The list stores package names, not executable APKs, configuration, version pins or databases.
+The [backup and restore guide](user/packages.md#back-up-and-restore-packages) covers the user workflow. The export stores requested package names, not executable APKs, configuration, version pins or databases.
 
 ## Build packages without rebuilding firmware
 

@@ -1,5 +1,7 @@
 # Firmware patches and integration
 
+[All guides](README.md) · [Platform provenance](../sources/jidu6111-driver-audit.md)
+
 The firmware combines pinned OpenWrt source, overlays, pinned feeds and device-specific files. This catalog describes the current source, not the contents of every released image or a claim of hardware acceptance.
 
 The [machine-readable inventory](../sources/patches.json) is authoritative for patch paths, identifiers, provenance and explicit dependencies. Run `make patch-report` to check the local inventory, dependency order, diff structure and recorded commit headers where present, and print content digests. This is not an upstream provenance or equivalence check; verify referenced upstream changes separately. The [platform guide](../sources/jidu6111-driver-audit.md) records upstream references and integration boundaries.

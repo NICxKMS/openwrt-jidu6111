@@ -1,5 +1,50 @@
 # Optional DNS enforcement recovery
 
+[User recovery](../../docs/user/recovery.md#dns-service-recovery) · [Supplements](../../docs/supplements.md)
+
+## Provision and operate
+
+DNS enforcement is a separate opt-in operation, not a DNS server. The helper
+manages existing named UCI firewall rules only; it does not provision new
+rules. It redirects conventional LAN DNS and rejects external standard
+encrypted DNS port 853 when the operator has provisioned the appropriate
+rules. DoH/VPN bypass and strict Private DNS failures remain possible.
+Use `dns-enforcement status` and `dns-enforcement check` for diagnostics.
+Emergency `dns-enforcement off` does not require a working resolver. If
+reload fails, inspect actual UCI/loaded rules and retry; disabling must not
+automatically re-enable enforcement. Manual LuCI fallback: disable all three
+named rules and apply firewall changes. Do not change router upstream DNS
+or flush global connection tracking. Before firmware upgrades, disable
+enforcement if the resolver might be absent. Reinstall and validate the
+matching signed resolver before enabling it again. Follow the helper guide
+for scoped transactions and concurrent-writer limitations.
+
+For an explicitly authorized installation or recovery, copy the reviewed
+helper to `/usr/sbin/dns-enforcement` with executable permissions and keep
+its operator guide on the router. Preserve both files and the native firewall
+configuration in the upgrade backup. The existing helper recognizes these
+named UCI sections (not anonymous rules with similar display names):
+
+| Section ID | UCI type | Name | Required settings |
+| --- | --- | --- | --- |
+| dns_enforce_v4 | redirect | DNS enforcement IPv4 | src=lan, family=ipv4, proto=tcp udp, src_dport=53, dest_ip=actual local IPv4 resolver, dest_port=53, target=DNAT, reflection=0 |
+| dns_enforce_v6 | redirect | DNS enforcement IPv6 | src=lan, family=ipv6, proto=tcp udp, src_dport=53, dest_ip=actual local IPv6 resolver, dest_port=53, target=DNAT, reflection=0 |
+| dns_enforce_853 | rule | DNS enforcement encrypted | src=lan, dest=wan, family=any, proto=tcp udp, dest_port=853, target=REJECT |
+
+Provision all three disabled initially; the helper deliberately does not
+create rules or accept additional match options. Use the actual local
+resolver addresses (not example addresses or a loopback destination).
+Check that the LAN and WAN zone names match this contract before using the
+helper. Never overwrite unrelated UCI sections. Save/apply and verify with
+the normal firewall tools, then use the helper's on command only after
+both resolver addresses are healthy. The Port Forwards and Traffic Rules
+pages in LuCI expose the underlying rules for manual recovery. For existing
+installations, compare and preserve the current configuration rather than
+recreating it blindly. Keep a wired recovery path; no router action is
+implied by this source documentation.
+
+## Transaction and failure behavior
+
 The helper manages only three existing named firewall rules: dns_enforce_v4,
 dns_enforce_v6 and dns_enforce_853. It never creates rules or starts a service.
 Fresh systems remain unchanged; deploying the helper and provisioning rules

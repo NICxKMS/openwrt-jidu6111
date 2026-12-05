@@ -1,6 +1,20 @@
-# CAKE and variable-rate connections
+# SQM, CAKE and variable-rate connections
 
-Both radio images use the same signed package feed and kernel ABI. SQM is optional; install luci-app-sqm from the matching feed to get sqm-scripts, tc-tiny, the IP utility, nftables, kmod-sched-cake and kmod-ifb. Native APK resolves the dependencies, including kmod-sched-core and any required classifier/action modules. The firmware does not enable SQM or set rates for the user.
+[All guides](README.md) · [Install software](user/packages.md)
+
+Within the same managed build, both radio images use the same signed package feed and kernel ABI. SQM is optional; install luci-app-sqm from the matching feed to get sqm-scripts, tc-tiny, the IP utility, nftables, kmod-sched-cake and kmod-ifb. Native APK resolves the dependencies, including kmod-sched-core and any required classifier/action modules. The firmware does not enable SQM or set rates for the user.
+
+## Set up fixed-rate SQM first
+
+SQM (Smart Queue Management) reduces queueing delay when a connection is busy. CAKE is the queue discipline used for shaping. It deliberately limits throughput slightly to keep queues under control.
+
+1. Measure download, upload and idle/loaded latency on a wired client with the existing configuration. Repeat at representative times; advertised plan speed is not a measurement.
+2. Install `luci-app-sqm` from the matching feed using the [package guide](user/packages.md).
+3. In LuCI, open the SQM QoS page, choose the actual uplink and set ingress/download and egress/upload rates in kbit/s. Start below measured sustainable rates and adjust after testing. Select CAKE with a suitable SQM script and link-layer overhead for the access technology.
+4. Disable software and hardware flow offloading for the initial shaping test (not the PPE Ethernet driver). Apply the SQM settings and confirm that the intended WAN and ingress shaping interfaces carry traffic.
+5. Compare throughput and loaded latency against the baseline. If shaping does not help, inspect interface selection, rate limits and offload rather than enabling additional tuning at random.
+
+Variable-rate access links may benefit from one autorate controller after fixed-rate SQM is working. Do not install a controller solely because it exists; use a verified matching supplemental feed and configure measured bounds.
 
 ## Lightweight traffic control
 

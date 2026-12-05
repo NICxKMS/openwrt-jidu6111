@@ -1,24 +1,19 @@
 ## Change
 
-Describe the problem, scoped fix and affected contracts. For firmware differential review, identify the exact last Stable and candidate. List intentionally excluded work.
-
-## Dependencies
-
-- Base branch or immediate parent:
-- Related PRs / native stack and merge order (if applicable):
-- Changed-file count (aim for ≤140; explain exceptions):
-- Superseded PRs, original heads and evidence of preserved changes (if applicable):
+What problem does this solve? Describe the user-visible or engineering effect and scope.
 
 ## Verification
 
-Record exact tested head/base, commands, results, failures, skips and pending checks. Distinguish local fixtures, native builds, hosted checks and hardware evidence.
+- Tested head/base and commands:
+- Results, failures and skipped checks:
+- Hardware evidence (if applicable; distinguish from host tests):
 
-## Compatibility and recovery
+## Compatibility and documentation
 
-Describe applicable radio, ABI, package/feed, source pin, configuration, cache or recovery implications.
+Describe affected devices/radio profiles, package or build identity, migration/recovery, cache or trust implications as applicable. Link updated user/technical documentation or explain why no documentation change is needed.
 
-## Maintainer actions
+## Dependencies and remaining work
 
-List unresolved findings, blockers, acceptance gates and dependent-PR follow-up.
+List related PRs, immediate parent/stack order (if applicable), unresolved findings and maintainer actions. Aim for at most 140 changed files; explain exceptions. For consolidation, record superseded heads and evidence of preserved work.
 
-Keep the description current and preserve review discussions. Remain in draft until maintainer-approved readiness. Merging, branch deletion, publication, deployment and live changes require their own authorization. Keep secrets and private telemetry out of Git.
+Keep secrets, private data and recovery assets out of Git. Remain in draft until maintainer-approved readiness. Merge and production actions require separate applicable authorization.

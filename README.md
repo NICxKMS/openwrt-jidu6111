@@ -1,99 +1,79 @@
 # OpenWrt for JIDU6111
 
-Independent OpenWrt firmware for the JioRouter AX6000 JIDU6111, with a small base image, signed optional packages and native incremental builds.
+Independent OpenWrt firmware for the JioRouter AX6000 JIDU6111. Built around a lightweight base system, memory-conscious hardware support and optional software that you can install as needed.
 
-[Download firmware and packages](https://github.com/NICxKMS/openwrt-jidu6111/releases)
+**[Download Stable firmware](https://github.com/NICxKMS/openwrt-jidu6111/releases/latest)** · [All releases, including Development](https://github.com/NICxKMS/openwrt-jidu6111/releases) · [Installation guide](docs/user/installation.md) · [Recovery guide](docs/user/recovery.md)
 
-## Device and firmware
+<a id="device-and-firmware"></a>
 
-| | Specification |
+## Is my router supported?
+
+This project supports **JIDU6111 only**. Check the model printed on the router before downloading anything. Other JIDU6J11 models may look similar but require their own board support and calibration data.
+
+| Hardware | Specification |
 | --- | --- |
-| Device | JioRouter AX6000 JIDU6111 |
-| Board ID | `jiorouter,ax6000-jidu6111` |
-| OpenWrt target | `qualcommbe/ipq95xx` |
-| Package architecture | `aarch64_cortex-a53` |
-| Platform | Qualcomm IPQ9574, QCN9074; 512 MB RAM |
-| Kernel at the source pin | Linux 6.18.65 |
-| Toolchain | Official OpenWrt GCC 15.3.0 / musl |
+| Router | JioRouter AX6000 JIDU6111 |
+| Platform | Qualcomm IPQ9574 and QCN9074 |
+| RAM | 512 MiB (512 MB nominal) |
+| OpenWrt board | `jiorouter,ax6000-jidu6111` |
 
-| Variant | Sysupgrade file | Wi-Fi |
+## Choose your firmware
+
+| | Dual-band | WCSS-off (memory optimized) |
 | --- | --- | --- |
-| Dual-band | `jidu6111-dual-band-sysupgrade.bin` | 2.4 GHz and 5 GHz |
-| WCSS-off | `jidu6111-wcss-off-sysupgrade.bin` | 5 GHz only |
+| 2.4 GHz Wi-Fi | Yes | No |
+| 5 GHz Wi-Fi | Yes | Yes |
+| Memory | Standard | Removes a 43 MiB memory reservation |
+| Choose if | You need both bands | You can use 5 GHz or Ethernet exclusively |
 
-WCSS-off disables the integrated radio and its WCSS reserved-memory region. Available RAM depends on the running system. Managed releases of this configuration provide both variants, matching initramfs FITs and a shared signed APK feed.
+**WCSS-off is designed to save RAM.** It disables the integrated 2.4 GHz radio and releases its 43 MiB reserved-memory region, about 8.4% of the router's physical capacity. This provides headroom for DNS filtering, SQM, VPNs and monitoring. It does not guarantee 43 MiB more free memory under every workload. Simply disabling Wi-Fi in LuCI is not the same as changing the firmware's memory reservation. [Technical explanation](docs/hardware-testing.md#memory-and-radio-variants).
 
-**Stable** (GitHub Latest) records the confirmed production build; **Development** (prerelease) is the current test candidate. Check the exact release's assets and hardware verification status, not the current source version. Legacy-format releases may have only one radio variant and use their original checksum and feed format.
+If you are unsure whether your devices need 2.4 GHz, choose dual-band. Not every release offers both variants.
 
-## Features
+| Channel | Who should use it |
+| --- | --- |
+| Stable | Users who want the confirmed production release. |
+| Development | Users prepared to test a candidate, review known issues and recover if needed. |
 
-The base image includes LuCI HTTPS, SSH, DHCP/DNS, firewall, Ethernet and Wi-Fi, zram, USB storage and Android USB tethering, common diagnostics and board recovery support.
+Read the selected release notes before installing. The current repository may contain features not yet present in a published image.
 
-Optional packages include SQM/CAKE, WireGuard, TUN, Adblock-fast, HTTPS DNS proxy, traffic monitoring, additional USB adapters, NTFS3 and diagnostic tools. Install from the exact matching signed feed or build against the release SDK. AdGuard Home, CAKE autorate and Vantage are [maintained supplements](docs/supplements.md), not firmware defaults. [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) supplies its own signed APKs.
+<a id="features"></a>
 
-The [patch catalog](docs/patches.md) describes the Qualcomm PPE/EDMA, ath11k, networking, memory and build changes. The [platform provenance](sources/jidu6111-driver-audit.md) records the underlying upstream contributions.
+## What you get
+
+The base firmware includes OpenWrt with LuCI web management, Ethernet and wireless support, firewall, DHCP and DNS, compressed swap (zram), common USB storage support, Android USB tethering drivers and network diagnostics. The project maintains downstream Qualcomm networking and wireless fixes.
+
+Add software only when you need it. The matching package feed offers SQM/CAKE, WireGuard, Adblock-fast and other utilities. AdGuard Home, CAKE autorate and Vantage are maintained as separate recipes; [Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) is distributed independently. Check [package availability](docs/user/packages.md) for your release.
 
 <a id="install-on-the-router"></a>
+<a id="install-safely"></a>
 
-## Install safely
+## Install or upgrade
 
-1. Confirm the case label and run `ubus call system board` on an OpenWrt router. Stop if the board ID does not match; never force an incompatible sysupgrade.
-2. Connect by Ethernet. Back up configuration, package selections, service data, calibration/recovery files and the known-good image with its signed feed.
-3. Verify the selected image SHA-256 against the release manifest, or the legacy-format release's `SHA256SUMS` if it predates managed manifests. Copy the verified sysupgrade image to the router and run `sysupgrade -T /tmp/IMAGE.bin` with the actual filename.
-4. Flash through LuCI or `sysupgrade /tmp/IMAGE.bin` only after validation. Retain settings only when compatible. After boot, verify wired access, WAN, DNS, radios, memory, package trust and enabled services against the [hardware checklist](docs/hardware-testing.md).
+Already running compatible OpenWrt? Use the sysupgrade image, verify compatibility and back up first. Starting from stock firmware? Follow the device-specific first-installation procedure; the stock web interface is not a substitute.
 
-For first installation from stock or a non-booting system, follow the [board maintainer's UART/TFTP procedure](https://github.com/openwrt/openwrt/pull/26498). Use 3.3 V UART at 115200 8N1. Preserve `0:ART`, `MFG`, `0:BDF` and the U-Boot environment before writing NAND. Verify the matching dual-band RAM-boot image first.
+[Start installation](docs/user/installation.md) · [Recover a router](docs/user/recovery.md)
 
-### Network setup
+<a id="documentation"></a>
 
-On a fresh boot, connect to LAN and open `https://192.168.1.1`. Set a root password and Wi-Fi credentials. Behind an upstream router, connect upstream LAN to JIDU WAN, use DHCP on WAN and select a distinct LAN subnet if necessary. Keep the WAN firewall enabled. Double NAT/CGNAT affects incoming connections; IPv6 requires suitable prefix delegation.
+## Guides
 
-For traffic shaping see [SQM and autorate](docs/sqm-autorate.md). For DNS filtering, avoid competing listeners and retain DHCP service; see [supplements](docs/supplements.md).
-
-### Offline recovery
-
-Keep verified sysupgrade, initramfs, matching feed and backups off the router. Use wired access if wireless fails, [OpenWrt failsafe](https://openwrt.org/docs/guide-user/troubleshooting/failsafe_and_factory_reset) for configuration lockout, or the matching RAM-boot procedure for boot failures. USB tethering with a higher route metric can provide backup connectivity when the primary route disappears; detecting an upstream outage requires separate configuration.
-
-## Build on Linux or WSL2
-
-Use an ordinary user on x86-64 Linux or WSL2 with a Linux filesystem and sufficient storage. On Ubuntu/Debian:
-
-```sh
-make host-deps
-make feeds
-make configure
-make build
-```
-
-Images are in `openwrt/bin/targets/qualcommbe/ipq95xx/`. See the [build guide](docs/building.md) for prerequisites, configuration and caches. No Docker is needed for local builds.
-
-After verifying the router's SSH host key and configuring authorized root key authentication, launch the local package dashboard:
-
-```sh
-make install-packages ROUTER=192.168.50.1
-```
-
-Substitute the actual router address. The dashboard selects the matching managed signed feed and supports supplemental feeds and package-list backup/restore. For a legacy-format or unmatched build, see [local feeds](docs/packages.md#legacy-releases-and-local-feeds).
-
-## Documentation
-
-| Guide | Contents |
+| I want to… | Guide |
 | --- | --- |
-| [Building](docs/building.md) | Configuration, incremental builds, tools, storage |
-| [Packages](docs/packages.md) | Installer, SDK compilation, signing and trust |
-| [Supplements](docs/supplements.md) | Optional recipes, qualification and recovery |
-| [DNS enforcement](scripts/router/README.md) | Optional firewall helper and resolver-outage recovery |
-| [Release operations](docs/release-operations.md) | Publication, promotion and retention |
-| [Hardware testing](docs/hardware-testing.md) | Acceptance checks and measurements |
-| [SQM and autorate](docs/sqm-autorate.md) | Traffic shaping, offload and variable rates |
-| [Observability](docs/observability.md) | Native diagnostic and accounting interfaces |
-| [PPE/EDMA](docs/ppe-edma.md) | Ethernet hardware counter semantics |
-| [Diagnostic fixtures](docs/fixtures/README.md) | Sanitized parser samples and their limitations |
-| [Patch catalog](docs/patches.md) | Downstream patches and device files |
-| [Platform provenance](sources/jidu6111-driver-audit.md) | Board and upstream driver support |
-| [Contributing](AGENTS.md) | Source layout, review and release rules |
+| Install or upgrade OpenWrt | [Installation](docs/user/installation.md) |
+| <a id="network-setup"></a> Set up internet and Wi-Fi | [Configuration](docs/user/configuration.md) |
+| Add software or restore packages | [Packages](docs/user/packages.md) |
+| Diagnose slow or broken networking | [Troubleshooting](docs/user/troubleshooting.md) |
+| <a id="offline-recovery"></a> Restore access or a working firmware | [Recovery](docs/user/recovery.md) |
+| Build or contribute | [Contributing](CONTRIBUTING.md) · [Building](docs/building.md) |
 
-Work from `main` in an isolated temporary worktree. Run `make test-release` and `make patch-report` before review. Report hardware evidence separately from host verification.
+[All documentation](docs/README.md) · [Report a problem](https://github.com/NICxKMS/openwrt-jidu6111/issues)
+
+<a id="build-on-linux-or-wsl2"></a>
+
+## Development
+
+The source targets `qualcommbe/ipq95xx` and uses `aarch64_cortex-a53` APKs. Developers can build locally on Linux or WSL2 using pinned official OpenWrt tools. See [CONTRIBUTING.md](CONTRIBUTING.md), [patch catalog](docs/patches.md) and [agent instructions](AGENTS.md).
 
 ## Credits
 

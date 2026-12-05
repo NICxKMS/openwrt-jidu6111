@@ -1,5 +1,7 @@
 # Kernel observability contract
 
+[All guides](README.md) · [Hardware testing](hardware-testing.md)
+
 The JIDU6111 firmware supplies native Linux and Qualcomm diagnostic interfaces for the independent Nicx Router Monitor repository. Both radio profiles use one Linux configuration; the WCSS-off device tree changes radio availability and reserved memory, not the accounting policy. No monitor daemon, automatic advanced diagnostic activation, flash logging or additional process hierarchy is introduced here.
 
 ## Configuration and decisions

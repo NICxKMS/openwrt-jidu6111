@@ -1,5 +1,7 @@
 # Maintained optional supplements
 
+For ordinary package installation, see the [user guide](user/packages.md). This reference is for preparing and qualifying supplemental feeds and operating the optional services.
+
 This repository is the source of truth for the maintained firmware and optional
 recipes. Firmware releases are immutable. An optional package build must target
 the exact selected managed release, not the current main commit or a rolling
@@ -67,6 +69,8 @@ unreconciled same-version candidates or substitute one on the basis of a
 filename. Test qualification is not proof of installed byte identity or of
 hardware behavior.
 
+### AdGuard Home
+
 AdGuard Home is optional: keep dnsmasq DHCP and local-name handling, validate
 actual IPv4/IPv6 resolver bindings and advertised DNS, and avoid listener
 conflicts. The opt-in persistent filter cache uses RAM staging with bounded
@@ -83,46 +87,14 @@ into public Git. Rate limits and IPv4/IPv6 subnet grouping are operator
 settings; a per-address IPv4 limit and shared /64 IPv6 bucket are different.
 Validate them against the actual LAN rather than changing network prefixes.
 
-DNS enforcement is a separate opt-in operation, not a DNS server. The helper
-manages existing named UCI firewall rules only; it does not provision new
-rules. It redirects conventional LAN DNS and rejects external standard
-encrypted DNS port 853 when the operator has provisioned the appropriate
-rules. DoH/VPN bypass and strict Private DNS failures remain possible.
-Use `dns-enforcement status` and `dns-enforcement check` for diagnostics.
-Emergency `dns-enforcement off` does not require a working resolver. If
-reload fails, inspect actual UCI/loaded rules and retry; disabling must not
-automatically re-enable enforcement. Manual LuCI fallback: disable all three
-named rules and apply firewall changes. Do not change router upstream DNS
-or flush global connection tracking. Before firmware upgrades, disable
-enforcement if the resolver might be absent. Reinstall and validate the
-matching signed resolver before enabling it again. Follow the helper guide
-for scoped transactions and concurrent-writer limitations.
+### DNS enforcement
 
-For an explicitly authorized installation or recovery, copy the reviewed
-helper to `/usr/sbin/dns-enforcement` with executable permissions and keep
-its operator guide on the router. Preserve both files and the native firewall
-configuration in the upgrade backup. The existing helper recognizes these
-named UCI sections (not anonymous rules with similar display names):
+DNS enforcement is optional and separate from the resolver. Use the [operator guide](../scripts/router/README.md) for rule provisioning, activation, limitations and emergency recovery. Before upgrades that may remove the resolver, disable enforcement and verify a working rollback path.
 
-| Section ID | UCI type | Name | Required settings |
-| --- | --- | --- | --- |
-| dns_enforce_v4 | redirect | DNS enforcement IPv4 | src=lan, family=ipv4, proto=tcp udp, src_dport=53, dest_ip=actual local IPv4 resolver, dest_port=53, target=DNAT, reflection=0 |
-| dns_enforce_v6 | redirect | DNS enforcement IPv6 | src=lan, family=ipv6, proto=tcp udp, src_dport=53, dest_ip=actual local IPv6 resolver, dest_port=53, target=DNAT, reflection=0 |
-| dns_enforce_853 | rule | DNS enforcement encrypted | src=lan, dest=wan, family=any, proto=tcp udp, dest_port=853, target=REJECT |
 
-Provision all three disabled initially; the helper deliberately does not
-create rules or accept additional match options. Use the actual local
-resolver addresses (not example addresses or a loopback destination).
-Check that the LAN and WAN zone names match this contract before using the
-helper. Never overwrite unrelated UCI sections. Save/apply and verify with
-the normal firewall tools, then use the helper's on command only after
-both resolver addresses are healthy. The Port Forwards and Traffic Rules
-pages in LuCI expose the underlying rules for manual recovery. For existing
-installations, compare and preserve the current configuration rather than
-recreating it blindly. Keep a wired recovery path; no router action is
-implied by this source documentation.
+### CAKE autorate
 
-CAKE autorate: first verify ordinary fixed-rate SQM, actual WAN/IFB mapping
+First verify ordinary fixed-rate SQM, actual WAN/IFB mapping
 and offload interaction. Use one controller, opt in explicitly, and preserve
 the primary config and UCI activation flag. Stop the controller before manual
 SQM restarts; verify fixed-rate shaping after stopping. Restore the known-good
@@ -139,7 +111,9 @@ guarantee plan-change tracking. Select overhead, MPU, latency thresholds
 and rates from measured link behavior. Do not change WAN or LAN prefixes
 to configure autorate.
 
-Vantage: preserve existing theme/dashboard settings, confirm intended
+### Vantage
+
+Preserve existing theme/dashboard settings, confirm intended
 dependencies, test the dashboard and traffic view. Do not add unrelated
 tiles or an upstream repository. Remove old third-party feed references only
 in a separately authorized migration after the replacement is verified.
