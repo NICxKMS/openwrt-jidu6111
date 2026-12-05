@@ -1,4 +1,4 @@
-# AdGuard Home 1.0.1-r1 (opt-in supplement)
+# AdGuard Home 1.0.1-r2 (opt-in supplement)
 
 This maintained native recipe updates the OpenWrt AdGuard Home packaging to
 upstream v1.0.1 (commit `7a5e3850720d4479be09824b5663c08bcb0e897d`). Source and
@@ -24,6 +24,13 @@ enforcement. The unconfigured web setup remains loopback-only. An existing confi
 without a named web user and bcrypt password hash is refused before listeners
 start. Preserve the existing YAML and repair it offline; do not delete it
 to force setup or silently disable authentication.
+
+The UCI `memlimit` is a canonical decimal MiB integer (1–4096), or zero
+to leave GOMEMLIMIT unset. The upper bound guards invalid configuration,
+not RSS. Convert legacy byte values explicitly before enabling (134217728
+bytes = 128 MiB). Invalid or oversized values are refused; the conffile
+is never automatically rewritten. Restore the matching saved configuration
+when rolling back to a byte-based version.
 
 The init script accepts the dedicated /etc/adguardhome config directory and
 a dedicated mode-0700 service-owned absolute RAM work directory under /tmp (the normal
@@ -64,6 +71,27 @@ not rewrite the list bytes, but successful unchanged checks update its
 mtime to preserve the refresh schedule across reboot. This is a small
 metadata write, not zero NAND writes. The configured update interval is
 unchanged.
+
+## Downstream Go optimizations
+
+The recipe prepares checksum-pinned golibs, dnsproxy and urlfilter modules in
+the generated Go workspace; it never edits the shared module cache. The
+ordered manifest binds official module checksums and every patch digest.
+The existing patch catalog records upstream provenance and dependencies.
+The compact shortcut index includes the host-index sizing correction; do
+not additionally apply PR54 or PR59. The local window-order adaptation
+preserves the pinned release's matching order. The parsed-rule cache is
+bounded to 16,384 entries per storage. The full experimental engine is not
+selected. The rebuild lifecycle backport deliberately excludes the upstream
+fingerprint and forced-GC policy changes. Existing staging, subscription
+identity, persistence, and DNS recovery behavior remain in place.
+
+Build using the exact SDK and qualification workflow. Verify the generated
+module replacements and binary build metadata; a local replacement has no
+upstream module sum in the binary, so the recipe tree and manifest are part
+of its provenance. The preparation helper verifies the module checksums
+before patching. Any patch or module change requires a new package release
+and fresh qualification.
 
 ## Neighbor identity (optional)
 

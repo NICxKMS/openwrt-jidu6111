@@ -1,0 +1,357 @@
+diff --git a/filterlist/rulestorage.go b/filterlist/rulestorage.go
+index d4cad1d80a3a60b982d2e3d837594237e7f24010..c9adfdbeea9619851e26d827f2afcde553eb991c 100644
+--- a/filterlist/rulestorage.go
++++ b/filterlist/rulestorage.go
+@@ -4,6 +4,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/AdguardTeam/golibs/errors"
+ 	"github.com/AdguardTeam/golibs/logutil/slogutil"
+@@ -11,6 +12,154 @@ import (
+ 	"github.com/c2h5oh/datasize"
+ )
+ 
++// DefaultRuleCacheSize is the default maximum number of parsed rules retained
++// in [RuleStorage.cache].  Bounding the cache prevents unbounded heap growth
++// over long uptimes while keeping hot rules in memory.
++const DefaultRuleCacheSize = 16384
++
++const (
++	// ruleCacheWays is the associativity of each set in [ruleCache].
++	ruleCacheWays    = 8
++	ruleCacheWayMask = ruleCacheWays - 1
++
++	// maxRuleCacheSets caps the number of 8-way sets to prevent int overflow on
++	// 32-bit platforms (1<<20 sets = 8,388,608 entries).
++	maxRuleCacheSets = 1 << 20
++
++	ruleCacheHashMul1 = uint64(0x9e3779b97f4a7c15)
++	ruleCacheHashMul2 = uint64(0xbf58476d1ce4e5b9)
++)
++
++// ruleCacheSet is an 8-way set-associative CLOCK cache set with its own lock
++// so concurrent lookups across different sets do not contend.
++type ruleCacheSet struct {
++	ids     [ruleCacheWays]StorageID
++	rules   [ruleCacheWays]rules.Rule
++	visited [ruleCacheWays]atomic.Bool
++	mu      sync.RWMutex
++	hand    uint8
++}
++
++// ruleCache is a bounded, concurrency-safe 8-way set-associative CLOCK cache
++// mapping [StorageID] to parsed [rules.Rule] values without a Go map.
++type ruleCache struct {
++	sets     atomic.Pointer[[]ruleCacheSet]
++	initOnce sync.Once
++	mask     uint64
++	numSets  int
++}
++
++// newRuleCache creates a bounded 8-way set-associative rule cache sized to at
++// least capacity entries (rounded up to a power-of-2 number of 8-way sets).
++// Returns nil if capacity <= 0.
++func newRuleCache(capacity int) (c *ruleCache) {
++	if capacity <= 0 {
++		return nil
++	}
++
++	numSets := 1
++	for numSets < maxRuleCacheSets && numSets*ruleCacheWays < capacity {
++		numSets <<= 1
++	}
++
++	// #nosec G115 -- numSets is a positive power of two >= 1.
++	return &ruleCache{
++		mask:    uint64(numSets - 1),
++		numSets: numSets,
++	}
++}
++
++func (c *ruleCache) ensureSets() (sets []ruleCacheSet) {
++	if ptr := c.sets.Load(); ptr != nil {
++		return *ptr
++	}
++
++	c.initOnce.Do(func() {
++		s := make([]ruleCacheSet, c.numSets)
++		c.sets.Store(&s)
++	})
++
++	return *c.sets.Load()
++}
++
++func hashStorageID(id StorageID) (h uint64) {
++	// #nosec G115 -- Mixing bits of non-negative ruleIdx for hash distribution.
++	h = uint64(id.listID)*ruleCacheHashMul1 ^ uint64(id.ruleIdx)*ruleCacheHashMul2
++	h ^= h >> 33
++
++	return h
++}
++
++// load returns the cached rule for id, if present.
++func (c *ruleCache) load(id StorageID) (r rules.Rule, ok bool) {
++	ptr := c.sets.Load()
++	if ptr == nil {
++		return nil, false
++	}
++
++	set := &(*ptr)[hashStorageID(id)&c.mask]
++	set.mu.RLock()
++	for i := range ruleCacheWays {
++		if set.ids[i] == id && set.rules[i] != nil {
++			r = set.rules[i]
++			if !set.visited[i].Load() {
++				set.visited[i].Store(true)
++			}
++			set.mu.RUnlock()
++
++			return r, true
++		}
++	}
++	set.mu.RUnlock()
++
++	return nil, false
++}
++
++// store inserts r under id, evicting an unvisited entry in its set if full.
++func (c *ruleCache) store(id StorageID, r rules.Rule) {
++	sets := c.ensureSets()
++	set := &sets[hashStorageID(id)&c.mask]
++
++	set.mu.Lock()
++	emptyIdx := -1
++	for i := range ruleCacheWays {
++		if set.rules[i] == nil {
++			if emptyIdx < 0 {
++				emptyIdx = i
++			}
++
++			continue
++		}
++
++		if set.ids[i] == id {
++			set.rules[i] = r
++			set.visited[i].Store(true)
++			set.mu.Unlock()
++
++			return
++		}
++	}
++
++	if emptyIdx >= 0 {
++		set.ids[emptyIdx] = id
++		set.rules[emptyIdx] = r
++		set.visited[emptyIdx].Store(true)
++		set.mu.Unlock()
++
++		return
++	}
++
++	for set.visited[set.hand].Swap(false) {
++		set.hand = (set.hand + 1) & ruleCacheWayMask
++	}
++
++	set.ids[set.hand] = id
++	set.rules[set.hand] = r
++	set.visited[set.hand].Store(true)
++	set.hand = (set.hand + 1) & ruleCacheWayMask
++	set.mu.Unlock()
++}
++
+ // RuleStorage is an abstraction that combines several rule lists.  It can be
+ // scanned using a [RuleStorageScanner], and also it allows retrieving rules by
+ // its index.
+@@ -23,11 +172,8 @@ import (
+ // [RuleStorage.RetrieveRule]) only when there's a chance that it's needed.
+ type RuleStorage struct {
+ 	// cache with the rules which were retrieved.  The key is the storage index
+-	// and the value is the rule.  cache can be nil only in tests.
+-	//
+-	// TODO(a.garipov):  Use a type-generic map when one is added and is as
+-	// performant.
+-	cache *sync.Map
++	// and the value is the rule.  cache is nil when caching is disabled.
++	cache *ruleCache
+ 
+ 	// listIdxByListID is the index of lists by their indexes in
+ 	// [RuleStorage.lists].
+@@ -41,9 +187,31 @@ type RuleStorage struct {
+ 	sizeEst datasize.ByteSize
+ }
+ 
++// RuleStorageConfig is the configuration for [NewRuleStorageWithConfig].
++type RuleStorageConfig struct {
++	// Lists is the slice of rule lists managed by the storage.
++	Lists []Interface
++
++	// CacheSize is the approximate maximum number of parsed rules retained in
++	// the internal 8-way set-associative CLOCK cache (rounded up to a
++	// power-of-2 number of 8-way sets, capped at 8,388,608 entries).  Zero uses
++	// [DefaultRuleCacheSize]; a negative value disables caching.
++	CacheSize int
++}
++
+ // NewRuleStorage creates a new instance of the [*RuleStorage] and validates the
+ // list of rules specified.
+ func NewRuleStorage(lists []Interface) (s *RuleStorage, err error) {
++	return NewRuleStorageWithConfig(&RuleStorageConfig{
++		Lists:     lists,
++		CacheSize: DefaultRuleCacheSize,
++	})
++}
++
++// NewRuleStorageWithConfig creates a new [*RuleStorage] from conf.  conf must
++// not be nil.
++func NewRuleStorageWithConfig(conf *RuleStorageConfig) (s *RuleStorage, err error) {
++	lists := conf.Lists
+ 	var sizeEst datasize.ByteSize
+ 	index := make(map[rules.ListID]uint64, len(lists))
+ 	for i, l := range lists {
+@@ -57,8 +225,13 @@ func NewRuleStorage(lists []Interface) (s *RuleStorage, err error) {
+ 		sizeEst += l.SizeEstimate()
+ 	}
+ 
++	cacheSize := conf.CacheSize
++	if cacheSize == 0 {
++		cacheSize = DefaultRuleCacheSize
++	}
++
+ 	return &RuleStorage{
+-		cache:           &sync.Map{},
++		cache:           newRuleCache(cacheSize),
+ 		listIdxByListID: index,
+ 		lists:           lists,
+ 		sizeEst:         sizeEst,
+@@ -83,9 +256,10 @@ func (s *RuleStorage) NewRuleStorageScanner() (sc *RuleStorageScanner) {
+ // ID as received from the scanner.
+ func (s *RuleStorage) RetrieveRule(id StorageID) (r rules.Rule, err error) {
+ 	if s.cache != nil {
+-		ruleVal, ok := s.cache.Load(id)
++		var ok bool
++		r, ok = s.cache.load(id)
+ 		if ok {
+-			return ruleVal.(rules.Rule), nil
++			return r, nil
+ 		}
+ 	}
+ 
+@@ -96,8 +270,8 @@ func (s *RuleStorage) RetrieveRule(id StorageID) (r rules.Rule, err error) {
+ 
+ 	list := s.lists[listIdx]
+ 	r, err = list.RetrieveRule(id.ruleIdx)
+-	if r != nil && s.cache != nil {
+-		s.cache.Store(id, r)
++	if err == nil && r != nil && s.cache != nil {
++		s.cache.store(id, r)
+ 	}
+ 
+ 	return r, err
+diff --git a/filterlist/rulestorage_test.go b/filterlist/rulestorage_test.go
+index 4b6ee5d926ac20f703738d3d2513480ccf3a301b..8f147267c09d0b3d31ca40cd37befb027f05648c 100644
+--- a/filterlist/rulestorage_test.go
++++ b/filterlist/rulestorage_test.go
+@@ -1,6 +1,7 @@
+ package filterlist_test
+ 
+ import (
++	"sync"
+ 	"testing"
+ 
+ 	"github.com/AdguardTeam/golibs/testutil"
+@@ -117,6 +118,92 @@ func TestRuleStorage_invalid(t *testing.T) {
+ 	testutil.AssertErrorMsg(t, `at index 1: id: duplicated value: 1`, err)
+ }
+ 
++func TestRuleStorage_boundedCache(t *testing.T) {
++	t.Parallel()
++
++	// Build a list with more rules than the configured cache size to exercise
++	// 8-way set-associative CLOCK eviction and concurrent retrieval under -race.
++	const numRules = 2000
++	var b []byte
++	for i := range numRules {
++		b = append(b, "||domain"...)
++		b = append(b, byte('a'+i%26), byte('a'+(i/26)%26), byte('a'+(i/676)%26))
++		b = append(b, ".example^\n"...)
++	}
++
++	l := filterlist.NewBytes(&filterlist.BytesConfig{
++		RulesText: b,
++		ID:        uftest.ListID1,
++	})
++	storage, err := filterlist.NewRuleStorageWithConfig(&filterlist.RuleStorageConfig{
++		Lists:     []filterlist.Interface{l},
++		CacheSize: 256,
++	})
++	require.NoError(t, err)
++
++	var ids []filterlist.StorageID
++	var wantText []string
++	sc := storage.NewRuleStorageScanner()
++	for sc.Scan() {
++		r, id := sc.Rule()
++		ids = append(ids, id)
++		wantText = append(wantText, r.Text())
++	}
++	require.Len(t, ids, numRules)
++
++	// Retrieve every rule concurrently across multiple goroutines to exercise
++	// CLOCK eviction and concurrent load/store under -race, verifying exact
++	// rule identity (zero false positives).
++	var wg sync.WaitGroup
++	for g := range 4 {
++		wg.Add(1)
++		go func(offset int) {
++			defer wg.Done()
++
++			for i := range len(ids) {
++				idx := (i + offset*500) % len(ids)
++				r, retrieveErr := storage.RetrieveRule(ids[idx])
++				if assert.NoError(t, retrieveErr) && assert.NotNil(t, r) {
++					assert.Equal(t, wantText[idx], r.Text())
++				}
++			}
++		}(g)
++	}
++	wg.Wait()
++
++	// Zero StorageID (listID=0, ruleIdx=0) must not collide with empty slots.
++	zeroList := filterlist.NewString(&filterlist.StringConfig{
++		RulesText: "||zero.example^\n",
++		ID:        rules.ListID(0),
++	})
++	zeroStorage, err := filterlist.NewRuleStorageWithConfig(&filterlist.RuleStorageConfig{
++		Lists:     []filterlist.Interface{zeroList},
++		CacheSize: 0, // default size
++	})
++	require.NoError(t, err)
++	zeroID := filterlist.NewStorageID(rules.ListID(0), 0)
++	r, err := zeroStorage.RetrieveRule(zeroID)
++	require.NoError(t, err)
++	require.NotNil(t, r)
++	assert.Equal(t, "||zero.example^", r.Text())
++	// Second retrieval exercises cache hit on StorageID{0, 0}.
++	r, err = zeroStorage.RetrieveRule(zeroID)
++	require.NoError(t, err)
++	require.NotNil(t, r)
++	assert.Equal(t, "||zero.example^", r.Text())
++
++	// Negative CacheSize disables caching while still retrieving rules cleanly.
++	noCache, err := filterlist.NewRuleStorageWithConfig(&filterlist.RuleStorageConfig{
++		Lists:     []filterlist.Interface{l},
++		CacheSize: -1,
++	})
++	require.NoError(t, err)
++	r, err = noCache.RetrieveRule(ids[0])
++	require.NoError(t, err)
++	require.NotNil(t, r)
++	assert.Equal(t, wantText[0], r.Text())
++}
++
+ func BenchmarkStorage_RetrieveRule(b *testing.B) {
+ 	l1 := filterlist.NewString(&filterlist.StringConfig{
+ 		RulesText: testRuleText,

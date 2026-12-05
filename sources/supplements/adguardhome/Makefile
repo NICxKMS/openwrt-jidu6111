@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adguardhome
 PKG_VERSION:=1.0.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/AdguardTeam/AdGuardHome/tar.gz/v$(PKG_VERSION)?
@@ -67,6 +67,23 @@ define Build/Prepare
 	$(call Build/Prepare/Default)
 
 	gzip -dc $(DL_DIR)/$(FRONTEND_DEST) | $(HOST_TAR) -C $(PKG_BUILD_DIR)/ $(TAR_OPTIONS)
+endef
+
+# Prepare local module replacements after the pinned Go configure helper has
+# copied the source.  Only the generated Go workspace is disposable.
+define Build/Configure
+	test -n "$(PKG_BUILD_DIR)" && test "$(GO_PKG_BUILD_DIR)" = "$(PKG_BUILD_DIR)/.go_work/build"
+	rm -rf -- "$(GO_PKG_BUILD_DIR)"
+	$(call GoPackage/Build/Configure)
+	$(GO_BIN_PATH) python3 "$(CURDIR)/prepare-dependencies.py" \
+		"$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)" \
+		--proxy "file://$(GO_MOD_CACHE_DIR)/cache/download,https://proxy.golang.org"
+	cd "$(GO_PKG_BUILD_DIR)" && $(GO_BIN_PATH) GOENV=off GOTOOLCHAIN=local GOWORK=off \
+		go work init "./src/$(GO_PKG)"
+endef
+
+define Build/Compile
+	GOWORK="$(GO_PKG_BUILD_DIR)/go.work" $(call GoPackage/Build/Compile)
 endef
 
 define Package/adguardhome/install
