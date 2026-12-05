@@ -117,6 +117,7 @@ Each row links to the exact repository patch. The catalog includes all **45 inve
 | [960-agh-pr8512-retry-backoff.patch](../sources/supplements/adguardhome/patches/960-agh-pr8512-retry-backoff.patch) | Cap retry interval. |
 | [970-agh-pr8517-custom-rule-lock.patch](../sources/supplements/adguardhome/patches/970-agh-pr8517-custom-rule-lock.patch) | Serialize custom-rule updates. |
 | [980-agh-pr8498-rebuild-lifecycle.patch](../sources/supplements/adguardhome/patches/980-agh-pr8498-rebuild-lifecycle.patch) | Serialize rebuild and close; release unpublished storage on failure. |
+| [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
 
 ## Main OpenWrt overlay
 

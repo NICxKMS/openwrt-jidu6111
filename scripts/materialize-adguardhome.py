@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Create a separate recipe snapshot for an AdGuard Home engine profile."""
+import argparse
+from pathlib import Path
+import shutil
+import tempfile
+
+SOURCE = Path(__file__).resolve().parents[1] / "sources/supplements/adguardhome"
+PROFILES = ("optimized", "experimental")
+
+
+def materialize(profile, output):
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown profile: {profile}")
+    output = Path(output).absolute()
+    parent = output.parent.resolve(strict=True)
+    output = parent / output.name
+    if output.exists() or output.is_symlink() or output.is_relative_to(SOURCE):
+        raise ValueError("Use a new recipe destination outside the source recipe")
+    with tempfile.TemporaryDirectory(prefix=".agh-profile-", dir=parent) as scratch:
+        staged = Path(scratch) / "recipe"
+        shutil.copytree(SOURCE, staged, ignore=shutil.ignore_patterns("__pycache__", ".git"), symlinks=True)
+        if any(p.is_symlink() for p in staged.rglob("*")):
+            raise ValueError("Recipe must not contain symlinks")
+        (staged / "engine-profile").write_text(profile + "\n")
+        if output.exists() or output.is_symlink():
+            raise ValueError("Recipe destination already exists")
+        staged.rename(output)
+    return output
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    print(materialize(args.profile, args.output))

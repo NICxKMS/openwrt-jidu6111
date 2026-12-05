@@ -1,4 +1,4 @@
-# AdGuard Home 1.0.1-r2 (opt-in supplement)
+# AdGuard Home 1.0.1 (opt-in supplement)
 
 This maintained native recipe updates the OpenWrt AdGuard Home packaging to
 upstream v1.0.1 (commit `7a5e3850720d4479be09824b5663c08bcb0e897d`). Source and
@@ -81,8 +81,10 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The full experimental engine is not
-selected. The rebuild lifecycle backport deliberately excludes the upstream
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1-r3. The experimental profile is
+1.0.1-r4 and selects the complete pinned urlfilter revision 909f167 instead
+of the optimized urlfilter series. All common application, golibs and
+dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
 identity, persistence, and DNS recovery behavior remain in place.
 
@@ -92,6 +94,30 @@ upstream module sum in the binary, so the recipe tree and manifest are part
 of its provenance. The preparation helper verifies the module checksums
 before patching. Any patch or module change requires a new package release
 and fresh qualification.
+
+### Build both profiles
+
+From the firmware repository, create separate recipe snapshots in a private
+directory using the same pinned firmware SDK:
+
+```sh
+python3 -B scripts/materialize-adguardhome.py optimized /private/agh-optimized
+python3 -B scripts/materialize-adguardhome.py experimental /private/agh-experimental
+```
+
+Run the existing exact-SDK package builder once for each snapshot, with its
+own output directory and test-only key. Both packages have the name
+`adguardhome`, but distinct APK versions and recipe digests. The installed
+profile marker is `/usr/share/adguardhome/engine-profile`. Preserve both
+qualified artifacts for explicit package-level switching. Never combine the
+experimental and optimized APKs in one automatic update feed; the solver
+would prefer r4. A switch back to r3 is an intentional downgrade and must
+follow the existing recovery and configuration backup procedure. No hot
+switching or second daemon is required.
+
+The experimental branch has known rule-attribution differences and remains
+test-only until independently qualified. Do not assume shared fixes remove
+these differences.
 
 ## Neighbor identity (optional)
 

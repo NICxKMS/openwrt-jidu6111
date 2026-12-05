@@ -146,3 +146,37 @@ class DependencyPreparationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prepare()
         self.assert_clean()
+
+    def test_experimental_selects_only_experimental_and_common_patches(self):
+        (self.recipe / 'engine-profile').write_text('experimental\n')
+        first = self.manifest['modules'][0]['patches'][0]
+        first['profiles'] = ['optimized']
+        alt = self.patchdir / '020-experimental.patch'
+        alt.write_text(self.diff.read_text().replace('return "new"', 'return "experimental"'))
+        self.manifest['modules'][0]['patches'].append({
+            'id': 'experimental', 'path': alt.name, 'profiles': ['experimental'],
+            'sha256': hashlib.sha256(alt.read_bytes()).hexdigest()})
+        self.save()
+        self.prepare()
+        self.assertEqual(subprocess.check_output(['go', 'run', '-mod=readonly', '.'],
+                         cwd=self.app, env=self.goenv, text=True), 'experimental')
+
+    def test_inactive_dependency_is_rejected(self):
+        (self.recipe / 'engine-profile').write_text('experimental\n')
+        first = self.manifest['modules'][0]['patches'][0]
+        first['profiles'] = ['optimized']
+        alt = self.patchdir / '020-experimental.patch'
+        alt.write_text(self.diff.read_text())
+        self.manifest['modules'][0]['patches'].append({
+            'id': 'experimental', 'path': alt.name, 'profiles': ['experimental'],
+            'depends_on': ['fixture'], 'sha256': hashlib.sha256(alt.read_bytes()).hexdigest()})
+        self.save()
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.assert_clean()
+
+    def test_unknown_profile_is_rejected(self):
+        (self.recipe / 'engine-profile').write_text('unknown\n')
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.assert_clean()

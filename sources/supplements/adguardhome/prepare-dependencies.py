@@ -48,9 +48,14 @@ def _prepare(app, recipe, proxy):
     env = dict(os.environ, GOENV='off', GOWORK='off', GOTOOLCHAIN='local',
                GOFLAGS='', GONOPROXY='none', GOPROXY=proxy)
     patch_root = recipe / 'dependency-patches'
+    marker = recipe / 'engine-profile'
+    profile = marker.read_text().strip() if marker.exists() else 'optimized'
+    if profile not in ('optimized', 'experimental'):
+        raise ValueError(f'Unknown engine profile: {profile}')
     modules = json.loads((patch_root / 'manifest.json').read_text())['modules']
     seen_modules, seen_patches, seen_paths = set(), set(), set()
     patch_bytes = {}
+    selected_ids = set()
     for m in modules:
         name, version = m['module'], m['version']
         short = name.rsplit('/', 1)[-1]
@@ -60,7 +65,11 @@ def _prepare(app, recipe, proxy):
         for suffix, key in (('', 'sum'), ('/go.mod', 'mod_sum')):
             if f'{name} {version}{suffix} {m[key]}' not in sums:
                 raise ValueError(f'Pinned application checksum missing: {name}@{version}{suffix}')
+        selected = []
         for p in m['patches']:
+            profiles = p.get('profiles', ['optimized', 'experimental'])
+            if not profiles or not set(profiles).issubset({'optimized', 'experimental'}):
+                raise ValueError('Invalid patch profiles')
             rel = Path(p['path'])
             if rel.parent != Path('.') or rel.suffix != '.patch' or rel in seen_paths:
                 raise ValueError(f'Invalid or duplicate patch path: {rel}')
@@ -74,7 +83,15 @@ def _prepare(app, recipe, proxy):
                 raise ValueError(f'Invalid patch order: {p["id"]}')
             seen_patches.add(p['id'])
             seen_paths.add(rel)
-            patch_bytes[p['id']] = data
+            if profile in profiles:
+                if not set(p.get('depends_on', [])).issubset(selected_ids):
+                    raise ValueError(f'Inactive patch dependency: {p["id"]}')
+                selected_ids.add(p['id'])
+                selected.append(p)
+                patch_bytes[p['id']] = data
+        if not selected:
+            raise ValueError(f'No patches selected for {name} ({profile})')
+        m['patches'] = selected
     if seen_paths != {p.relative_to(patch_root) for p in patch_root.glob('*.patch')}:
         raise ValueError('Dependency patch inventory is incomplete')
     with tempfile.TemporaryDirectory(prefix='agh-deps-') as tmp:
@@ -146,7 +163,7 @@ def _prepare(app, recipe, proxy):
             elif staging.exists():
                 shutil.rmtree(staging)
             raise
-    print(f'Prepared {len(modules)} checksum-verified modules in {output}')
+    print(f'Prepared {len(modules)} checksum-verified modules ({profile}) in {output}')
 
 
 if __name__ == '__main__':

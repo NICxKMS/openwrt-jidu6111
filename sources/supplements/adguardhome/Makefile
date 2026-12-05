@@ -4,7 +4,14 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adguardhome
 PKG_VERSION:=1.0.1
-PKG_RELEASE:=2
+AGH_ENGINE_PROFILE:=$(strip $(shell cat "$(CURDIR)/engine-profile"))
+ifeq ($(AGH_ENGINE_PROFILE),optimized)
+  PKG_RELEASE:=3
+else ifeq ($(AGH_ENGINE_PROFILE),experimental)
+  PKG_RELEASE:=4
+else
+  $(error Invalid AdGuard Home engine-profile)
+endif
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/AdguardTeam/AdGuardHome/tar.gz/v$(PKG_VERSION)?
@@ -26,6 +33,8 @@ PKG_BUILD_FLAGS:=no-mips16
 
 GO_PKG:=github.com/AdguardTeam/AdGuardHome
 GO_PKG_BUILD_PKG:=github.com/AdguardTeam/AdGuardHome
+# Preserve the assets embedded by Go; the default helper copies code only.
+GO_PKG_INSTALL_EXTRA:=^\./build/ ^\./internal/filtering/safesearch/rules/
 
 AGH_VERSION_PKG:=github.com/AdguardTeam/AdGuardHome/internal/version
 GO_PKG_LDFLAGS_X:=$(AGH_VERSION_PKG).channel=release \
@@ -75,6 +84,8 @@ define Build/Configure
 	test -n "$(PKG_BUILD_DIR)" && test "$(GO_PKG_BUILD_DIR)" = "$(PKG_BUILD_DIR)/.go_work/build"
 	rm -rf -- "$(GO_PKG_BUILD_DIR)"
 	$(call GoPackage/Build/Configure)
+	test -d "$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)/build/static"
+	test -f "$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)/internal/filtering/safesearch/rules/google.txt"
 	$(GO_BIN_PATH) python3 "$(CURDIR)/prepare-dependencies.py" \
 		"$(GO_PKG_BUILD_DIR)/src/$(GO_PKG)" \
 		--proxy "file://$(GO_MOD_CACHE_DIR)/cache/download,https://proxy.golang.org"
@@ -88,6 +99,8 @@ endef
 
 define Package/adguardhome/install
 	$(call GoPackage/Package/Install/Bin,$(1))
+	$(INSTALL_DIR) $(1)/usr/share/adguardhome
+	$(INSTALL_DATA) ./engine-profile $(1)/usr/share/adguardhome/engine-profile
 	$(INSTALL_DIR) $(1)/etc/capabilities
 	$(INSTALL_CONF) ./files/adguardhome.json $(1)/etc/capabilities/adguardhome.json
 
