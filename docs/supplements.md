@@ -166,7 +166,7 @@ merges, publication and live migration require their applicable approvals.
 Run the repository test suite and patch catalog checks. Supplemental source
 changes retain conservative full CI classification. Validate exact native
 SDK compilation and combined dependency closure, including all base package
-versions, before trusted signing. Requalify affected inputs when the builder, recipe or SDK changes; reuse historical receipts only when their applicability to the exact inputs is verified.
+versions, before trusted signing. Requalify affected inputs when the builder, recipe or SDK changes. Verify the current builder provenance separately; unchanged payload evidence may be reused only with documented applicability to the exact inputs. Historical receipts retain their original source and digests; do not relabel them as current qualification.
 Green CI and test-key qualification do not prove runtime acceptance, flash safety, byte reproducibility or recovery
 identity. Record authorized hardware results separately for the exact tested
 versions, including reboot/upgrade, DNS recovery and both address families.
