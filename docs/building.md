@@ -72,7 +72,7 @@ The build-space guard checks free space and available inodes during compilation.
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
 
-Measured WSL validation on 2026-11-30 (eight jobs, shared download cache): the initial efficient observability build took 32m 17.77s, while a descendant containing only host-side tooling and documentation changes took 1m 45.86s using the same retained native workspace. The latter included new images, a signed feed, and an archived SDK; the resolved kernel configuration and base package inventories were identical and independently verified. This demonstrates compatible incremental reuse, not a cold-build speedup or a guarantee for kernel/recipe changes. The reported GNU time maximum RSS is per-process/child maximum, not total parallel-build RAM. Eight jobs remains the standard build setting.
+Incremental reuse depends on the effective source, configuration and retained build state. Compare cold and warm builds separately; record cache state, jobs, wall time, aggregate memory and disk use. GNU time maximum RSS is not aggregate parallel-build memory.
 
 GitHub CI classifies changes conservatively as documentation, host tooling, configuration or full patch preparation. All classes run repository tests and syntax checks. Known host-only changes also run native image-tool tests without re-preparing firmware sources. Configuration changes verify both profiles, package selection and the official compiler. Unknown paths, deletions and renames receive full native preparation. The required PR/push gate fails if an expected job is skipped or fails.
 
@@ -105,7 +105,7 @@ For a failure, inspect the first actionable diagnostic and retry with fewer jobs
 make build JOBS=1 V=s
 ```
 
-The same `V=s` override works with `make build-firmware` and `make package` (including channel-specific SDK builds); direct script calls accept `--verbosity s`. Without an override all three use warning mode. Do not enable persistent per-package logs.
+`V=s` also works with `make build-firmware` and `make package`, including channel-specific SDK builds. Their direct script entrypoints accept `--verbosity s`. The default is warning mode; do not enable persistent per-package logs.
 
 Keep the configuration, source commit, compiler identity, complete error context and disk/memory observations with bug reports. A successful build does not prove hardware functionality or reproducibility across independent builds.
 

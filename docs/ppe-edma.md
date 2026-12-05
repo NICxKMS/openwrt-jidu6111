@@ -1,6 +1,6 @@
 # Qualcomm PPE and EDMA counters
 
-Authority: the pinned Linux 6.18.65 tree under drivers/net/ethernet/qualcomm/ppe, specifically ppe_debugfs.c, ppe_regs.h, edma_debugfs.c, edma.h, edma_rx.h, edma_tx.h, edma_ethtool.c, edma_port.c and ppe_port.c. Both JIDU6111 profiles retain the Ethernet PPE/EDMA device; WCSS-off disables the integrated radio, not Ethernet. Actual availability depends on driver initialization, debugfs mount, permissions and interface type. Samples are from the existing 6.18.60 router, not the candidate; the candidate source formatting was inspected separately. No new driver instrumentation is introduced.
+Authority: the pinned Linux 6.18.65 tree under drivers/net/ethernet/qualcomm/ppe, specifically ppe_debugfs.c, ppe_regs.h, edma_debugfs.c, edma.h, edma_rx.h, edma_tx.h, edma_ethtool.c, edma_port.c and ppe_port.c. Both JIDU6111 profiles retain the Ethernet PPE/EDMA device; WCSS-off disables the integrated radio, not Ethernet. Actual availability depends on driver initialization, debugfs mount, permissions and interface type. The fixtures were captured on Linux 6.18.60; the interface descriptions refer to the pinned 6.18.65 source. No new driver instrumentation is introduced.
 
 ## Prefer standard interface counters
 

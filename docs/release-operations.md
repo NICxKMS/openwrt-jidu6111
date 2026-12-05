@@ -52,7 +52,7 @@ Published candidates for this configuration must carry both the resolved Linux c
 
 The SDK is retained locally by build ID. Record known issues and actual hardware coverage in release notes.
 
-The authenticated operator stages the exact assets as a draft and requests the protected GitHub workflow. Review the locally verified artifact hashes, notes and qualification evidence before approving the protected environment. GitHub exposes draft releases only to tokens with push access, so the protected job checks the maintainer approval first, then independently verifies source ancestry, hashes, actual device trees, kernel and signed APKs/index before publication. Any failed verification prevents publication. The job verifies public downloads before completing publication. If draft staging is interrupted, retry with the same tag and bytes; if public verification fails, rerun with the same inputs after inspection. Changed bytes require an unused tag.
+The operator stages the exact assets as a draft and requests the protected workflow. Review hashes, notes and qualification evidence before approving the environment. Draft downloads require push access; the protected job checks maintainer approval, then independently verifies ancestry, hashes, device trees, kernel and signed APKs/index. Failed verification prevents publication; the workflow also verifies public downloads. After inspecting an interrupted staging or verification failure, retry with the same tag and bytes. Changed bytes require an unused tag.
 
 ## Hardware acceptance and Stable
 

@@ -9,23 +9,16 @@ and maintenance workflow.
 
 ## Source catalog
 
-After the corresponding source changes are integrated, the following paths
-are authoritative. If a path is missing in an older checkout, use the reviewed
-source revision that contains it; do not copy a recipe from an unknown build.
+These are the maintained recipes at the current source revision. The recipe version is not an assertion of publication or installation. Use the reviewed source revision and exact SDK for the intended release.
 
-| Optional component | Maintained source | Candidate version |
+| Optional component | Maintained source | Recipe version |
 | --- | --- | --- |
-| AdGuard Home | `sources/supplements/adguardhome/README.md` and native recipe | 1.0.1-r1 |
-| CAKE autorate | `sources/supplements/cake-autorate/README.md` and native recipe | 3.2.2-r2 |
-| Vantage core, theme, traffic, optional APS and Tailscale tiles | `sources/supplements/vantage/README.md` and pinned materializer | 1.3.0-r2 |
-| DNS enforcement operator helper | `scripts/router/README.md` and `scripts/router/dns-enforcement` | Source-revision managed |
+| AdGuard Home | [Native recipe and guide](../sources/supplements/adguardhome/README.md) | 1.0.1-r1 |
+| CAKE autorate | [Native recipe and guide](../sources/supplements/cake-autorate/README.md) | 3.2.2-r2 |
+| Vantage core, theme, traffic, optional APS and Tailscale tiles | [Pinned materializer and guide](../sources/supplements/vantage/README.md) | 1.3.0-r2 |
+| DNS enforcement operator helper | [Operator guide](../scripts/router/README.md) and [script](../scripts/router/dns-enforcement) | Source revision |
 
-The AdGuard supplemental patches use the existing patch catalog; they do not
-alter the pinned base feed recipe. Review upstream pins, licenses, recipe
-versions and local changes. Never reuse a package version for changed bytes.
-Vantage materialization is not installation. Choose only the packages needed;
-APS and Tailscale are not defaults. No permanent external feed or new trust
-key is necessary.
+The [patch catalog](patches.md) distinguishes supplemental AdGuard patches from the base feed recipe. Never reuse a package version for changed bytes. Select only needed Vantage packages; APS and Tailscale are optional. No permanent external feed or new signing trust is required.
 
 ## Exact SDK qualification and packaging
 
@@ -50,10 +43,10 @@ Use the actual managed channel/tag and a new output directory with an existing
 parent. For Vantage, first materialize the pinned recipes using its guide,
 then provide the explicit recipe and required `--dependency-recipe NAME=PATH`
 arguments. The qualification result contains test-key signed APKs/index and
-`qualification.json` only; it is not an installable feed. Never import the
+`qualification.json`, not an installable `firmware.json` receipt. Never import the
 test key into router trust, rename the receipt, or bypass verification.
 
-Only with separate authorization, repeat the exact reviewed build with
+Only with separate authorization, use the same reviewed inputs and rebuild with
 `--exact-base`, the authorized existing firmware-trusted private signing key
 instead of the test key, and no `--qualification-public-key`. This produces
 the normal `firmware.json` receipt. Retain builder and SDK digests, recipe
@@ -153,9 +146,7 @@ in a separately authorized migration after the replacement is verified.
 
 ## Private state and cleanup
 
-Use the existing XDG state root, normally
-`~/.local/state/jidu6111/supplements/<build-id>/<name>/<version>/`, for
-authorized installable outputs and exact recovery artifacts. Keep separate
+Keep authorized installable outputs and recovery artifacts in private state, for example under `~/.local/state/jidu6111/supplements/<build-id>/<name>/<version>/` (or the configured XDG state root). This is an operator convention, not an automatic builder destination. Keep separate
 private evidence for test-key outputs, recipe provenance and deployed package
 identities. Retain matching SDK archives, immutable firmware/recovery assets,
 shared downloads and required build roots. Store private signing keys in
@@ -175,8 +166,7 @@ merges, publication and live migration require their applicable approvals.
 Run the repository test suite and patch catalog checks. Supplemental source
 changes retain conservative full CI classification. Validate exact native
 SDK compilation and combined dependency closure, including all base package
-versions, before trusted signing. The source update to AdGuard Home 1.0.1 and the revised builder require fresh
-exact-SDK qualification; historical receipts are not proof for the new source.
+versions, before trusted signing. Requalify affected inputs when the builder, recipe or SDK changes; reuse historical receipts only when their applicability to the exact inputs is verified.
 Green CI and test-key qualification do not prove runtime acceptance, flash safety, byte reproducibility or recovery
 identity. Record authorized hardware results separately for the exact tested
 versions, including reboot/upgrade, DNS recovery and both address families.

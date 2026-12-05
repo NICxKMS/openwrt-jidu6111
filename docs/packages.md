@@ -27,7 +27,7 @@ make install-packages ROUTER=192.168.50.1
 
 Replace the address with your router's IP. The launcher reads firmware identity, selects the matching managed release (preferring Stable when it matches), verifies the assets and serves the feed privately through an SSH tunnel. It opens a local browser dashboard. Review dependency changes and confirm each operation. The installer does not rewrite the router's configured repositories.
 
-The browser workspace provides:
+The dashboard provides:
 
 | View | Purpose |
 | --- | --- |
@@ -41,11 +41,11 @@ The browser workspace provides:
 
 Select user-facing software rather than its libraries or service components. Supporting packages (including named dependencies and common internal package families) are hidden by default. Enable **Show supporting packages** to inspect them or explicitly queue a component when necessary. Useful standalone hardware drivers and diagnostics remain visible. The classification is a browsing heuristic, not an APK solver. Direct named references do not resolve virtual providers or version constraints. Installed package details distinguish APK world entries (which include firmware defaults) from packages not explicitly requested, when the world list is readable.
 
-APK resolves direct, transitive and shared dependencies once for the complete selection. Review separates requested changes from automatic dependency changes, with counts and full installed-size estimates for each. Already satisfied dependencies do not appear as new operations. A supporting package may also be intentionally requested through the advanced view; the installer does not automatically remove or alter those requests.
+APK resolves dependencies for the complete selection. Review separates requested and automatic changes, excluding already satisfied dependencies. The installed-size estimate is the full size of the affected packages, not the net storage change.
 
 Use the review action to inspect the APK simulation. The plan expires after five minutes and is checked again before execution. Duplicate submissions of an accepted plan return its recorded transaction within the session. Installation and update operations use the same transaction engine as the terminal installer. Close or refresh the browser without closing the running WSL installer if a transaction is active. The browser refreshes its installed inventory after every transaction, including immediately completed transactions, before admitting new changes. An uncertain result blocks further changes; when the APK exit status is unavailable, inspect the router and restart the installer only after confirming the package manager has stopped. A refreshed inventory alone cannot prove that an interrupted transaction finished safely.
 
-The transaction page retains up to 20 recent jobs for the running session and allows saving a receipt or the bounded APK log to a file. The displayed storage estimate sums full installed sizes and is not a net change estimate. External router package managers may still change state between native simulation and execution; do not run them concurrently.
+Activity retains up to 20 jobs for the session and can export a receipt or bounded APK log. Avoid concurrent external package operations; they can change state between simulation and execution.
 
 The installer uses native web modules, local assets and the Python standard library. For optional local browser regression testing with an existing Puppeteer installation, run:
 
@@ -91,7 +91,7 @@ python3 -B scripts/package_build.py build --channel development --jobs 8 \
 
 Invalid local recipe paths and existing output directories are rejected before SDK preparation. The signing key must match the selected release manifest before its build information and feed are downloaded. This example does not select or install a controller in firmware. Use the actual reviewed recipes and verify their declared dependencies, package versions and init behavior before installing.
 
-The builder selects the exact firmware build ID and corresponding SDK, or reconstructs the SDK from the release's pinned source and configuration when necessary. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
+In general compatible-upgrade mode, the builder selects the exact firmware build ID and matching SDK, reconstructing it from the release's pinned source and configuration when necessary. Strict exact-base qualification requires the retained SDK and does not reconstruct it. The SDK contains the exact compiler and LuCI version metadata. The compiler and generated paths are relocated during extraction. The disposable workspace compiles the selected package and required dependencies, without assembling firmware images. A supplied recipe changes only the disposable SDK tree.
 
 The output contains signed APKs, `packages.adb` and `firmware.json`, which identifies the target firmware and asset digests. Dependency verification is performed against the canonical signed index. The final supplemental subset must also resolve alongside all base firmware package names and the exact kernel package version. The verifier checks concrete APK installation actions so a virtual provider cannot silently replace a required base package. This prevents an incompatible dependency from requiring removal of a base package or replacement of the kernel; compatible package upgrades remain possible and require review on the router. Runtime compatibility requires separate testing. Packages requiring unavailable kernel options or incompatible firmware libraries need a new firmware build.
 
@@ -149,7 +149,7 @@ For an experimental local build, select the package with `make menuconfig`, comp
 
 ## Monitoring
 
-[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) owns the telemetry agent, its LuCI application and hosted monitoring service. The firmware no longer builds its own copy of these recipes. Use the official signed APK pair from the monitor release, verified against the trusted firmware key, with the exact canonical firmware dependency feed. Follow the monitor project's installation guide and review the native APK transaction before installing. Older firmware releases retain their original immutable feed; do not treat their embedded monitor recipes as current releases. For existing local source trees, preserve local edits and prepare a clean feed configuration without the retired monitor recipe links. Independent compatible package updates do not require a firmware rebuild. Artifact verification checks the signed feed for the monitor runtime dependencies and rejects either monitor package in the firmware inventory or canonical feed. The same offline solver used for optional SQM checks must resolve the monitor prerequisites while preserving every base package version. This validates the dependency feed, not the independently signed monitor release itself. Treat package dependencies, API compatibility and signing trust as separate requirements.
+[Nicx Router Monitor](https://github.com/NICxKMS/openwrt-router-monitor) distributes its telemetry agent and LuCI app independently. Use its compatible signed pair with the installed firmware's exact dependency feed. Artifact verification requires the monitor dependencies, rejects either monitor APK in the firmware inventory or canonical feed, and checks dependency closure while preserving every base version. This validates the firmware feed, not the independent monitor release. Verify the monitor release's API compatibility and signing trust separately; compatible updates need no firmware rebuild.
 
 ### Install the independent APK pair
 

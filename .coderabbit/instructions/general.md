@@ -5,7 +5,7 @@ name: Independent engineering review
 
 # Review standards
 
-- Prioritize correctness, security, data integrity, regressions, reliability, compatibility, resource use and user experience over style. Evaluate AI-generated contributions by the same standards as other code.
+- Prioritize correctness, security, data integrity, regressions, reliability, compatibility, resource use and user experience over style. Apply the same standards to every contribution.
 - Inspect actual callers, consumers, contracts, dependencies, tests and applicable repository guidelines. Trace changed behavior across components; distinguish pre-existing issues from introduced regressions.
 - Flag concrete defects, incomplete implementations, placeholders, dead controls, misleading success states, dead code, unsafe defaults and needless complexity where there is a material consequence.
 - Check failure paths, concurrency, ownership, bounds, cleanup, timeouts, cancellation, retries, idempotency and backward compatibility as applicable.

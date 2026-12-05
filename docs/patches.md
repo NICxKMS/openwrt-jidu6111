@@ -1,6 +1,6 @@
 # Firmware patches and integration
 
-The firmware combines an immutable OpenWrt source pin with the repository overlay, pinned feeds and device-specific files. This guide describes the modifications selected by the Version 1 source configuration. A patch describes intended behavior; it does not establish that every hardware scenario has passed testing.
+The firmware combines pinned OpenWrt source, overlays, pinned feeds and device-specific files. This catalog describes the current source, not the contents of every released image or a claim of hardware acceptance.
 
 The [machine-readable inventory](../sources/patches.json) is authoritative for patch paths, identifiers, provenance and explicit dependencies. Run `make patch-report` to check the local inventory, dependency order, diff structure and recorded commit headers where present, and print content digests. This is not an upstream provenance or equivalence check; verify referenced upstream changes separately. The [platform guide](../sources/jidu6111-driver-audit.md) records upstream references and integration boundaries.
 
@@ -170,7 +170,7 @@ PPE/EDMA and ath11k IRQ patches address separate receive paths. Ethernet affinit
 
 The ath11k WMI recovery patch explicitly depends on patches 954, 955, 956 and the CRASH_FLUSH patch 957. Apply them as an ordered group. Retain the distinction between cold initialization, failed recovery and driver removal when reviewing ownership and cleanup.
 
-The collectd and base AdGuard Home changes are compiled on demand via the matching SDK. Maintained optional AdGuard recipe patches are catalogued in the same `sources/patches.json` inventory but apply only to that explicitly selected supplemental recipe, not the firmware root filesystem. See [supplements.md](supplements.md). The former shares a mutex for non-thread-safe RRD operations; the latter restricts first-run web setup to loopback. Follow the [package guide](packages.md) for authorized setup.
+The feed overlay serializes non-thread-safe collectd RRD operations and restricts the base AdGuard Home setup listener to loopback. These recipes are built on demand. The maintained supplemental AdGuard recipe has its own patches and is selected explicitly; none is applied to the firmware root filesystem. See [packages](packages.md) and [supplements](supplements.md).
 
 ## Validation and maintenance
 
