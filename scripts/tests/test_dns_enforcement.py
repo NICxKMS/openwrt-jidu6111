@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 FAKE = r"""#!/usr/bin/env python3
-import json, os, sys
+import ipaddress, json, os, sys
 from pathlib import Path
 state = Path(os.environ['FIXTURE_STATE'])
 d = json.loads(state.read_text())
@@ -76,7 +76,9 @@ elif name == 'nft':
         names=[v for v in names if (v.endswith('encrypted'))==(a[-1]=='forward_lan')]
     print('\n'.join('comment "!fw4: '+s+'"' for s in names))
 elif name == 'ip':
-    print('local '+a[-1]+' dev lo')
+    addr = str(ipaddress.ip_address(a[-1]))
+    if d.get('nonlocal_route'): print(addr+' dev wan')
+    else: print('local '+addr+' dev lo')
 elif name in ('adguardhome','timeout'):
     d['health_calls'] += 1
     save()
@@ -144,8 +146,11 @@ class RecoveryTests(unittest.TestCase):
         d=self.run_helper('on')
         self.assertEqual(d['loaded'],self.names)
     def test_on_refuses_unhealthy(self):
+        before=self.read()['config']
         d=self.run_helper('on',False)
         self.assertEqual(d['reloads'],0)
+        self.assertEqual(d['config'],before)
+        self.assertIn('AdGuard Home is not running',self.stderr)
     def test_on_healthy(self):
         d=self.read();d['healthy']=True
         for k in self.keys: d['config'][k+'.enabled']='0'
@@ -172,13 +177,32 @@ class RecoveryTests(unittest.TestCase):
     def test_on_refuses_unexpected_match(self):
         d=self.read();d['healthy']=True
         d['config'][self.keys[0]+'.src_dport']='54';self.write(d)
-        d=self.run_helper('on',False)
-        self.assertEqual(d['reloads'],0)
+        self.assert_on_semantic_refusal(d,self.keys[0])
+    def assert_on_semantic_refusal(self,d,key):
+        for k in self.keys: d['config'][k+'.enabled']='0'
+        d['loaded']=[]; self.write(d)
+        before=d['config'].copy()
+        after=self.run_helper('on',False)
+        self.assertEqual(after['reloads'],0)
+        self.assertEqual(after['config'],before)
+        self.assertEqual(after['health_calls'],0)
+        self.assertIn('Unexpected rule semantics: '+key.split('.')[-1],self.stderr)
     def test_on_refuses_loopback(self):
-        d=self.read();d['healthy']=True
-        d['config'][self.keys[0]+'.dest_ip']='127.0.0.1';self.write(d)
-        d=self.run_helper('on',False)
-        self.assertEqual(d['reloads'],0)
+        for key,addr in ((self.keys[0],'127.0.0.1'),
+                         (self.keys[1],'::1'),
+                         (self.keys[1],'0:0:0:0:0:0:0:1'),
+                         (self.keys[1],'0000:0:0:0:0:0:0:0000'),
+                         (self.keys[1],'::ffff:127.0.0.1')):
+            with self.subTest(addr=addr):
+                d=self.read();d['healthy']=True
+                d['config'][key+'.dest_ip']=addr
+                self.assert_on_semantic_refusal(d,key)
+                d=self.read()
+                d['config'][key+'.dest_ip']='192.0.2.1' if key==self.keys[0] else '2001:db8::1'
+                self.write(d)
+    def test_on_refuses_nonlocal_route(self):
+        d=self.read(); d['healthy']=True; d['nonlocal_route']=True
+        self.assert_on_semantic_refusal(d,self.keys[0])
     def test_on_rejects_duplicate_loaded_rule(self):
         d=self.read();d['healthy']=True;d['duplicate_once']=True
         for k in self.keys: d['config'][k+'.enabled']='0'

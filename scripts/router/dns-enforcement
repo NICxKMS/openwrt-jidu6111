@@ -58,7 +58,15 @@ on_semantics() {
             addr=$(get "$s.dest_ip") || return 1
             case "$addr" in ''|-*|127.*|::1|::|0.0.0.0|*[!0-9a-fA-F:.]*) return 1;; esac
             route=$(ip "$ipflag" route get "$addr") || return 1
-            case "$route" in 'local '*) ;; *) return 1;; esac
+            # ip reports numeric destinations in canonical form. Reject
+            # IPv6 loopback/unspecified even when supplied in expanded form.
+            case "$route" in
+                'local ::1 '| 'local ::1 '* | 'local :: '*) return 1;;
+                'local '*) ;;
+                *) return 1;;
+            esac
+            # IPv4-mapped literals are not valid native IPv6 LAN resolvers.
+            [ "$ipflag" != -6 ] || case "$addr" in *.*) return 1;; esac
             allowed='name src family proto src_dport dest_ip dest_port target reflection enabled'
             ;;
         dns_enforce_853)
