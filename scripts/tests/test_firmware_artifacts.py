@@ -170,6 +170,7 @@ class FirmwareArtifactTests(unittest.TestCase):
                 '#!/bin/sh\nset -eu\n'
                 'if [ "$1" = --version ]; then echo make-fixture; exit; fi\n'
                 'case ":$PATH:" in *:./relative-bin:*|*:"/path with spaces":*) exit 70;; esac\n'
+                'test "$(umask)" = 0022\n'
                 'test "$(git -C "$2" rev-parse HEAD)" = "$CANDIDATE_COMMIT"\n'
                 'git -C "$2" diff --exit-code HEAD -- sources/feeds.conf\n'
                 'grep -Eq "^src-git packages https://github[.]com/openwrt/packages[.]git\\^[0-9a-f]{40}$" "$2/sources/feeds.conf"\n'
@@ -196,7 +197,7 @@ class FirmwareArtifactTests(unittest.TestCase):
             env.pop('FIRMWARE_KEY_SHA256', None)
             result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
                                      '--output', str(output),
-                                     '--signing-key', str(signing_key)], env=env, text=True, capture_output=True)
+                                     '--signing-key', str(signing_key)], env=env, text=True, capture_output=True, umask=0o077)
             self.assertEqual(result.returncode, 73, result.stderr)
             self.assertIn('source preparation stopped', result.stdout)
             self.assertFalse(output.exists())
@@ -205,7 +206,7 @@ class FirmwareArtifactTests(unittest.TestCase):
             for _ in range(2):
                 result = subprocess.run(['bash', str(SCRIPTS / 'build-firmware.sh'), '--commit', commit,
                                          '--output', str(output), '--signing-key', str(signing_key)],
-                                        env=env, text=True, capture_output=True)
+                                        env=env, text=True, capture_output=True, umask=0o077)
                 self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
                 self.assertTrue((builds / 'current/source/.git').is_dir())
                 self.assertEqual(list((builds / 'current').glob('artifacts.*')), [])

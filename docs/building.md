@@ -78,6 +78,8 @@ jidu6111/
     package.*/        Disposable package output/verification workspaces
 ```
 
+Local native feed preparation requires `umask 022`; the sealed firmware launcher sets it automatically after validating its private build root. Conflicting feed recipe links must actually be absent before a prepared source tree can be sealed.
+
 The experimental checkout uses its own `openwrt/` tree. Override `JIDU6111_BUILD_ROOT` to choose a release workspace and `JIDU6111_DOWNLOAD_CACHE` for shared downloads. Override `JIDU6111_CCACHE_DIR` for the local compiler cache; use an account-owned simple absolute path outside the checkout and release build root. The cache survives local cleanup and workspace replacement. Download writers are serialized. `JIDU6111_OPENWRT_REFERENCE` can point to a complete OpenWrt checkout to reuse available Git objects when preparing sources.
 
 Example:

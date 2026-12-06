@@ -29,6 +29,19 @@ if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
     } | sha256sum | cut -d' ' -f1
     exit
 fi
+# Native feeds can report a successful uninstall despite a failed internal
+# metadata/prerequisite check. Verify the actual generated recipe links.
+verify_exclusions() {
+    local name path
+    for name in fwknop luci-app-fwknopd qt5base qt6base; do
+        for path in package/feeds/*/"$name"; do
+            if [[ -e $path || -L $path ]]; then
+                printf 'Conflicting feed recipe remains: %s. Run make feeds with umask 022.\n' "$path" >&2
+                return 1
+            fi
+        done
+    done
+}
 if [[ ${1:-} == --exclude-conflicts ]]; then
     cd "${2:?Select a prepared OpenWrt tree}"
     conflicts=(fwknop luci-app-fwknopd)
@@ -36,7 +49,9 @@ if [[ ${1:-} == --exclude-conflicts ]]; then
     if [[ -d package/feeds/video ]]; then
         conflicts+=(qt5base qt6base)
     fi
-    exec ./scripts/feeds uninstall "${conflicts[@]}"
+    ./scripts/feeds uninstall "${conflicts[@]}"
+    verify_exclusions
+    exit
 fi
 reference=${JIDU6111_OPENWRT_REFERENCE:-}
 if [[ -n $reference ]]; then
@@ -46,6 +61,10 @@ cd "$project/openwrt"
 shopt -s nullglob
 check_only=${1:-}
 [[ -z $check_only || $check_only == --check ]] || exit 2
+if [[ -z $check_only && $(umask) != 0022 ]]; then
+    echo 'Native feed preparation requires umask 022; no feed changes made.' >&2
+    exit 1
+fi
 if [[ -e feeds.conf || -L feeds.conf ]]; then
     cmp -s ../sources/feeds.conf feeds.conf || {
         echo 'openwrt/feeds.conf differs from sources/feeds.conf. Preserve your changes and move it aside before preparing pinned feeds.' >&2
@@ -168,7 +187,7 @@ for patch in "$project"/sources/feeds/*.patch; do
         exit 1
     fi
 done
-if [[ $check_only ]]; then exit 0; fi
+if [[ $check_only ]]; then verify_exclusions; exit; fi
 ./scripts/feeds update -ai
 ./scripts/feeds install -a
 bash "$project/scripts/prepare-feeds.sh" --exclude-conflicts "$PWD"

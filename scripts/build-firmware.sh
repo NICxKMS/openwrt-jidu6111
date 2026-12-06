@@ -72,6 +72,9 @@ scratch_mode=$(stat -c %a -- "$scratch")
 [[ $(stat -c %d -- "$scratch") == "$(stat -c %d -- "$output_parent")" ]] \
     || fail 'The build workspace and output must be on the same filesystem.'
 
+# Native OpenWrt requires umask 022. The validated private workspace root
+# and mktemp directories protect build data; the external key remains 0600.
+umask 022
 for program in gcc ld make; do
     command -v "$program" >/dev/null || fail "Missing build dependency: $program"
 done

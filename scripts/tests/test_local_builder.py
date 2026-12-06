@@ -411,6 +411,41 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertNotEqual(run().returncode, 0)
             self.assertEqual((tree / overlay).read_text(), "developer edit\n")
 
+    def test_feed_exclusion_requires_links_actually_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            fake = tree / "scripts/feeds"
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o755)
+            link = tree / "package/feeds/packages/fwknop"
+            link.parent.mkdir(parents=True)
+            link.symlink_to("../../../feeds/packages/net/fwknop")
+            result = subprocess.run(["bash", SCRIPTS / "prepare-feeds.sh", "--exclude-conflicts", tree],
+                                    capture_output=True, text=True, umask=0o022)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Conflicting feed recipe remains", result.stderr)
+            self.assertTrue(link.is_symlink())
+            fake.write_text("#!/bin/sh\nrm -f package/feeds/packages/fwknop\n")
+            result = subprocess.run(["bash", SCRIPTS / "prepare-feeds.sh", "--exclude-conflicts", tree],
+                                    capture_output=True, text=True, umask=0o022)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(link.is_symlink())
+
+    def test_feed_preparation_rejects_wrong_umask_before_mutation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / "scripts").mkdir()
+            shutil.copyfile(SCRIPTS / "prepare-feeds.sh", project / "scripts/prepare-feeds.sh")
+            (project / "openwrt").mkdir()
+            (project / "sources").mkdir()
+            (project / "sources/feeds.conf").touch()
+            result = subprocess.run(["bash", project / "scripts/prepare-feeds.sh"],
+                                    capture_output=True, text=True, umask=0o077)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires umask 022", result.stderr)
+            self.assertFalse((project / "openwrt/feeds.conf").exists())
+
     def test_feed_setup_reuses_exact_local_pin_without_working_tree_edits(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
