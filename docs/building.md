@@ -61,7 +61,7 @@ Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI lay
 | Compiler cache policy | Content-based compiler identity, compression, 2 GB default limit |
 | Native intermediate retention | AUTOREMOVE enabled for normal firmware builds; disabled for reusable supplemental SDK groups |
 | Extra rootfs cache | Disabled; `ROOTFS_CACHE=1` opts in |
-| Release compiler cache | Disabled by default; `RELEASE_CCACHE=1` opts into native caching for qualification |
+| Release compiler cache | Enabled by default; `RELEASE_CCACHE=0` selects an uncached reference build |
 
 Default paths (relative to `XDG_STATE_HOME`, or `~/.local/state`):
 
@@ -96,14 +96,18 @@ The build-space guard checks free space and available inodes during compilation.
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run.
 
-The managed release builder accepts `RELEASE_CCACHE=1` (or `--ccache 1` on
-the launcher). This is an opt-in qualification setting, not a new firmware
-configuration: the native OpenWrt compilation invocation selects its
+The managed release builder enables native compiler caching by default.
+Use `RELEASE_CCACHE=0` (or `--ccache 0` on the launcher) for an uncached
+reference. This is a host build setting, not a new firmware configuration: the native OpenWrt compilation invocation selects its
 existing compiler wrappers and the shared cache, while the resolved
 Kconfig, Go cache namespace, SDK reconstruction and firmware identity
 checks remain unchanged. The disk guard also monitors the cache filesystem. Release qualification disables ccache BASEDIR path rewriting: the compiler retains its existing prefix maps, including header paths used by __FILE__. This trades some cross-workspace cache hits for reproducibility. Local development caching remains unchanged.
-Keep the uncached default until controlled complete firmware comparisons
-pass. Do not bypass native input seals or cleanup checks to force reuse of
+Controlled uncached, cold-cache and warm-cache builds at the same absolute
+path matched all 256 APK payloads and both normal kernels. Both radio
+filesystem and recovery comparisons matched except the unique build marker
+and corresponding recovery GNU build ID. A cold cache costs time to populate;
+warm compatible builds benefit from reuse. Historical exact SDK reconstruction
+remains uncached. Do not bypass native input seals or cleanup checks to force reuse of
 an older launcher workspace; use a separate root if compatibility is not
 established. Re-run `make configure` after a source refresh.
 
