@@ -2268,10 +2268,10 @@ index 0000000000000000000000000000000000000000..1ca76da5c833c13e66d3177abe001fae
 +}
 diff --git a/internal/querylog/offline.go b/internal/querylog/offline.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e0373332cb8638b4078b108842c2d759e2e3e3e
+index 0000000000000000000000000000000000000000..46baaeb954e498abfec6f55deac424bb3d21d22d
 --- /dev/null
 +++ b/internal/querylog/offline.go
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,251 @@
 +package querylog
 +
 +import (
@@ -2284,6 +2284,7 @@ index 0000000000000000000000000000000000000000..9e0373332cb8638b4078b108842c2d75
 +	"errors"
 +	"fmt"
 +	"io"
++	"log/slog"
 +	"os"
 +	"path/filepath"
 +)
@@ -2395,6 +2396,10 @@ index 0000000000000000000000000000000000000000..9e0373332cb8638b4078b108842c2d75
 +		return receipt, err
 +	}
 +	var block bytes.Buffer
++	// Use the same decoder and ownership estimate as compressed searches.
++	// The typed schema check remains necessary because the legacy decoder
++	// deliberately tolerates malformed field types.
++	decoder := &queryLog{logger: slog.New(slog.DiscardHandler)}
 +	h := sha256.New()
 +	flush := func() error {
 +		if block.Len() == 0 {
@@ -2412,6 +2417,13 @@ index 0000000000000000000000000000000000000000..9e0373332cb8638b4078b108842c2d75
 +			}
 +			if e := json.Unmarshal(line, &record); e != nil || record.Time.IsZero() {
 +				return errors.New("invalid offline query log record")
++			}
++			// The native decoder resolves DNS rewrite values into the same
++			// concrete types used by the live query-log search path.
++			var decoded logEntry
++			decoder.decodeLogEntry(ctx, &decoded, string(line))
++			if decoded.Time.IsZero() || !ownPendingEntry(&decoded) {
++				return errors.New("offline record exceeds live admission estimate or contains unsupported data")
 +			}
 +			if block.Len() > 0 && block.Len()+len(line) > blockTarget {
 +				if e := flush(); e != nil {
@@ -2513,10 +2525,10 @@ index 0000000000000000000000000000000000000000..9e0373332cb8638b4078b108842c2d75
 +}
 diff --git a/internal/querylog/offline_internal_test.go b/internal/querylog/offline_internal_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..687415b5e85a15807298a890831043d359cd7a3a
+index 0000000000000000000000000000000000000000..cf34235f3c19ef6a0905a46bd1d2066640a637d8
 --- /dev/null
 +++ b/internal/querylog/offline_internal_test.go
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,145 @@
 +package querylog
 +
 +import (
@@ -2623,6 +2635,44 @@ index 0000000000000000000000000000000000000000..687415b5e85a15807298a890831043d3
 +		require.NoError(t, err)
 +		require.Equal(t, raw, got)
 +	}
++}
++
++func TestOfflineImportUsesLiveAdmissionEstimate(t *testing.T) {
++	root := t.TempDir()
++	src, stage := filepath.Join(root, "source"), filepath.Join(root, "stage")
++	// Each small rule has additional live object overhead. The encoded row
++	// is well below the raw-size cap but the ownership estimate exceeds it.
++	rules := make([]map[string]any, 900)
++	for i := range rules {
++		rules[i] = map[string]any{"Text": "a"}
++	}
++	raw, err := json.Marshal(map[string]any{"T": time.Now().UTC(), "QH": "example.invalid", "Result": map[string]any{"Rules": rules}})
++	require.NoError(t, err)
++	require.Less(t, len(raw), pendingRecordMax)
++	raw = append(raw, '\n')
++	require.NoError(t, os.WriteFile(src, raw, 0600))
++	_, err = StageOfflineImport(context.Background(), []string{src}, stage, 16<<20, false)
++	require.ErrorContains(t, err, "live admission estimate")
++	_, err = os.Stat(stage)
++	require.ErrorIs(t, err, os.ErrNotExist)
++	got, err := os.ReadFile(src)
++	require.NoError(t, err)
++	require.Equal(t, raw, got)
++}
++
++func TestOfflineImportSupportsNativeRewriteRecords(t *testing.T) {
++	root := t.TempDir()
++	src, stage, out := filepath.Join(root, "source"), filepath.Join(root, "stage"), filepath.Join(root, "output")
++	raw := []byte(`{"T":"2026-12-06T00:00:00Z","QH":"rewrite.invalid","Result":{"DNSRewriteResult":{"RCode":0,"Response":{"1":["192.0.2.1"]}}}}` + "\n")
++	require.NoError(t, os.WriteFile(src, raw, 0600))
++	imp, err := StageOfflineImport(context.Background(), []string{src}, stage, 16<<20, false)
++	require.NoError(t, err)
++	exp, err := ExportOfflineHistory(context.Background(), stage, out, 16<<20)
++	require.NoError(t, err)
++	require.Equal(t, imp, exp)
++	got, err := os.ReadFile(out)
++	require.NoError(t, err)
++	require.Equal(t, raw, got)
 +}
 diff --git a/internal/querylog/pending.go b/internal/querylog/pending.go
 new file mode 100644

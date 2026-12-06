@@ -789,9 +789,15 @@ def package_download_cache(root):
     default_root = (state / "jidu6111/builds").resolve()
     if cache == default_root / "downloads":
         default_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        info = default_root.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Default build root must be private and owned by your account (chmod 700)")
     cache.mkdir(parents=True, mode=0o700, exist_ok=True)
-    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
+    info = cache.stat()
+    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or info.st_uid != os.getuid():
         raise ValueError("Use a simple download-cache path owned by your account")
+    if info.st_mode & 0o077:
+        raise ValueError("Shared download cache must be private (chmod 700)")
     return cache
 
 

@@ -23,6 +23,8 @@ export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
 # Mutating operations on the local checkout serialize on its directory inode.
 LOCAL_LOCK := flock -n .
 DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
+# Refuse an existing permissive cache instead of silently changing its mode.
+PREPARE_DOWNLOAD_CACHE = (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)" && test "$$(stat -c %u -- "$(JIDU6111_DOWNLOAD_CACHE)")" = "$$(id -u)" && test "$$((0$$(stat -c %a -- "$(JIDU6111_DOWNLOAD_CACHE)") & 077))" -eq 0) || { echo 'Shared download cache must be private and owned by your account (chmod 700).' >&2; exit 1; }
 SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --
 
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
@@ -107,7 +109,7 @@ download:
 	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-download
 
 local-download: local-check
-	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	@$(PREPARE_DOWNLOAD_CACHE)
 	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
 
 build:
@@ -115,7 +117,7 @@ build:
 
 local-build: local-check
 	@bash scripts/local-space.sh openwrt
-	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	@$(PREPARE_DOWNLOAD_CACHE)
 	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json
 	+go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)"); test -n "$$go_cache" && $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" GO_BUILD_CACHE_DIR="$$go_cache" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
@@ -144,7 +146,7 @@ local-package: local-check
 	  if ! printf '%s\n' "$$recipe" | grep -Eq '^package/([A-Za-z0-9_.+-]+/)+Makefile$$' || [ ! -f "openwrt/$$recipe" ]; then \
 	    printf 'No unique recipe for %s. Refresh the package metadata with make menuconfig.\n' "$$name" >&2; exit 2; \
 	  fi; \
-	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
+	  $(PREPARE_DOWNLOAD_CACHE); \
 	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json; \
 	  go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)") || exit 1; \
 	  test -n "$$go_cache" || exit 1; \

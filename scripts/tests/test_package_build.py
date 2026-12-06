@@ -108,6 +108,16 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual(expected.parent.stat().st_mode & 0o777, 0o700)
             with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom")}):
                 self.assertEqual(package_download_cache(root / "test-build"), root / "custom")
+                (root / "custom").chmod(0o755)
+                with self.assertRaisesRegex(ValueError, "Shared download cache must be private"):
+                    package_download_cache(root / "test-build")
+                self.assertEqual((root / "custom").stat().st_mode & 0o777, 0o755)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state"),
+                                         "JIDU6111_DOWNLOAD_CACHE": ""}):
+                expected.parent.chmod(0o755)
+                with self.assertRaisesRegex(ValueError, "Default build root must be private"):
+                    package_download_cache(root / "test-build")
+                self.assertEqual(expected.parent.stat().st_mode & 0o777, 0o755)
 
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_native_cache_group_ignores_signing_and_adguard_profile_only(self, command):
@@ -392,7 +402,7 @@ class PackageBuildTests(unittest.TestCase):
                 (source / "bin").mkdir(parents=True)
                 (native / "recipes").mkdir()
                 cache = root / "downloads"
-                cache.mkdir()
+                cache.mkdir(mode=0o700)
                 (source / "dl").symlink_to(cache)
                 scratch = root / "scratch"
                 scratch.mkdir()

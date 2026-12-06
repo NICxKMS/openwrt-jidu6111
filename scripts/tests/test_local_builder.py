@@ -99,6 +99,13 @@ class LocalBuilderTests(unittest.TestCase):
                              ["all 1", "all ", "package/test/compile ", "clean"])
             self.assertEqual((project / "verbosity").read_text().splitlines(),
                              ["w", "s", "w"])
+            cache.chmod(0o755)
+            for args in (["build"], ["package", "PACKAGE=demo"], ["download"]):
+                result = subprocess.run(["make", *args], cwd=project, env=env,
+                                        text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Shared download cache must be private", result.stderr)
+                self.assertEqual(cache.stat().st_mode & 0o777, 0o755)
 
     def test_go_cache_matches_disposable_and_persistent_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
