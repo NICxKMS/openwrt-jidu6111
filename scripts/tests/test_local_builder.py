@@ -35,7 +35,7 @@ class LocalBuilderTests(unittest.TestCase):
                         env["JIDU6111_DOWNLOAD_CACHE"] = override
                     result = subprocess.check_output(
                         ["make", "-s", "-f", str(PROJECT / "Makefile"), "-f", "-", "show-cache"],
-                        input=target, text=True, env=env, cwd=root).strip()
+                        input=target, text=True, env=env, cwd=PROJECT).strip()
                     self.assertEqual(result, override or expected)
 
     def test_local_build_and_package_hold_both_locks(self):
