@@ -19,6 +19,25 @@ class LocalBuilderTests(unittest.TestCase):
         clean_env.start()
         self.addCleanup(clean_env.stop)
 
+    def test_shared_download_default_matches_across_make_build_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = dict(os.environ, XDG_STATE_HOME=str(root / "state"))
+            env.pop("JIDU6111_DOWNLOAD_CACHE", None)
+            expected = str(root / "state/jidu6111/builds/downloads")
+            target = "show-cache:\n\t@printf '%s\\n' \"$(JIDU6111_DOWNLOAD_CACHE)\"\n"
+            for name in ("test", "release"):
+                env["JIDU6111_BUILD_ROOT"] = str(root / name)
+                for override in (None, "", str(root / "custom")):
+                    if override is None:
+                        env.pop("JIDU6111_DOWNLOAD_CACHE", None)
+                    else:
+                        env["JIDU6111_DOWNLOAD_CACHE"] = override
+                    result = subprocess.check_output(
+                        ["make", "-s", "-f", str(PROJECT / "Makefile"), "-f", "-", "show-cache"],
+                        input=target, text=True, env=env, cwd=root).strip()
+                    self.assertEqual(result, override or expected)
+
     def test_local_build_and_package_hold_both_locks(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)

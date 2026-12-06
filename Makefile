@@ -12,7 +12,7 @@ JIDU6111_CCACHE_DIR ?= $(STATE_DIR)/jidu6111/ccache
 export JIDU6111_CCACHE_DIR
 JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
 JIDU6111_DOWNLOAD_CACHE ?= $(STATE_DIR)/jidu6111/builds/downloads
-override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(JIDU6111_DOWNLOAD_CACHE))')
+override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(or $(JIDU6111_DOWNLOAD_CACHE),$(STATE_DIR)/jidu6111/builds/downloads))')
 ifneq ($(.SHELLSTATUS),0)
 $(error Cannot resolve the download cache path)
 endif
