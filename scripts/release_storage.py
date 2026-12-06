@@ -110,7 +110,7 @@ def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
 
 
 
-def prune_package_cache(root, *, apply=False, group=""):
+def prune_package_cache(root, *, apply=False, group="", held_lock=None, expected_ready=None):
     """Preview or explicitly remove a generated SDK group under the package lock.
 
     Never select SDK archives, downloads, output feeds, or firmware workspaces.
@@ -119,6 +119,8 @@ def prune_package_cache(root, *, apply=False, group=""):
         raise ValueError("CACHE_GROUP must be a listed group ID or legacy")
     if apply and not group:
         raise ValueError("Select one listed CACHE_GROUP before applying cleanup")
+    if expected_ready is not None and (not apply or not group):
+        raise ValueError("Expected readiness requires one explicit removal")
     if not root.exists():
         return []
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -126,10 +128,12 @@ def prune_package_cache(root, *, apply=False, group=""):
         info = os.fstat(root_fd)
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("Build workspace root must be private and owned by your account")
-        lock_fd = os.open("package.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
-                          0o600, dir_fd=root_fd)
+        lock_fd = (os.open("package.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                           0o600, dir_fd=root_fd) if held_lock is None else os.dup(held_lock))
         try:
-            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            if (not stat.S_ISREG(os.fstat(lock_fd).st_mode)
+                    or not os.path.samestat(os.fstat(lock_fd),
+                                            os.stat("package.lock", dir_fd=root_fd, follow_symlinks=False))):
                 raise ValueError("Invalid package lock")
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             candidates = []
@@ -160,6 +164,12 @@ def prune_package_cache(root, *, apply=False, group=""):
                                     or not os.path.samestat(child_info, os.stat(name, dir_fd=fd, follow_symlinks=False))):
                                 continue
                             fcntl.flock(child, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            if expected_ready is not None:
+                                ready_fd = os.open("ready.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=child)
+                                with os.fdopen(ready_fd, "r") as stream:
+                                    if (not stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+                                            or stream.read(len(expected_ready) + 1) != expected_ready):
+                                        continue
                             if apply:
                                 # An interrupted deletion must not leave a
                                 # partially removed SDK eligible for warm reuse.
