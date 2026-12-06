@@ -112,7 +112,7 @@ continue to use isolated workspaces.
 The Go module and compilation caches survive disposable workspaces. Immutable
 release manifests, build information and canonical feed archives are reused
 only after matching the current GitHub asset size and SHA-256 digest.
-Use the same build root, download cache and optional
+Use the same build root for retained native SDK objects; different build roots still share the default account-wide download cache. Use the same optional
 `JIDU6111_GO_BOOTSTRAP` for matching builds. See the
 [AdGuard Home build guide](../sources/supplements/adguardhome/README.md)
 for the paired build command. Inspect retained groups with

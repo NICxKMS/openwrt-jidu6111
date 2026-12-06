@@ -18,7 +18,7 @@ import tempfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
-from release_storage import build_root, cleanup
+from release_storage import build_root, cleanup, download_cache_path
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
                               channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
@@ -594,7 +594,7 @@ def external_go_bootstrap(path):
 
 
 def package_download_cache(root):
-    cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads").resolve()
+    cache = download_cache_path()
     if cache.is_relative_to(root):
         parts = cache.relative_to(root).parts
         if not parts or parts[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or parts[0].startswith(("build.", "package.")):

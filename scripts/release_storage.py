@@ -22,6 +22,12 @@ def build_root():
     return Path(os.environ.get("JIDU6111_BUILD_ROOT") or state / "jidu6111/builds").resolve()
 
 
+def download_cache_path():
+    """Use one account-wide cache even when native workspaces are disposable."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or state / "jidu6111/builds/downloads").resolve()
+
+
 def cleanup(root, *, apply, primary=False, automatic=False):
     if not root.is_dir() or root.is_symlink():
         return []
@@ -425,7 +431,7 @@ def report(root, remote):
         ],
         "Target intermediates (within the primary workspace)": list(openwrt.glob("build_dir/target-*")),
         "Shared downloads (includes the Go module cache)": [
-            Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads"),
+            download_cache_path(),
         ],
         "Persistent local compiler cache": [
             Path(os.environ.get("JIDU6111_CCACHE_DIR") or

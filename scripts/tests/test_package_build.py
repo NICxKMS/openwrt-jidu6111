@@ -94,6 +94,20 @@ class PackageBuildTests(unittest.TestCase):
             self.assertFalse((failed / "ready.json").exists())
             self.assertFalse((failed / "openwrt/private-key.pem").is_symlink())
 
+    def test_independent_build_roots_share_account_download_cache(self):
+        from package_build import package_download_cache
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state"),
+                                         "JIDU6111_DOWNLOAD_CACHE": ""}):
+                expected = root / "state/jidu6111/builds/downloads"
+                self.assertEqual(package_download_cache(root / "test-build"), expected)
+                self.assertEqual(package_download_cache(root / "release-build"), expected)
+                self.assertTrue(expected.is_dir())
+            with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom")}):
+                self.assertEqual(package_download_cache(root / "test-build"), root / "custom")
+
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_native_cache_group_ignores_signing_and_adguard_profile_only(self, command):
         from package_build import native_cache_group

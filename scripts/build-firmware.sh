@@ -183,7 +183,7 @@ exec {log_lock}>>"$log.lock"
 flock -xn "$log_lock" || fail "Another build is using $log"
 exec > >(tee "$log") 2>&1
 mkdir -p -- "$workspace/tmp" "$workspace/cache"
-downloads=${JIDU6111_DOWNLOAD_CACHE:-"$scratch/downloads"}
+downloads=${JIDU6111_DOWNLOAD_CACHE:-"${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds/downloads"}
 downloads=$(realpath -m -- "$downloads")
 case "$downloads" in
     "$scratch/package-sdk-cache"|"$scratch/package-sdk-cache/"*|"$scratch/adguard-sdk-cache"|"$scratch/adguard-sdk-cache/"*|"$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
