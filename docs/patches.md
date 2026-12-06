@@ -122,7 +122,7 @@ Each row links to the exact repository patch. The catalog includes all **62 inve
 | [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
 | [120 experimental local adaptations](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-local-adaptations.patch) | Consolidated local scanner, matching, attribution policy and regression corrections to the pinned experimental engine. |
 | [990 reject incomplete filter scans](../sources/supplements/adguardhome/patches/990-agh-reject-incomplete-filter-scans.patch) | Preserve the previous engine and metadata; retry failed local rebuilds and prevent publication after shutdown. |
-| [995 compressed query log](../sources/supplements/adguardhome/patches/995-querylog-bounded-compressed-storage.patch) | Opt-in bounded compressed blocks, asynchronous storage, history migration and failure isolation. |
+| [995 compressed query log](../sources/supplements/adguardhome/patches/995-querylog-bounded-compressed-storage.patch) | Opt-in bounded compressed blocks, asynchronous storage, disposable-history recovery and failure isolation. |
 
 ## Main OpenWrt overlay
 

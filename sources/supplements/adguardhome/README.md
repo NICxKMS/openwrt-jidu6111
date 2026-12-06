@@ -117,8 +117,8 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r4. The experimental profile is
-1.0.1x-r4 and selects the complete pinned urlfilter revision 909f167 instead
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r5. The experimental profile is
+1.0.1x-r5 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -198,9 +198,9 @@ switching or second daemon is required.
 Once separately authorized trusted signing has produced both installable feeds,
 store them under the matching firmware build ID:
 
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r4/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r5/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r4/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r5/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -267,39 +267,31 @@ liveness check, not a proof of unrestricted upstream resolution.
 
 ### Optional compressed query logging
 
-The r4 profiles include the same optional compressed storage backend.
-Existing installations keep JSON logging until explicitly configured; the
-upgrade does not migrate, delete, or reinterpret history automatically.
-A working DNS resolver takes precedence over optional log storage.
+The r5 profiles include the same optional compressed storage backend.
+Existing installations keep JSON logging until explicitly configured.
+Query history is disposable; changing formats or recovering corrupt storage
+may discard it. DNS availability takes precedence over optional log storage.
 
 In the existing `querylog:` section of AdGuardHome.yaml, the supported
 `storage_mode` values are `json` (or omitted), `lz4` (recommended fast
 compression), and `lz4hc` (higher compression). Compressed modes accept
 `storage_max_mib` from 3 to 256, with 16 MiB used when omitted or zero.
-Keep this at 16 MiB initially on a 512 MiB router. The budget includes
-page-rounded committed blocks and staging reserve, not the entire process
-heap, inode metadata, or search buffers. The pending ring has a separate
-2 MiB admission estimate and 2048-entry cap. When overloaded, logging
-drops records with counters rather than blocking DNS on disk operations.
+JSON mode ignores this budget. Keep 16 MiB initially on a 512 MiB router.
+The budget includes page-rounded committed blocks and staging reserve,
+not the entire process heap, inode metadata, or search buffers. The pending
+ring has a separate 2 MiB admission estimate and 2048-entry cap.
 
-Stop the daemon before changing modes. LZ4 and LZ4 HC can read one another's
-blocks without conversion; new records use the selected encoder on restart.
-Switching between JSON and compressed storage requires a verified offline
-conversion and separate activation. Build `cmd/querylog-migrate` from the
-exact prepared application source on the host. Its import/export commands
-operate on a new destination, with a receipt containing record count,
-original byte count and SHA-256. Freeze the source first, export the staged
-compressed history, compare the receipt and the exact original JSON bytes,
-and keep the original history and config backup outside the live data
-directory before activation. Never clear or discard the only history copy.
-Do not downgrade to an older JSON-only daemon until compressed history is
-exported and the compatible configuration and files are restored.
+Stop the daemon before changing modes. LZ4 and LZ4 HC share a storage
+format; new records use the selected encoder after restart. Switching
+between JSON and compressed storage discards incompatible history.
+No offline migration is required. The optional offline migration tool
+remains available for operators who choose to preserve their history.
 
-Query log storage initialization errors suspend logging without discarding
-existing history or deliberately stopping DNS. Invalid overall configuration
-remains an error. Corrupt blocks are not silently deleted. Retention is
-best-effort and storage-budget eviction may shorten the configured time
-window. Logs in the normal tmpfs work directory do not survive power loss
-or router reboot. The new mode fields are configured in YAML, not a
-live web-interface switch. A router restart, mode activation, migration,
-latency and memory benchmark are still required before production use.
+When compressed history cannot be opened, startup attempts one safe reset
+of recognized regular log files in the private block directory and opens a
+new store. Unknown entries, symlinks and unsafe directory types are not
+recursively removed. If reset fails, logging is suspended while DNS remains
+available; restart after correcting storage access. Invalid configuration
+remains an error. Retention is best-effort. Logs in the default tmpfs work
+directory do not survive router reboot. Mode fields are configured in YAML;
+hardware restart, latency and memory qualification remain necessary.

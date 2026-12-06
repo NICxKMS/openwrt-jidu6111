@@ -58,7 +58,7 @@ index 0000000..3dafef1
 +	}
 +}
 diff --git a/internal/configmgr/querylog.go b/internal/configmgr/querylog.go
-index 1ef60b4..d7e411f 100644
+index 1ef60b4..1eca65b 100644
 --- a/internal/configmgr/querylog.go
 +++ b/internal/configmgr/querylog.go
 @@ -8,6 +8,12 @@ import (
@@ -74,16 +74,15 @@ index 1ef60b4..d7e411f 100644
  	// DirPath is the custom directory for logs.  If it's empty the default
  	// directory will be used.
  	DirPath string `yaml:"dir_path"`
-@@ -43,7 +49,18 @@ func (c *QueryLogConfig) Validate() (err error) {
+@@ -43,7 +49,17 @@ func (c *QueryLogConfig) Validate() (err error) {
  		return errors.ErrNoValue
  	}
  
 -	// TODO(d.kolyshev):  Add more validations.
 +	switch c.StorageMode {
 +	case "", "json":
-+		if c.StorageMaxMiB != 0 {
-+			return errors.Error("storage_max_mib requires compressed query logs")
-+		}
++		// The budget is ignored in JSON mode, so changing modes only
++		// requires changing storage_mode.
 +	case "lz4", "lz4hc":
 +		if c.StorageMaxMiB != 0 && (c.StorageMaxMiB < 3 || c.StorageMaxMiB > 256) {
 +			return errors.Error("storage_max_mib must be between 3 and 256")
@@ -96,7 +95,7 @@ index 1ef60b4..d7e411f 100644
  }
 diff --git a/internal/dnsforward/querylog_nonblocking_internal_test.go b/internal/dnsforward/querylog_nonblocking_internal_test.go
 new file mode 100644
-index 0000000..ab06edb
+index 0000000..c46d482
 --- /dev/null
 +++ b/internal/dnsforward/querylog_nonblocking_internal_test.go
 @@ -0,0 +1,153 @@
@@ -212,7 +211,7 @@ index 0000000..ab06edb
 +			dir := t.TempDir()
 +			blocks := filepath.Join(dir, "querylog.blocks")
 +			require.NoError(t, os.Mkdir(blocks, 0700))
-+			bad := filepath.Join(blocks, "00000000000000000001.qlb")
++			bad := filepath.Join(blocks, "unexpected-file")
 +			original := []byte("invalid committed history")
 +			require.NoError(t, os.WriteFile(bad, original, 0600))
 +			ctx := context.Background()
@@ -268,10 +267,10 @@ index 08fb565..5b26fbb 100644
  		MemSize:           config.QueryLog.MemSize,
 diff --git a/internal/querylog/blockintegration_internal_test.go b/internal/querylog/blockintegration_internal_test.go
 new file mode 100644
-index 0000000..7a1de22
+index 0000000..ccd488e
 --- /dev/null
 +++ b/internal/querylog/blockintegration_internal_test.go
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,281 @@
 +package querylog
 +
 +import (
@@ -344,32 +343,86 @@ index 0000000..7a1de22
 +	require.Empty(t, l.blocks.snapshot())
 +}
 +
-+func TestCompressedFormatSwitchGuard(t *testing.T) {
++func TestCompressedFormatSwitchResetsHistory(t *testing.T) {
 +	dir := t.TempDir()
 +	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir, StorageMode: "lz4"}
 +	old := filepath.Join(dir, queryLogFileName)
 +	data := blockFixture(t, 1, time.Now().UTC())
-+	require.NoError(t, os.WriteFile(old, data, 0600))
++	for _, path := range []string{old, old + ".1"} {
++		require.NoError(t, os.WriteFile(path, data, 0600))
++	}
++	keep := filepath.Join(dir, "stats.db")
++	require.NoError(t, os.WriteFile(keep, []byte("keep"), 0600))
++	l, err := newQueryLog(c)
++	require.NoError(t, err)
++	require.NoError(t, l.storageInitErr)
++	require.NoFileExists(t, old)
++	require.NoFileExists(t, old+".1")
++	require.True(t, l.ShouldLog("test.invalid", 1, 1, nil))
++	require.NoError(t, l.blocks.appendBlock(data))
++	c.StorageMode = "json"
++	c.StorageMaxMiB = 16
++	l, err = newQueryLog(c)
++	require.NoError(t, err)
++	require.NoError(t, l.storageInitErr)
++	require.NoDirExists(t, filepath.Join(dir, "querylog.blocks"))
++	require.FileExists(t, keep)
++	addNonblockingFixture(l, 1)
++	require.NoError(t, l.flushLogBuffer(context.Background()))
++	require.FileExists(t, old)
++}
++
++func TestCompressedResetProtectsUnexpectedFiles(t *testing.T) {
++	dir := t.TempDir()
++	blocks := filepath.Join(dir, "querylog.blocks")
++	require.NoError(t, os.Mkdir(blocks, 0700))
++	unknown := filepath.Join(blocks, "keep")
++	require.NoError(t, os.WriteFile(unknown, []byte("keep"), 0600))
++	bad := filepath.Join(blocks, blockName(1))
++	require.NoError(t, os.WriteFile(bad, []byte("bad"), 0600))
++	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir}
++	for _, mode := range []string{"json", "lz4", "lz4hc"} {
++		c.StorageMode = mode
++		l, err := newQueryLog(c)
++		require.NoError(t, err)
++		require.Error(t, l.storageInitErr)
++		require.FileExists(t, unknown)
++		require.FileExists(t, bad)
++	}
++}
++
++func TestCompressedResetRejectsSymlinksAndInvalidBudget(t *testing.T) {
++	dir := t.TempDir()
++	legacy := filepath.Join(dir, queryLogFileName)
++	target := filepath.Join(dir, "keep")
++	require.NoError(t, os.WriteFile(target, []byte("keep"), 0600))
++	require.NoError(t, os.WriteFile(legacy, []byte("history"), 0600))
++	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir, StorageMode: "lz4", StorageMaxMiB: 1}
++	_, err := newQueryLog(c)
++	require.Error(t, err)
++	require.FileExists(t, legacy)
++	require.NoError(t, os.Remove(legacy))
++	require.NoError(t, os.Symlink(target, legacy))
++	c.StorageMaxMiB = 16
 +	l, err := newQueryLog(c)
 +	require.NoError(t, err)
 +	require.Error(t, l.storageInitErr)
-+	require.False(t, l.ShouldLog("test.invalid", 1, 1, nil))
-+	addNonblockingFixture(l, 1)
-+	require.Zero(t, l.buffer.Len())
-+	w := httptest.NewRecorder()
-+	l.handleQueryLogClear(w, httptest.NewRequest(http.MethodPost, "/control/querylog_clear", nil))
-+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-+	require.NoError(t, l.Shutdown(context.Background()))
-+	got, err := os.ReadFile(old)
++	got, err := os.ReadFile(target)
 +	require.NoError(t, err)
-+	require.Equal(t, data, got)
-+	require.NoError(t, os.Remove(old))
-+	_, err = newQueryLog(c)
-+	require.NoError(t, err)
-+	c.StorageMode = "json"
++	require.Equal(t, "keep", string(got))
++	require.NoError(t, os.Remove(legacy))
++	blocks := filepath.Join(dir, "querylog.blocks")
++	require.NoError(t, os.Mkdir(blocks, 0700))
++	link := filepath.Join(blocks, blockName(1))
++	require.NoError(t, os.Symlink(target, link))
 +	l, err = newQueryLog(c)
 +	require.NoError(t, err)
 +	require.Error(t, l.storageInitErr)
++	got, err = os.ReadFile(target)
++	require.NoError(t, err)
++	require.Equal(t, "keep", string(got))
++	_, err = os.Lstat(link)
++	require.NoError(t, err)
 +}
 +
 +func TestBlockStoreFailedStagePreservesHistory(t *testing.T) {
@@ -414,28 +467,23 @@ index 0000000..7a1de22
 +	require.Equal(t, want.Bytes(), got)
 +}
 +
-+func TestCompressedCorruptStorageDegradesWithoutDeleting(t *testing.T) {
++func TestCompressedCorruptStorageResets(t *testing.T) {
 +	dir := t.TempDir()
 +	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir, StorageMode: "lz4"}
 +	l, err := newQueryLog(c)
 +	require.NoError(t, err)
 +	require.NoError(t, l.blocks.appendBlock(blockFixture(t, 10, time.Now().UTC())))
 +	path := filepath.Join(l.blocks.dir, blockName(l.blocks.snapshot()[0].id))
-+	bad := []byte("corrupted header")
-+	require.NoError(t, os.WriteFile(path, bad, 0600))
++	require.NoError(t, os.WriteFile(path, []byte("corrupted header"), 0600))
 +	l, err = newQueryLog(c)
 +	require.NoError(t, err)
-+	require.Error(t, l.storageInitErr)
-+	require.True(t, l.configSnapshot().Enabled)
-+	require.False(t, l.ShouldLog("test.invalid", 1, 1, nil))
-+	require.NoError(t, l.Start(context.Background()))
-+	require.NoError(t, l.Shutdown(context.Background()))
-+	w := httptest.NewRecorder()
-+	l.handleQueryLog(w, httptest.NewRequest(http.MethodGet, "/control/querylog", nil))
-+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-+	got, err := os.ReadFile(path)
-+	require.NoError(t, err)
-+	require.Equal(t, bad, got)
++	require.NoError(t, l.storageInitErr)
++	require.NoFileExists(t, path)
++	require.True(t, l.ShouldLog("test.invalid", 1, 1, nil))
++	require.Empty(t, l.blocks.snapshot())
++	addNonblockingFixture(l, 1)
++	require.NoError(t, l.flushLogBuffer(context.Background()))
++	require.Len(t, l.blocks.snapshot(), 1)
 +}
 +
 +func TestCompressedWriterFailureAccounting(t *testing.T) {
@@ -720,10 +768,10 @@ index 0000000..3c374ef
 +}
 diff --git a/internal/querylog/blockstore.go b/internal/querylog/blockstore.go
 new file mode 100644
-index 0000000..8289cfb
+index 0000000..52645fc
 --- /dev/null
 +++ b/internal/querylog/blockstore.go
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,483 @@
 +// Package querylog's compressed block storage is a downstream embedded feature.
 +package querylog
 +
@@ -826,6 +874,62 @@ index 0000000..8289cfb
 +		return m, errors.New("invalid query log block bounds")
 +	}
 +	return m, nil
++}
++
++// discardLogFile removes only a regular, explicitly named query-log file.
++// Unexpected filesystem objects are left untouched.
++func discardLogFile(path string) error {
++	info, err := os.Lstat(path)
++	if os.IsNotExist(err) {
++		return nil
++	} else if err != nil {
++		return err
++	}
++	if !info.Mode().IsRegular() {
++		return fmt.Errorf("unexpected query log file: %s", path)
++	}
++	return os.Remove(path)
++}
++
++// discardBlockHistory is used only during startup, before any writer exists.
++// Validate the whole private directory before removing recognized log blocks.
++// Never recurse into directories or follow symlinks.
++func discardBlockHistory(dir string) error {
++	info, err := os.Lstat(dir)
++	if os.IsNotExist(err) {
++		return nil
++	} else if err != nil {
++		return err
++	}
++	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
++		return fmt.Errorf("query log block directory must be private")
++	}
++	files, err := os.ReadDir(dir)
++	if err != nil {
++		return err
++	}
++	for _, f := range files {
++		name := f.Name()
++		if !f.Type().IsRegular() {
++			return fmt.Errorf("unexpected query log storage entry: %s", name)
++		}
++		if name == ".pending" {
++			continue
++		}
++		if len(name) != 24 || !strings.HasSuffix(name, ".qlb") {
++			return fmt.Errorf("unexpected query log storage entry: %s", name)
++		}
++		id, e := strconv.ParseUint(name[:20], 10, 64)
++		if e != nil || id == 0 || blockName(id) != name {
++			return fmt.Errorf("invalid query log block name: %s", name)
++		}
++	}
++	for _, f := range files {
++		if err = discardLogFile(filepath.Join(dir, f.Name())); err != nil {
++			return err
++		}
++	}
++	return os.Remove(dir)
 +}
 +
 +func openBlockStore(dir string, budget int64, hc bool) (s *blockStore, err error) {
@@ -2808,18 +2912,10 @@ index 24a42bc..7da838e 100644
 +	return true
  }
 diff --git a/internal/querylog/querylog.go b/internal/querylog/querylog.go
-index 3161880..82cc313 100644
+index 3161880..9242280 100644
 --- a/internal/querylog/querylog.go
 +++ b/internal/querylog/querylog.go
-@@ -4,6 +4,7 @@ import (
- 	"fmt"
- 	"log/slog"
- 	"net"
-+	"os"
- 	"path/filepath"
- 	"sync"
- 	"time"
-@@ -13,7 +14,6 @@ import (
+@@ -13,7 +13,6 @@ import (
  	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
  	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
  	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
@@ -2827,7 +2923,7 @@ index 3161880..82cc313 100644
  	"github.com/AdguardTeam/golibs/errors"
  	"github.com/AdguardTeam/golibs/service"
  	"github.com/miekg/dns"
-@@ -60,6 +60,10 @@ type Config struct {
+@@ -60,6 +59,10 @@ type Config struct {
  	// FindClient returns client information by their IDs.
  	FindClient func(ids []string) (c *Client, err error)
  
@@ -2838,7 +2934,7 @@ index 3161880..82cc313 100644
  	// BaseDir is the base directory for log files.
  	BaseDir string
  
-@@ -157,11 +161,15 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
+@@ -157,11 +160,15 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
  		memSize = 1
  	}
  
@@ -2855,33 +2951,19 @@ index 3161880..82cc313 100644
  
  		conf:    &Config{},
  		confMu:  &sync.RWMutex{},
-@@ -177,5 +185,54 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
+@@ -177,5 +184,52 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
  		return nil, fmt.Errorf("unsupported interval: %w", err)
  	}
  
-+	// Format switches are intentionally blocked when incompatible history is
-+	// present.  A verified offline importer/exporter is required before rollout.
++	// Query history is disposable.  Preserve compatible data, but reset
++	// recognized log files when changing storage format or recovering.
 +	blockDir := filepath.Join(conf.BaseDir, "querylog.blocks")
 +	switch conf.StorageMode {
 +	case "", "json":
-+		if conf.StorageMaxMiB != 0 {
-+			return nil, fmt.Errorf("storage_max_mib requires compressed query logs")
-+		}
-+		if _, e := os.Lstat(blockDir); e == nil {
-+			return l.degradeStorage(fmt.Errorf("compressed query log history exists; export it before switching formats"))
-+		} else if !os.IsNotExist(e) {
-+			return l.degradeStorage(e)
++		if err = discardBlockHistory(blockDir); err != nil {
++			return l.degradeStorage(err)
 +		}
 +	case "lz4", "lz4hc":
-+		for _, path := range []string{l.logFile + ".1", l.logFile} {
-+			if st, e := os.Lstat(path); e == nil {
-+				if !st.Mode().IsRegular() || st.Size() != 0 {
-+					return l.degradeStorage(fmt.Errorf("legacy query log history exists; migrate it before enabling compressed storage"))
-+				}
-+			} else if !os.IsNotExist(e) {
-+				return l.degradeStorage(e)
-+			}
-+		}
 +		budget := int64(blockDefaultBudget)
 +		if conf.StorageMaxMiB != 0 {
 +			if conf.StorageMaxMiB < 3 || conf.StorageMaxMiB > 256 {
@@ -2889,9 +2971,21 @@ index 3161880..82cc313 100644
 +			}
 +			budget = int64(conf.StorageMaxMiB) << 20
 +		}
++		for _, path := range []string{l.logFile + ".1", l.logFile} {
++			if err = discardLogFile(path); err != nil {
++				return l.degradeStorage(err)
++			}
++		}
 +		l.blocks, err = openBlockStore(blockDir, budget, conf.StorageMode == "lz4hc")
 +		if err != nil {
-+			return l.degradeStorage(fmt.Errorf("opening compressed query log: %w", err))
++			l.logger.Warn("resetting unavailable compressed query log history", "error", err)
++			if err = discardBlockHistory(blockDir); err != nil {
++				return l.degradeStorage(err)
++			}
++			l.blocks, err = openBlockStore(blockDir, budget, conf.StorageMode == "lz4hc")
++			if err != nil {
++				return l.degradeStorage(err)
++			}
 +		}
 +		l.compressedSearchGate = make(chan struct{}, 1)
 +		l.compressedHTTPGate = make(chan struct{}, 1)
@@ -2902,8 +2996,8 @@ index 3161880..82cc313 100644
 +}
 +
 +// degradeStorage isolates optional query logging from resolver availability.
-+// Keep the configured intent and all existing history; do not switch formats
-+// or write into the failed store.  Recovery requires a restart after repair.
++// Keep the configured intent when a safe reset fails.  Recovery requires
++// a restart after repair; never write into an unavailable store.
 +func (l *queryLog) degradeStorage(err error) (*queryLog, error) {
 +	l.storageInitErr = err
 +	l.blocks = nil
