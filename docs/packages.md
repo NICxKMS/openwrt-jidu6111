@@ -72,6 +72,8 @@ make package PACKAGE=luci-app-adguardhome CHANNEL=development \
   SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks
 ```
 
+The example above builds the stock feed LuCI app. For the maintained AdGuard Home settings app, use the pinned recipe materialization and exact-base instructions in [supplements.md](supplements.md).
+
 Use `CHANNEL=stable` for the production build or `CHANNEL=development` for the candidate. Optionally specify `TAG` alongside the required `CHANNEL` to select an exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed installable package bytes a new version or release; custom LuCI recipes need an explicit package version. Isolated test-key qualification is not an installable artifact. Prepare required supplements before installing the target firmware.
 
 If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. Entirely new local recipes use native package metadata regeneration without a redundant feed refresh. Replacing a previously indexed recipe still refreshes the feed indexes. For example, after reviewing and pinning an upstream controller and its companion recipe:

@@ -1,52 +1,209 @@
+diff --git a/internal/filtering/filter.go b/internal/filtering/filter.go
+index d09a401..9c7ff38 100644
 --- a/internal/filtering/filter.go
 +++ b/internal/filtering/filter.go
-@@ -572,12 +572,23 @@
+@@ -565,19 +565,40 @@ func (d *DNSFilter) updateIntl(ctx context.Context, flt *FilterYAML) (ok bool, e
+ 	// contents to persistent storage.
+ 	openWrtFilterStageMu.Lock()
+ 	defer openWrtFilterStageMu.Unlock()
+-	// A single exclusive file also bounds staging after an interrupted
+-	// process; an existing file is an explicit recovery condition.
+-	stage, err := os.OpenFile(filepath.Join(d.conf.DataDir, ".filter-download-stage"),
+-		os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
++	// A cross-process directory lock makes a regular abandoned staging file
++	// recoverable on OpenWrt without racing a live writer.
++	stage, unlockStage, err := openFilterStage(d.conf.DataDir)
  	if err != nil {
  		return false, err
  	}
+-	defer func() {
+-		if closeErr := stage.Close(); closeErr != nil {
+-			d.logger.WarnContext(ctx, "closing filter staging file", slogutil.KeyError, closeErr)
++	defer unlockStage()
 +	cleanupStage := func() (cleanupErr error) {
 +		if stage == nil {
 +			return nil
 +		}
 +		f := stage
 +		stage = nil
++		opened, statErr := f.Stat()
 +		cleanupErr = f.Close()
-+		removeErr := os.Remove(f.Name())
-+		if !errors.Is(removeErr, os.ErrNotExist) {
-+			cleanupErr = errors.WithDeferred(cleanupErr, removeErr)
++		if statErr != nil {
++			return errors.WithDeferred(cleanupErr, statErr)
 +		}
-+		return cleanupErr
-+	}
- 	defer func() {
--		if closeErr := stage.Close(); closeErr != nil {
--			d.logger.WarnContext(ctx, "closing filter staging file", slogutil.KeyError, closeErr)
--		}
++		named, statErr := os.Lstat(f.Name())
++		if errors.Is(statErr, os.ErrNotExist) {
++			return cleanupErr
++		}
++		if statErr != nil {
++			return errors.WithDeferred(cleanupErr, statErr)
++		}
++		if !os.SameFile(opened, named) {
++			return errors.WithDeferred(cleanupErr, fmt.Errorf("filter staging file changed during update"))
+ 		}
 -		if removeErr := os.Remove(stage.Name()); removeErr != nil {
 -			d.logger.WarnContext(ctx, "removing filter staging file", slogutil.KeyError, removeErr)
++		return errors.WithDeferred(cleanupErr, os.Remove(f.Name()))
++	}
++	defer func() {
 +		err = errors.WithDeferred(err, cleanupStage())
 +		if err != nil {
 +			ok = false
  		}
  	}()
  
-@@ -619,6 +630,11 @@
- 		}
- 	}()
+@@ -621,6 +642,11 @@ func (d *DNSFilter) updateIntl(ctx context.Context, flt *FilterYAML) (ok bool, e
  	if _, err = io.Copy(pending, stage); err != nil {
-+		return false, err
-+	}
+ 		return false, err
+ 	}
 +	// A failed removal would block all subsequent updates.  Do not commit
 +	// the destination or advance the filter metadata in that case.
 +	if err = cleanupStage(); err != nil {
++		return false, err
++	}
+ 	if err = d.finalizeUpdate(ctx, pending, flt, res, nil, true); err != nil {
  		return false, err
  	}
- 	if err = d.finalizeUpdate(ctx, pending, flt, res, nil, true); err != nil {
+diff --git a/internal/filtering/filter_stage_linux.go b/internal/filtering/filter_stage_linux.go
+new file mode 100644
+index 0000000..e78860d
+--- /dev/null
++++ b/internal/filtering/filter_stage_linux.go
+@@ -0,0 +1,49 @@
++package filtering
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"syscall"
++
++	"golang.org/x/sys/unix"
++)
++
++// openFilterStage holds a directory flock for the complete update transaction.
++// A dead process releases its lock automatically; only a regular private stage
++// file owned by the current service user can then be replaced.
++func openFilterStage(dataDir string) (stage *os.File, unlock func(), err error) {
++	dir, err := os.Open(filepath.Join(dataDir, "."))
++	if err != nil {
++		return nil, nil, err
++	}
++	if err = unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
++		_ = dir.Close()
++		return nil, nil, fmt.Errorf("filter staging directory is busy: %w", err)
++	}
++	release := func() { _ = dir.Close() }
++	defer func() {
++		if err != nil {
++			release()
++		}
++	}()
++	path := filepath.Join(dataDir, ".filter-download-stage")
++	info, err := os.Lstat(path)
++	if err == nil {
++		st, ok := info.Sys().(*syscall.Stat_t)
++		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 ||
++			!ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
++			return nil, nil, fmt.Errorf("unexpected abandoned filter stage: %s", path)
++		}
++		if err = os.Remove(path); err != nil {
++			return nil, nil, err
++		}
++	} else if !os.IsNotExist(err) {
++		return nil, nil, err
++	}
++	stage, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
++	if err != nil {
++		return nil, nil, err
++	}
++	return stage, release, nil
++}
+diff --git a/internal/filtering/filter_stage_other.go b/internal/filtering/filter_stage_other.go
+new file mode 100644
+index 0000000..a813543
+--- /dev/null
++++ b/internal/filtering/filter_stage_other.go
+@@ -0,0 +1,15 @@
++//go:build !linux
++
++package filtering
++
++import (
++	"os"
++	"path/filepath"
++)
++
++// Retain the original fail-closed behavior on non-OpenWrt hosts.
++func openFilterStage(dataDir string) (stage *os.File, unlock func(), err error) {
++	stage, err = os.OpenFile(filepath.Join(dataDir, ".filter-download-stage"),
++		os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
++	return stage, func() {}, err
++}
+diff --git a/internal/filtering/filter_staging_internal_test.go b/internal/filtering/filter_staging_internal_test.go
+index 94abb1b..8b852b1 100644
 --- a/internal/filtering/filter_staging_internal_test.go
 +++ b/internal/filtering/filter_staging_internal_test.go
-@@ -127,6 +127,47 @@
- 	require.Equal(t, "old staging", string(got))
- }
- 
+@@ -7,6 +7,7 @@ import (
+ 	"net/http/httptest"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"strings"
+ 	"testing"
+ )
+@@ -119,12 +120,92 @@ func TestDNSFilter_InterruptedStage(t *testing.T) {
+ 	d := newDNSFilter(t)
+ 	stage := filepath.Join(d.conf.DataDir, ".filter-download-stage")
+ 	require.NoError(t, os.WriteFile(stage, []byte("old staging"), 0600))
+-	changed, err := d.update(&FilterYAML{URL: "https://example.org/list"})
++	if runtime.GOOS != "linux" {
++		_, _, err := openFilterStage(d.conf.DataDir)
++		require.Error(t, err)
++		return
++	}
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		_, _ = w.Write([]byte("||example.org^\n"))
++	}))
++	defer srv.Close()
++	changed, err := d.update(&FilterYAML{URL: srv.URL})
++	require.NoError(t, err)
++	require.True(t, changed)
++	_, err = os.Lstat(stage)
++	require.True(t, os.IsNotExist(err))
++}
++
++func TestFilterStage_RejectsBusyAndUnexpectedObjects(t *testing.T) {
++	if runtime.GOOS != "linux" {
++		t.Skip("OpenWrt staging recovery")
++	}
++	dir := t.TempDir()
++	path := filepath.Join(dir, ".filter-download-stage")
++	stage, unlock, err := openFilterStage(dir)
++	require.NoError(t, err)
++	defer unlock()
++	_, _, err = openFilterStage(dir)
++	require.Error(t, err)
++	require.NoError(t, stage.Close())
++	require.NoError(t, os.Remove(path))
++	unlock()
++	target := filepath.Join(dir, "keep")
++	require.NoError(t, os.WriteFile(target, []byte("keep"), 0600))
++	require.NoError(t, os.Symlink(target, path))
++	_, _, err = openFilterStage(dir)
++	require.Error(t, err)
++	got, err := os.ReadFile(target)
++	require.NoError(t, err)
++	require.Equal(t, "keep", string(got))
++	require.NoError(t, os.Remove(path))
++	require.NoError(t, os.Mkdir(path, 0700))
++	_, _, err = openFilterStage(dir)
++	require.Error(t, err)
++	info, err := os.Lstat(path)
++	require.NoError(t, err)
++	require.True(t, info.IsDir())
++}
++
 +func TestDNSFilter_StageCleanupFailure(t *testing.T) {
 +	d := newDNSFilter(t)
 +	body := "||example.org^\n"
@@ -80,14 +237,14 @@
 +	body = "||example.com^\n"
 +	blockCleanup = true
 +	changed, err = d.update(flt)
-+	require.Error(t, err)
-+	require.False(t, changed)
+ 	require.Error(t, err)
+ 	require.False(t, changed)
+-	got, err := os.ReadFile(stage)
 +	require.Equal(t, oldTime, flt.LastUpdated)
 +	got, err := os.ReadFile(dest)
-+	require.NoError(t, err)
+ 	require.NoError(t, err)
+-	require.Equal(t, "old staging", string(got))
 +	require.Equal(t, original, got)
-+}
-+
+ }
+ 
  func TestPrepareFilterDirectory(t *testing.T) {
- 	work := filepath.Join(t.TempDir(), "data")
- 	cache := t.TempDir()

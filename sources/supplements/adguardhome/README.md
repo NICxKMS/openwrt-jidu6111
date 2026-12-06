@@ -9,12 +9,12 @@ No part of this recipe is selected by the firmware image.
 
 Use the matching firmware release SDK and the native explicit RECIPE
 workflow. Do not reuse packages from another build or change signing trust.
-The independently packaged LuCI application is optional.
+The independently packaged [maintained LuCI application](../luci-adguardhome/README.md) is optional.
 
 ## Lifecycle and migration
 
 Fresh installations do not start the service until the operator explicitly
-sets the UCI enabled option and starts it. Legacy configurations without an
+sets the UCI enabled option, enables the init script for boot, and starts it. Legacy configurations without an
 enabled option remain stopped until deliberate migration. Preserve both
 conffiles and explicitly choose the enable, cache and neighbor opt-ins;
 legacy configuration and recovery artifacts are not automatically moved or removed. Before upgrading, disable
@@ -35,9 +35,26 @@ when rolling back to a byte-based version.
 The init script accepts the dedicated /etc/adguardhome config directory and
 a dedicated mode-0700 service-owned absolute RAM work directory under /tmp (the normal
 /var/lib path resolves into RAM). An existing directory is never recursively
-chowned. Correct ownership and paths offline before enabling the service;
+chowned. The default RAM leaf may be tightened from 0755 or 0750 to 0700 only when its canonical path, tmpfs and ownership match. Other directories remain strict. Correct other ownership and paths offline before enabling the service;
 do not use broad jail mounts. An unsupported custom config path must be
 migrated explicitly, not automatically.
+
+### Reboot and migration checks
+
+Before upgrading a previous manually configured installation, inspect enabled
+init scripts for an old standalone filter-cache initializer (for example
+`/etc/init.d/adguard-filter-cache`). After confirming its sole purpose is
+creating the old filter-cache link, disable that script rather than deleting
+it. The maintained daemon creates the link itself. Keep the existing filter
+files and YAML. Verify the active UCI configuration against any `.apk-new`
+file; do not blindly replace the active configuration.
+
+After enabling the service, check its named daemon instance and test actual
+DNS queries on the configured LAN addresses. A successful APK transaction
+or an empty procd registration is not a healthy resolver. If preparation
+fails, inspect `logread -e adguardhome-init` and the reported path/ownership.
+Interface-up and mount events can retry an enabled unavailable daemon;
+a healthy resolver is not restarted by those events.
 
 ## Persistent filter cache (optional)
 
@@ -58,9 +75,11 @@ exclusive RAM staging file and serialized writer enforce a 16 MiB upper
 bound on each raw/normalized stream across concurrent updates. This is not a
 whole-process memory limit: a changed list may require a second destination
 copy (also in RAM when persistence is disabled). GOMEMLIMIT is a soft Go
-runtime limit in MiB, not an RSS cap. An interrupted
-staging file blocks further updates until the service is stopped and the
-specific stale stage is removed, or RAM is reset on reboot. Cleanup failures
+runtime limit in MiB, not an RSS cap. On Linux, an exclusive directory lock
+protects staging across processes. An abandoned regular, private, single-link
+staging file owned by the service user is recovered automatically after the
+previous process exits. Unexpected objects are refused and must be investigated
+offline. Cleanup failures
 are reported before replacing a persistent list. HTTP and local
 input errors leave the previous list intact. An empty or comment-only first
 download is rejected; existing-list refreshes retain upstream semantics. Raw
@@ -72,6 +91,23 @@ mtime to preserve the refresh schedule across reboot. This is a small
 metadata write, not zero NAND writes. The configured update interval is
 unchanged.
 
+### Changing cache mode
+
+Do not change the cache option while the resolver is running. First arrange a
+working independent DNS fallback, stop AdGuard Home, and back up its YAML,
+UCI settings and filter files. For RAM → persistent, provision the destination,
+copy/verify the filter files, and move the old RAM filters directory to a
+separate backup name before setting the canonical cache path. For persistent →
+RAM, verify the current filters entry is a symlink to the configured cache,
+remove only that link, and clear the UCI cache option; the daemon will recreate
+the RAM directory and download filters as needed. The persistent source files
+remain untouched. If a local filter is not downloadable, copy its verified
+contents into the new RAM directory before starting. Keep service ownership
+and mode 0700 for directories. Start and test DNS before restoring enforcement.
+If validation fails, stop and restore the saved configuration and directory/link
+layout rather than forcing startup or deleting the cache. LuCI displays cache
+mode without offering a potentially disruptive in-place toggle.
+
 ## Downstream Go optimizations
 
 The recipe prepares checksum-pinned golibs, dnsproxy and urlfilter modules in
@@ -81,8 +117,8 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r2. The experimental profile is
-1.0.1x-r2 and selects the complete pinned urlfilter revision 909f167 instead
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r3. The experimental profile is
+1.0.1x-r3 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -128,9 +164,9 @@ switching or second daemon is required.
 Once separately authorized trusted signing has produced both installable feeds,
 store them under the matching firmware build ID:
 
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r2/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r3/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r2/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r3/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -150,9 +186,11 @@ When the other known engine is installed, the matching signed feed exposes
 a separate Switch engine action. It previews and admits only the exact
 o-to-x or x-to-o transaction, with no other APK changes. Ordinary updates
 cannot perform that transition. Keep a configuration backup, working DNS
-fallback and the previous signed feed before confirming; the installer
-verifies APK state but does not automatically validate DNS health or roll
-back the service. Hardware qualification remains a separate requirement.
+fallback and the previous signed feed before confirming; the installer verifies
+APK state and, for an existing installation, checks the preserved enable state,
+running binary, DNS bindings and queries. It reports runtime failures separately
+and does not automatically roll back the service. Hardware qualification remains
+a separate requirement.
 
 Review fixes preserve bytes returned with errors, route non-ASCII URL
 patterns to the rune-aware regexp, and correct lowercase DNS request fields.

@@ -15,7 +15,8 @@ These are the maintained recipes at the current source revision. The recipe vers
 
 | Optional component | Maintained source | Recipe version |
 | --- | --- | --- |
-| AdGuard Home | [Native recipe and guide](../sources/supplements/adguardhome/README.md) | 1.0.1o-r2 (optimized), 1.0.1x-r2 (experimental) |
+| AdGuard Home | [Native recipe and guide](../sources/supplements/adguardhome/README.md) | 1.0.1o-r3 (optimized), 1.0.1x-r3 (experimental) |
+| AdGuard Home LuCI | [Pinned materializer and guide](../sources/supplements/luci-adguardhome/README.md) | 26.329.37301~8d1aecd-r1 |
 | CAKE autorate | [Native recipe and guide](../sources/supplements/cake-autorate/README.md) | 3.2.2-r2 |
 | Vantage core, theme, traffic, optional APS and Tailscale tiles | [Pinned materializer and guide](../sources/supplements/vantage/README.md) | 1.3.0-r2 |
 | DNS enforcement operator helper | [Operator guide](../scripts/router/README.md) and [script](../scripts/router/dns-enforcement) | Source revision |

@@ -1,5 +1,6 @@
 """Shared package planning, inventory snapshots and transaction verification."""
 from copy import deepcopy
+import ipaddress
 import re
 import secrets
 import subprocess
@@ -50,6 +51,88 @@ def reviewed_changes(output, names, available, *, upgrade=False, engine_switch=N
     if len(changes) != len({item["name"] for item in changes}):
         raise ValueError("APK could not plan the requested packages without other unexpected changes.")
     return changes, sum(change["size"] for change in changes)
+
+
+def adguard_state(remote):
+    """Read service state and actual DNS bindings without changing the router."""
+    script = """enabled=$(uci -q get adguardhome.config.enabled || :)
+printf 'uci=%s\\n' "$enabled"
+if /etc/init.d/adguardhome enabled >/dev/null 2>&1; then echo boot=1; else echo boot=0; fi
+if /etc/init.d/adguardhome status adguardhome >/dev/null 2>&1; then echo running=1; else echo running=0; fi
+current=0
+pids=$(pidof AdGuardHome)
+if [ -n "$pids" ]; then
+    current=1
+    installed=$(stat -Lc '%d:%i' /usr/bin/AdGuardHome) || exit 1
+    for pid in $pids; do
+        [ "$(stat -Lc '%d:%i' "/proc/$pid/exe")" = "$installed" ] || current=0
+    done
+fi
+printf 'current=%s\\n' "$current"
+netstat -lnp 2>/dev/null
+"""
+    result = remote(["sh", "-c", script], capture=True, check=False, timeout=15)
+    if result.returncode:
+        raise RuntimeError("Could not read AdGuard Home runtime state.")
+    rows = result.stdout.splitlines()
+    if (len(rows) < 4 or rows[0] not in {"uci=", "uci=0", "uci=1"} or
+            any(rows[i] not in {key + "=0", key + "=1"}
+                for i, key in enumerate(("boot", "running", "current"), 1))):
+        raise RuntimeError("Unexpected AdGuard Home runtime state.")
+    bindings = set()
+    for row in rows[4:]:
+        fields = row.split()
+        if len(fields) < 6 or fields[0] not in {"tcp", "udp"} or not fields[-1].endswith("/AdGuardHome"):
+            continue
+        address, sep, port = fields[3].rpartition(":")
+        if not sep or port != "53":
+            continue
+        try:
+            addr = ipaddress.ip_address(address.strip("[]"))
+        except ValueError:
+            continue
+        bindings.add((fields[0], str(addr)))
+    return {"enabled": rows[0][4:], "boot": rows[1] == "boot=1",
+            "running": rows[2] == "running=1", "current": rows[3] == "current=1",
+            "bindings": bindings}
+
+
+def adguard_health(remote, before):
+    """Bounded post-upgrade check, preserving deliberate disabled states."""
+    if before is None:
+        return "Fresh installation: enable and configure AdGuard Home explicitly."
+    error = "AdGuard Home health could not be verified."
+    deadline = time.monotonic() + 35
+    while True:
+        try:
+            after = adguard_state(remote)
+            if before["enabled"] != after["enabled"] or before["boot"] != after["boot"]:
+                return "AdGuard Home enable/boot state changed; inspect the preserved configuration."
+            if not before["running"] and before["enabled"] != "1":
+                return "disabled" if not after["running"] else "Previously disabled AdGuard Home started unexpectedly."
+            if not after["running"] or not after["current"]:
+                error = "AdGuard Home is not running the installed binary."
+            elif not after["bindings"] or not before["bindings"].issubset(after["bindings"]):
+                error = "AdGuard Home DNS bindings could not be preserved or verified."
+            else:
+                addresses = {addr for _, addr in (before["bindings"] or after["bindings"])}
+                for addr in sorted(addresses):
+                    if addr == "0.0.0.0":
+                        addr = "127.0.0.1"
+                    elif addr == "::":
+                        addr = "::1"
+                    result = remote(["nslookup", "example.org", addr], capture=True,
+                                    check=False, timeout=8)
+                    if result.returncode:
+                        error = "AdGuard Home DNS query failed after the package change."
+                        break
+                else:
+                    return ""
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            error = "AdGuard Home runtime/DNS verification could not be completed."
+        if time.monotonic() >= deadline:
+            return error
+        time.sleep(2)
 
 
 class PackageSession:
@@ -304,6 +387,7 @@ class PackageSession:
                 "id": secrets.token_urlsafe(12), "state": "running", "output": "",
                 "names": preview["names"], "started": time.time(), "success": None,
                 "preview_id": preview["id"], "apk_exit": None,
+                "adguard_health": "pending" if any(c["name"] == "adguardhome" for c in preview["changes"]) and "adguardhome" in preview["snapshot"] else None,
                 "versions": {name: self.available[name]["version"] for name in preview["names"]},
                 "upgrade": preview["upgrade"],
                 "engine_switch": preview["engine_switch"],
@@ -365,8 +449,14 @@ class PackageSession:
         matched = (not self.evidence_incomplete and versions(self.installed) == expected_inventory(plan["snapshot"], plan["changes"])
                    and sorted(self.operations + apk_operations(self.operation_tail)) == apk_operations(plan["output"]))
         success = matched and job["apk_exit"] == 0
+        runtime = job.get("adguard_health")
+        if success and runtime not in (None, "", "disabled"):
+            job.update(state="finished", success=False,
+                       message="APK changed, but DNS runtime verification failed: " + runtime)
+            return
         if success:
-            message = ("Engine package changed; check DNS service health." if job.get("engine_switch")
+            message = ("AdGuard Home package changed; disabled state preserved." if runtime == "disabled"
+                       else "Engine package changed and DNS runtime verified." if job.get("engine_switch")
                        else "Package updated." if job["upgrade"] else "Packages installed.")
         elif job["apk_exit"] not in (None, 0):
             message = "APK reported an error during the reviewed changes. Check the log."
@@ -389,12 +479,18 @@ class PackageSession:
             if time.monotonic() >= plan["expires"]:
                 raise ValueError("The reviewed plan expired before execution.")
             pinned = [f"{name}={self.available[name]['version']}" for name in names]
+            check_adguard = self.job.get("adguard_health") is not None
+            before = adguard_state(self.remote) if check_adguard else None
             attempted = True
             result = self.remote(
                 [*self.apk, "--progress=no", "add", "--", *pinned],
                 on_output=self.append_output, timeout=900,
             )
             code = None if result == 255 else result
+            if code == 0 and check_adguard:
+                health = adguard_health(self.remote, before)
+                with self.state_lock:
+                    self.job["adguard_health"] = health
             self.sync()
             verified = True
         except Exception as error:

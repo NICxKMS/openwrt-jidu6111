@@ -12,26 +12,42 @@ STOP=89
 PROG=/usr/bin/AdGuardHome
 USE_PROCD=1
 
-boot() {
-	ADGUARDHOME_BOOT=1
-	start "$@"
+extra_command "recover" "Retry an enabled resolver that has no running instance"
+
+startup_error() {
+	echo "AdGuard Home: $*" >&2
+	logger -t adguardhome-init -- "$*" 2>/dev/null || :
 }
 
 # Never recursively chown an existing directory. Create only a missing leaf
 # under a root-owned non-writable parent, or accept an already owned 0700 leaf.
 safe_owned_dir() {
-	local path="$1" uid="$2" gid="$3" parent
-	[ ! -L "$path" ] || return 1
+	local path="$1" uid="$2" gid="$3" repair="$4" parent actual
+	[ ! -L "$path" ] || { startup_error "Directory is a symlink: $path"; return 1; }
+	parent=$(dirname "$path") || return 1
 	if [ ! -e "$path" ]; then
-		parent=$(dirname "$path")
-		[ -d "$parent" ] && [ "$(readlink -f "$parent")" = "$parent" ] || return 1
-		case "$(stat -c '%u:%a' "$parent")" in 0:755|0:750|0:700|0:1777) ;; *) return 1;; esac
-		mkdir -m 0700 "$path" || return 1
-		chown "$uid:$gid" "$path" || return 1
+		[ -d "$parent" ] && [ "$(readlink -f "$parent")" = "$parent" ] &&
+			case "$(stat -c '%u:%a' "$parent")" in 0:755|0:750|0:700|0:1777) true;; *) false;; esac ||
+			{ startup_error "Unsafe or missing directory parent: $parent"; return 1; }
+		mkdir -m 0700 "$path" && chown "$uid:$gid" "$path" ||
+			{ startup_error "Cannot create service directory: $path"; return 1; }
 	fi
-	[ -d "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
-		[ "$(stat -c '%u:%g:%a' "$path")" = "$uid:$gid:700" ] || {
-		echo 'AdGuard directory must be dedicated, non-symlink and service-owned mode 0700.' >&2
+	[ -d "$path" ] && [ "$(readlink -f "$path")" = "$path" ] ||
+		{ startup_error "Not a canonical directory: $path"; return 1; }
+	actual=$(stat -c '%u:%g:%a' "$path") || return 1
+	# Repair only the known default RAM leaf under its trusted root-owned parent.
+	# Never recursively chmod/chown, or mutate arbitrary configured paths.
+	if [ "$repair" = default-ram ] && [ "$path" = /tmp/lib/adguardhome ] &&
+		[ "$(stat -c '%u:%g:%a' "$parent")" = 0:0:755 ] &&
+		[ "$(stat -f -c '%T' "$path")" = tmpfs ]; then
+		case "$actual" in
+			"$uid:$gid:755"|"$uid:$gid:750")
+				chmod 0700 "$path" || { startup_error "Cannot tighten mode of $path"; return 1; }
+				actual=$(stat -c '%u:%g:%a' "$path") || return 1 ;;
+		esac
+	fi
+	[ "$actual" = "$uid:$gid:700" ] || {
+		startup_error "Directory $path has $actual; expected $uid:$gid:700."
 		return 1
 	}
 }
@@ -67,11 +83,42 @@ safe_identity_dir() {
 }
 
 start_service() {
-	if [ -n "$ADGUARDHOME_BOOT" ]; then
-		# Do not start yet, wait for triggers
-		return 0
+	ADGUARDHOME_START_RC=0
+	ADGUARDHOME_RECOVERY=0
+	prepare_service || ADGUARDHOME_START_RC=$?
+	if [ "$ADGUARDHOME_START_RC" -ne 0 ]; then
+		startup_error "Service preparation failed (exit $ADGUARDHOME_START_RC)."
 	fi
+	return "$ADGUARDHOME_START_RC"
+}
 
+service_started() {
+	return "$ADGUARDHOME_START_RC"
+}
+
+status_service() {
+	# A running helper or an empty procd registration is not a DNS resolver.
+	_procd_status adguardhome adguardhome
+}
+
+recover() {
+	# Serialize queued events with explicit stop/restart. Recheck after
+	# acquiring the standard OpenWrt service lock.
+	procd_lock
+	[ "$(uci -q get adguardhome.config.enabled)" = 1 ] || return 0
+	enabled || return 0
+	local state=0
+	status_service >/dev/null 2>&1 || state=$?
+	case "$state" in
+		4|5) ;; # Registered with missing or stopped daemon instance.
+		*) return 0 ;; # Healthy, deliberately stopped, or unknown.
+	esac
+	# Use the same shell/lock descriptor; do not recursively invoke rc.common.
+	stop
+	start
+}
+
+prepare_service() {
 	config_load 'adguardhome'
 
 	local config_name='config'
@@ -93,68 +140,72 @@ start_service() {
 		'user:string:adguardhome' \
 		'verbose:bool:0' \
 		'workdir:string' \
-		'work_dir:string:/var/lib/adguardhome'
+		'work_dir:string:/var/lib/adguardhome' || { startup_error 'Invalid UCI configuration.'; return 1; }
 
 	# Compatibility with older configs
 	[ -n "$config" ] && config_file="$config"
 	[ -n "$workdir" ] && work_dir="$workdir"
 
 	[ "$enabled" = 1 ] || return 0
+	ADGUARDHOME_RECOVERY=1
 	# Do not reinterpret preserved legacy byte-valued limits as MiB.
 	case "$memlimit" in
 		0) ;;
 		''|0*|*[!0-9]*)
-			echo 'AdGuard memlimit must be a decimal MiB integer (0 disables).' >&2
+			startup_error 'AdGuard memlimit must be a decimal MiB integer (0 disables).'
 			return 1 ;;
 		*)
 			if [ "${#memlimit}" -gt 4 ] || [ "$memlimit" -gt 4096 ]; then
-				echo 'AdGuard memlimit exceeds 4096 MiB; check legacy byte units and migrate explicitly.' >&2
+				startup_error 'AdGuard memlimit exceeds 4096 MiB; check legacy byte units and migrate explicitly.'
 				return 1
 			fi ;;
 	esac
 	local uid gid config_dir real_work cache identity_dir
-	uid=$(id -u "$user") || return 1
+	uid=$(id -u "$user") || { startup_error "Unknown service user: $user"; return 1; }
 	gid=$(awk -F: -v g="$group" '$1 == g {print $3}' /etc/group)
-	[ "$uid" -gt 0 ] && [ -n "$gid" ] && [ "$gid" -gt 0 ] || return 1
+	[ "$uid" -gt 0 ] && [ -n "$gid" ] && [ "$gid" -gt 0 ] || { startup_error "Invalid non-root service account: $user:$group"; return 1; }
 
 	config_dir=$(dirname "$config_file")
 	# Only explicitly dedicated config and RAM work directories are accepted.
 	[ "$config_dir" = /etc/adguardhome ] || {
-		echo 'Use the dedicated /etc/adguardhome config directory.' >&2; return 1;
+		startup_error 'Use the dedicated /etc/adguardhome config directory.'; return 1;
 	}
 	safe_owned_dir "$config_dir" "$uid" "$gid" || return 1
-	[ ! -L "$config_file" ] || return 1
+	[ ! -L "$config_file" ] || { startup_error "Configuration is a symlink: $config_file"; return 1; }
 	if [ -e "$config_file" ]; then
 		[ -f "$config_file" ] &&
-			[ "$(stat -c '%u:%g' "$config_file")" = "$uid:$gid" ] || return 1
-		case "$(stat -c '%a' "$config_file")" in 600|640|644) ;; *) return 1;; esac
+			[ "$(stat -c '%u:%g' "$config_file")" = "$uid:$gid" ] || { startup_error "Invalid configuration file ownership/type: $config_file"; return 1; }
+		case "$(stat -c '%a' "$config_file")" in 600|640|644) ;; *) startup_error "Unexpected configuration mode: $config_file"; return 1;; esac
 	fi
 
-	case "$work_dir" in /*) ;; *) echo 'AdGuard work directory must be absolute.' >&2; return 1;; esac
+	case "$work_dir" in /*) ;; *) startup_error 'AdGuard work directory must be absolute.'; return 1;; esac
 	# Base boot creates /var -> /tmp but not necessarily /tmp/lib.
-	if [ "$work_dir" = /var/lib/adguardhome ]; then
-		[ ! -L /tmp/lib ] || return 1
-		if [ ! -e /tmp/lib ]; then mkdir -m 0755 /tmp/lib || return 1; fi
-		[ -d /tmp/lib ] && [ "$(stat -c '%u:%g:%a' /tmp/lib)" = 0:0:755 ] || return 1
+	if [ "$work_dir" = /var/lib/adguardhome ] || [ "$work_dir" = /tmp/lib/adguardhome ]; then
+		[ ! -L /tmp/lib ] || { startup_error 'Unexpected symlink: /tmp/lib'; return 1; }
+		if [ ! -e /tmp/lib ]; then
+			mkdir -m 0755 /tmp/lib || [ -d /tmp/lib ] || return 1
+		fi
+		[ -d /tmp/lib ] && [ "$(stat -c '%u:%g:%a' /tmp/lib)" = 0:0:755 ] ||
+			{ startup_error 'Unexpected ownership or mode: /tmp/lib (expected root:root 0755)'; return 1; }
 	fi
-	real_work=$(readlink -f "$work_dir") || return 1
-	case "$real_work" in /tmp/*) ;; *) echo 'AdGuard work directory must be RAM-backed.' >&2; return 1;; esac
-	safe_owned_dir "$real_work" "$uid" "$gid" || return 1
-	[ "$(stat -f -c '%T' "$real_work")" = tmpfs ] || return 1
+	real_work=$(readlink -f "$work_dir") || { startup_error "Cannot resolve work directory: $work_dir"; return 1; }
+	case "$real_work" in /tmp/*) ;; *) startup_error 'AdGuard work directory must be RAM-backed.'; return 1;; esac
+	safe_owned_dir "$real_work" "$uid" "$gid" default-ram || return 1
+	[ "$(stat -f -c '%T' "$real_work")" = tmpfs ] || { startup_error "Work directory is not tmpfs: $real_work"; return 1; }
 	work_dir="$real_work"
 	# Reject an unexpected data symlink before starting the unprivileged daemon.
-	[ ! -L "$real_work/data" ] || return 1
+	[ ! -L "$real_work/data" ] || { startup_error "Data directory is a symlink: $real_work/data"; return 1; }
 	cache=
 	if [ -n "$filter_cache_dir" ]; then
 		cache=$(readlink -f "$filter_cache_dir") || return 1
-		[ "$cache" = "$filter_cache_dir" ] && [ -d "$cache" ] || return 1
+		[ "$cache" = "$filter_cache_dir" ] && [ -d "$cache" ] || { startup_error "Persistent filter cache is not a canonical directory: $filter_cache_dir"; return 1; }
 		case "$cache" in
 			/etc/adguardhome/filters) ;;
 			/mnt/*/adguardhome-filters)
 				external_cache_mounted "$cache" || {
-					echo 'External filter cache filesystem is not mounted.' >&2; return 1;
+					startup_error "External filter cache filesystem is not mounted: $cache"; return 1;
 				} ;;
-			*) echo 'Use a dedicated persistent filter cache directory.' >&2; return 1;;
+			*) startup_error 'Use a dedicated persistent filter cache directory.'; return 1;;
 		esac
 		safe_owned_dir "$cache" "$uid" "$gid" || return 1
 		# The unprivileged process creates a missing link after reboot. Never
@@ -162,13 +213,13 @@ start_service() {
 		if [ -e "$real_work/data/filters" ] || [ -L "$real_work/data/filters" ]; then
 			[ -L "$real_work/data/filters" ] &&
 				[ "$(readlink "$real_work/data/filters")" = "$cache" ] || {
-				echo 'Persistent filter link must exactly match the canonical cache path.' >&2
+				startup_error "Persistent filter link must exactly match the canonical cache path: $cache"
 				return 1
 			}
 		fi
 	else
 		[ ! -L "$real_work/data/filters" ] || {
-			echo 'Persistent filter link exists without explicit filter_cache_dir.' >&2
+			startup_error 'Persistent filter link exists without explicit filter_cache_dir.'
 			return 1
 		}
 	fi
@@ -233,14 +284,17 @@ start_service() {
 	config_list_foreach "$config_name" jail_mount_rw procd_add_jail_mount_rw
 
 	procd_close_instance
+	return 0
 }
 
 service_triggers() {
 	procd_add_reload_trigger adguardhome
 
-	if [ -n "$ADGUARDHOME_BOOT" ]; then
-		# Wait for interfaces to be up before starting AdGuard Home for real.
-		# Prevents issues like https://github.com/openwrt/packages/issues/21868.
-		procd_add_raw_trigger 'interface.*.up' 5000 /etc/init.d/adguardhome restart
+	# Start a process immediately at boot so procd can retry early bind failures.
+	# Also recover on later interface or mount availability, without restarting
+	# a healthy resolver. A deliberate stop removes the procd service/triggers.
+	if [ "$ADGUARDHOME_RECOVERY" = 1 ]; then
+		procd_add_raw_trigger 'interface.*.up' 5000 /etc/init.d/adguardhome recover
+		procd_add_raw_trigger 'mount.add' 1000 /etc/init.d/adguardhome recover
 	fi
 }

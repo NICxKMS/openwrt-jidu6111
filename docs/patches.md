@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **60 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **61 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -103,8 +103,9 @@ Each row links to the exact repository patch. The catalog includes all **60 inve
 | [900 client identity](../sources/supplements/adguardhome/patches/900-openwrt-lan-client-identity.patch) | Capture downstream client identity changes; final policy restricted by patch 920. |
 | [910 RAM staging](../sources/supplements/adguardhome/patches/910-ram-stage-filter-updates.patch) | Stage normalized filters in RAM; replace changed content atomically. |
 | [920 bound staging and snapshots](../sources/supplements/adguardhome/patches/920-bound-staging-and-neighbor-snapshots.patch) | Bound filter/snapshot input, opt-in persistent cache, statistics-only hints. |
-| [930 fail-closed stage cleanup](../sources/supplements/adguardhome/patches/930-fail-closed-filter-stage-cleanup.patch) | Report staging cleanup failure before persistent replacement. |
-| [940 filter directory defaults](../sources/supplements/adguardhome/patches/940-preserve-filter-directory-defaults.patch) | Preserve upstream default filtering directory behavior; require absolute work directory for explicit persistent cache. |
+| [930 fail-closed stage cleanup](../sources/supplements/adguardhome/patches/930-fail-closed-filter-stage-cleanup.patch) | Recover only verified abandoned stage files under an exclusive lock; reject cleanup failure before replacement. |
+| [940 filter directory defaults](../sources/supplements/adguardhome/patches/940-preserve-filter-directory-defaults.patch) | Preserve defaults, require absolute persistent-cache work paths and tighten legacy data directory permissions as the service user. |
+| [LuCI settings compatibility](../sources/supplements/luci-adguardhome/luci.patch) | Align LuCI form fields with the maintained service contract without changing firmware feeds. |
 | [950 filter boundaries and setup](../sources/supplements/adguardhome/patches/950-validate-filter-boundaries-and-web-setup.patch) | Reject empty first downloads, enforce exact raw byte bounds, refuse unauthenticated existing configurations. |
 | [010-golibs-pr13-lazy-logging.patch](../sources/supplements/adguardhome/dependency-patches/010-golibs-pr13-lazy-logging.patch) | Lazy log formatting. |
 | [020-dnsproxy-pr554-lazy-dns-logging.patch](../sources/supplements/adguardhome/dependency-patches/020-dnsproxy-pr554-lazy-dns-logging.patch) | Avoid formatting disabled debug messages. |

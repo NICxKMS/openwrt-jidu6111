@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from package_transactions import PackageSession
+from package_transactions import PackageSession, adguard_state, adguard_health
 
 
 class PackageDashboardTests(unittest.TestCase):
@@ -234,6 +234,40 @@ class PackageDashboardTests(unittest.TestCase):
                 status, _ = self.dashboard.review({"names": ["htop"]})
                 self.assertEqual(status, 422)
                 self.assertIsNone(self.dashboard.preview)
+
+    def test_adguard_probe_checks_real_daemon_bindings(self):
+        output = ("uci=1\nboot=1\nrunning=1\ncurrent=1\n"
+                  "tcp 0 0 127.0.0.1:53 0.0.0.0:* LISTEN 9/AdGuardHome\n"
+                  "udp 0 0 ::1:53 :::* 9/AdGuardHome\n"
+                  "udp 0 0 192.0.2.1:53 0.0.0.0:* 8/dnsmasq\n")
+        state = adguard_state(lambda *a, **k: subprocess.CompletedProcess(a, 0, output))
+        self.assertTrue(state["running"])
+        self.assertEqual(state["bindings"], {("tcp", "127.0.0.1"), ("udp", "::1")})
+
+    def test_adguard_runtime_failure_is_not_package_success(self):
+        old, new = "1.0.1x-r2", "1.0.1x-r3"
+        self.installed["adguardhome"] = {"version": old}
+        self.available["adguardhome"] = {"version": new, "installed-size": 10}
+        self.plan = f"(1/1) Upgrading adguardhome ({old} -> {new})\n"
+        status, preview = self.dashboard.review({"names": ["adguardhome"], "upgrade": True})
+        self.assertEqual(status, 200)
+        original = self.remote
+        def remote(args, **kwargs):
+            if "on_output" in kwargs:
+                kwargs["on_output"](self.plan)
+                self.installed["adguardhome"] = {"version": new}
+                return 0
+            return original(args, **kwargs)
+        self.dashboard.remote = remote
+        with patch("package_transactions.adguard_state", return_value={}), \
+             patch("package_transactions.adguard_health", return_value="DNS query failed"), \
+             patch("package_transactions.Thread", side_effect=lambda target, args, daemon:
+                   SimpleNamespace(start=lambda: target(*args))):
+            status, job = self.dashboard.install({"id": preview["id"]})
+        self.assertEqual(status, 202)
+        self.assertFalse(job["success"])
+        self.assertIn("DNS runtime verification failed", job["message"])
+        self.assertEqual(job["apk_exit"], 0)
 
     def test_firmware_identity_change_blocks_review(self):
         self.dashboard.verify_identity = lambda: False
