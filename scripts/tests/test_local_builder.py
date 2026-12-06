@@ -270,7 +270,8 @@ class LocalBuilderTests(unittest.TestCase):
                 "scripts/config/conf prepare-tmpinfo dirclean:\n\t@true\n")
             (project / "config").mkdir()
             (project / "config/jidu6111.diffconfig").write_text(
-                "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n")
+                "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n"
+                "CONFIG_PACKAGE_base=y\nCONFIG_PACKAGE_optional=m\n")
             env = dict(os.environ, XDG_STATE_HOME=str(root / "state"),
                        JIDU6111_BUILD_ROOT=str(root / "builds"),
                        JIDU6111_DOWNLOAD_CACHE=str(root / "downloads"))
@@ -286,6 +287,15 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertIn("CONFIG_CCACHE=y", (tree / ".config").read_text())
             self.assertIn(f'CONFIG_CCACHE_DIR="{cache}"', (tree / ".config").read_text())
             self.assertTrue(cache.is_dir())
+            self.assertIn("CONFIG_PACKAGE_optional=m", (tree / ".config").read_text())
+            result = run("configure", "OPTIONAL_PACKAGES=0")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("CONFIG_PACKAGE_base=y", (tree / ".config").read_text())
+            self.assertNotIn("CONFIG_PACKAGE_optional=m", (tree / ".config").read_text())
+            result = run("configure", "OPTIONAL_PACKAGES=invalid")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(run("configure").returncode, 0)
+            self.assertIn("CONFIG_PACKAGE_optional=m", (tree / ".config").read_text())
             # Both historical recipe locations and dangling links must fail.
             for parent in (tree / "package", tree / "package/feeds/nicx_monitor"):
                 parent.mkdir(parents=True, exist_ok=True)

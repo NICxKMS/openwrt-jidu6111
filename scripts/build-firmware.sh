@@ -202,7 +202,7 @@ downloads=$(realpath -e -- "$downloads")
 exec {download_lock}<"$downloads"
 flock -xn "$download_lock" || fail "Shared download cache is in use: $downloads"
 export TMPDIR="$workspace/tmp" XDG_CACHE_HOME="$workspace/cache" CCACHE_DISABLE=1
-unset JIDU6111_RADIO JIDU6111_CCACHE JIDU6111_OPENWRT_PROJECT
+unset JIDU6111_RADIO JIDU6111_CCACHE JIDU6111_OPTIONAL_PACKAGES JIDU6111_OPENWRT_PROJECT
 export MAKEFLAGS= MFLAGS=
 
 if [[ -z ${JIDU6111_OPENWRT_REFERENCE:-} && -d $project/openwrt/.git ]] &&
@@ -326,7 +326,7 @@ else
     if [[ -n $package_metadata ]]; then
         python3 -B "$project/scripts/package_build.py" configure "$package_metadata" "$openwrt"
     else
-        "${guard[@]}" make -C "$source" configure BUILD_RADIO=both CCACHE=0
+        "${guard[@]}" make -C "$source" configure BUILD_RADIO=both CCACHE=0 OPTIONAL_PACKAGES=1
     fi
     sha256sum < "$openwrt/.config" | cut -d' ' -f1 > "$workspace/config.sha256.tmp"
     mv -T -- "$workspace/config.sha256.tmp" "$workspace/config.sha256"

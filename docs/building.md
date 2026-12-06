@@ -45,9 +45,12 @@ The single [canonical configuration](../config/jidu6111.diffconfig) selects both
 | `make configure` | Resolve the canonical configuration for both variants |
 | `make configure BUILD_RADIO=dual-band` | Select dual-band only |
 | `make configure BUILD_RADIO=wcss-off` | Select memory-optimized 5 GHz-only firmware |
+| `make configure OPTIONAL_PACKAGES=0` | Local firmware check without explicitly selected feed-only APKs |
 | `make menuconfig` | Customize the local experimental configuration |
 | `make download` | Prefetch source archives |
 | `make build` | Compile the configured tree |
+
+For a local firmware compilation check, use `make configure OPTIONAL_PACKAGES=0` then `make build`. This removes explicit modular feed selections from the configuration seed; native Kconfig still resolves necessary dependencies. It does not change the tracked canonical configuration. Use a suitable existing experimental checkout, not the sealed release workspace. Changing an existing configuration can require native cleanup; do not switch a compatible warm build back and forth solely for testing. Return to the normal configuration with `make configure`. The release builder always uses the canonical package selection and produces its required signed feed. AdGuard and Router Monitor APKs remain independent, on-demand builds.
 
 Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI layers without a container runtime. The importer checks SHA-256, byte size, toolchain source identity and compiler version. Native Make validates preparation stamps. If a pin cannot be verified or the compiler recipes are incompatible, stop and review the pins rather than substituting another compiler.
 
@@ -119,8 +122,7 @@ output paths differ. Supplemental SDK builds use an exact SDK namespace
 (and isolate explicit dependency overrides). Native release firmware
 workspaces remain bound to their signing identity, because their trust
 key is embedded in the image; the full native tree is not interchangeable
-across firmware signing keys. Release C/C++ compiler-cache policy is
-unchanged. Different build roots use the same account-wide download cache by default; if overriding it, use the same explicit path for matching builds.
+across firmware signing keys. Release C/C++ compiler caching is enabled by default. Different build roots use the same account-wide download cache by default; if overriding it, use the same explicit path for matching builds.
 
 Incremental reuse depends on the effective source, configuration and retained build state. Compare cold and warm builds separately; record cache state, jobs, wall time, aggregate memory and disk use. GNU time maximum RSS is not aggregate parallel-build memory.
 

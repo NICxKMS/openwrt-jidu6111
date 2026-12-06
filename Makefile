@@ -3,6 +3,7 @@
 
 JOBS ?= 8
 CCACHE ?= 1
+OPTIONAL_PACKAGES ?= 1
 # Native release caching qualified against independent uncached and warm builds.
 RELEASE_CCACHE ?= 1
 # Show native warnings without retaining verbose per-package logs.
@@ -28,6 +29,7 @@ BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-
 COMMIT ?= $(shell git rev-parse HEAD)
 export JIDU6111_RADIO := $(BUILD_RADIO)
 configure local-configure: export JIDU6111_CCACHE := $(CCACHE)
+configure local-configure: export JIDU6111_OPTIONAL_PACKAGES := $(OPTIONAL_PACKAGES)
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
@@ -38,6 +40,7 @@ help:
 	  'make host-deps       Install Ubuntu/Debian build dependencies' \
 	  'make source feeds    Prepare pinned OpenWrt and package sources' \
 	  'make configure       Configure both radio variants. BUILD_RADIO=dual-band or wcss-off selects one.' \
+	  '                     OPTIONAL_PACKAGES=0 skips explicit feed-only selections for local firmware checks.' \
 	  '                     Local ccache is enabled by default; use CCACHE=0 to disable it.' \
 	  '                     Builds show warnings by default; add V=s only for verbose diagnostics.' \
 	  'make menuconfig      Customize this local build' \

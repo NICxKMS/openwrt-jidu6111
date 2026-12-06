@@ -19,6 +19,16 @@ elif (( $# )); then
     exit 2
 fi
 
+optional=${JIDU6111_OPTIONAL_PACKAGES:-1}
+case "$optional" in
+    0|1) ;;
+    *) echo 'OPTIONAL_PACKAGES must be 0 or 1.' >&2; exit 1 ;;
+esac
+if [[ -n $resolve_output && $optional == 0 ]]; then
+    echo 'Canonical configuration resolution requires OPTIONAL_PACKAGES=1.' >&2
+    exit 1
+fi
+
 radio=${JIDU6111_RADIO:-both}
 case "$radio" in
     both) excluded= ;;
@@ -43,7 +53,9 @@ seed=$(mktemp tmp/.config-seed.XXXXXX)
 resolved=$(mktemp tmp/.config.XXXXXX)
 trap 'rm -f "$seed" "$resolved" "$resolved.old"' EXIT
 
-awk -F= -v excluded="$excluded" -v root="$PWD" '
+# Drop explicit feed-only selections, not the native dependency resolver.
+awk -F= -v excluded="$excluded" -v root="$PWD" -v optional="$optional" '
+    optional == 0 && /^CONFIG_PACKAGE_[^=]+=m$/ { next }
     $1 != excluded || excluded == "" { gsub(/@OPENWRT_DIR@/, root); print }
 ' "$seed_source" > "$seed"
 case ${JIDU6111_CCACHE:-0} in
@@ -73,7 +85,12 @@ esac
 ./scripts/config/conf --defconfig="$seed" -w "$resolved" Config.in
 # Compare whole lines in a single pass; preserve the exact seed contract and
 # the first missing-setting diagnostic without spawning grep for every option.
-awk 'FILENAME == ARGV[1] { selected[$0] = 1; next }
+awk -v optional="$optional" 'FILENAME == ARGV[1] { selected[$0] = 1; next }
+    # The external libatomic file spec is invisible when no selected package
+    # needs libatomic. Keep validating it whenever libatomic is selected.
+    optional == 0 && /^CONFIG_LIBATOMIC_FILE_SPEC=/ &&
+        !("CONFIG_PACKAGE_libatomic=y" in selected) &&
+        !("CONFIG_PACKAGE_libatomic=m" in selected) { next }
     /^(CONFIG_.+=.+|# CONFIG_.+ is not set)$/ && !($0 in selected) {
         printf "Could not select %s. Check the source revision and feed dependencies.\n", $0 > "/dev/stderr"
         exit 1
