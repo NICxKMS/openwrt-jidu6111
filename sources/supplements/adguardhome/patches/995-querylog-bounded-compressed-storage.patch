@@ -1,6 +1,6 @@
 diff --git a/cmd/querylog-migrate/main.go b/cmd/querylog-migrate/main.go
 new file mode 100644
-index 0000000..3dafef1
+index 0000000000000000000000000000000000000000..3dafef175edc7e92e7a436328ff3086276b3b726
 --- /dev/null
 +++ b/cmd/querylog-migrate/main.go
 @@ -0,0 +1,53 @@
@@ -58,23 +58,33 @@ index 0000000..3dafef1
 +	}
 +}
 diff --git a/internal/configmgr/querylog.go b/internal/configmgr/querylog.go
-index 1ef60b4..1eca65b 100644
+index 1ef60b44d1913057ab3c042ae6b7be64a1ac09fe..466965908824d5d29b91bd293426c46dd394c9c6 100644
 --- a/internal/configmgr/querylog.go
 +++ b/internal/configmgr/querylog.go
-@@ -8,6 +8,12 @@ import (
+@@ -6,8 +6,22 @@ import (
+ 	"github.com/AdguardTeam/golibs/validate"
+ )
  
++const (
++	// DefaultQueryLogStorageMode is the embedded query-log storage default.
++	DefaultQueryLogStorageMode = "lz4"
++
++	// DefaultQueryLogStorageMaxMiB is the default compressed storage budget.
++	DefaultQueryLogStorageMaxMiB = 16
++)
++
  // QueryLogConfig is the on-disk query log configuration.
  type QueryLogConfig struct {
 +	// StorageMode selects the optional downstream compressed backend.
-+	StorageMode string `yaml:"storage_mode,omitempty"`
++	StorageMode string `yaml:"storage_mode"`
 +
 +	// StorageMaxMiB bounds compressed query-log block storage, including staging.
-+	StorageMaxMiB uint `yaml:"storage_max_mib,omitempty"`
++	StorageMaxMiB uint `yaml:"storage_max_mib"`
 +
  	// DirPath is the custom directory for logs.  If it's empty the default
  	// directory will be used.
  	DirPath string `yaml:"dir_path"`
-@@ -43,7 +49,17 @@ func (c *QueryLogConfig) Validate() (err error) {
+@@ -43,7 +57,17 @@ func (c *QueryLogConfig) Validate() (err error) {
  		return errors.ErrNoValue
  	}
  
@@ -95,7 +105,7 @@ index 1ef60b4..1eca65b 100644
  }
 diff --git a/internal/dnsforward/querylog_nonblocking_internal_test.go b/internal/dnsforward/querylog_nonblocking_internal_test.go
 new file mode 100644
-index 0000000..c46d482
+index 0000000000000000000000000000000000000000..c46d482410c395a7d6ad4c4e34bacb2497791a9b
 --- /dev/null
 +++ b/internal/dnsforward/querylog_nonblocking_internal_test.go
 @@ -0,0 +1,153 @@
@@ -252,8 +262,88 @@ index 0000000..c46d482
 +		})
 +	}
 +}
+diff --git a/internal/home/config.go b/internal/home/config.go
+index 1753e1b8dcf872797d9701ddf955376ecefc1181..9be43414323808e42d969a891bc869dc260487f2 100644
+--- a/internal/home/config.go
++++ b/internal/home/config.go
+@@ -288,6 +288,8 @@ var config = &configuration{
+ 		PortDNSOverQUIC: defaultPortQUIC,
+ 	},
+ 	QueryLog: configmgr.QueryLogConfig{
++		StorageMode:    configmgr.DefaultQueryLogStorageMode,
++		StorageMaxMiB:  configmgr.DefaultQueryLogStorageMaxMiB,
+ 		DirPath:        "",
+ 		Ignored:        []string{},
+ 		Interval:       timeutil.Duration(90 * timeutil.Day),
+@@ -570,6 +572,7 @@ func validateConfig(ctx context.Context, l *slog.Logger, fileData []byte) (err e
+ 	var errs []error
+ 	errs = validate.Append(errs, "dhcp", config.DHCP)
+ 	errs = validate.Append(errs, "http", &config.HTTPConfig)
++	errs = validate.Append(errs, "querylog", &config.QueryLog)
+ 	errs = validate.Append(errs, "clients", config.Clients)
+ 
+ 	if len(errs) > 0 {
+diff --git a/internal/home/config_internal_test.go b/internal/home/config_internal_test.go
+index 6ab92acb785403d7395f3a8b0f49db18f1453030..b55945a95cf68b4419cf15fa592211cd98b1ec0a 100644
+--- a/internal/home/config_internal_test.go
++++ b/internal/home/config_internal_test.go
+@@ -5,9 +5,11 @@ import (
+ 	"path/filepath"
+ 	"testing"
+ 
++	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
+ 	"github.com/AdguardTeam/golibs/testutil"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
++	yaml "go.yaml.in/yaml/v4"
+ )
+ 
+ func TestConfigFilePath(t *testing.T) {
+@@ -89,3 +91,42 @@ func TestConfigFilePath(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// TestQueryLogStorageDefaults exercises the same preseeded YAML decoding and
++// serialization used by startup and the native configuration writer.
++func TestQueryLogStorageDefaults(t *testing.T) {
++	for _, tc := range []struct {
++		name, data, mode string
++		budget           uint
++		valid            bool
++	}{
++		{"missing", "enabled: false\nsize_memory: 77\n", "lz4", 16, true},
++		{"json", "storage_mode: json\nenabled: false\nsize_memory: 77\n", "json", 16, true},
++		{"hc", "storage_mode: lz4hc\nstorage_max_mib: 8\nenabled: false\nsize_memory: 77\n", "lz4hc", 8, true},
++		{"explicit_zero", "storage_mode: lz4\nstorage_max_mib: 0\nenabled: false\nsize_memory: 77\n", "lz4", 0, true},
++		{"explicit_empty", "storage_mode: \"\"\nenabled: false\nsize_memory: 77\n", "", 16, true},
++		{"bad_mode", "storage_mode: invalid\nenabled: false\nsize_memory: 77\n", "invalid", 16, false},
++		{"bad_budget", "storage_mode: lz4\nstorage_max_mib: 1\nenabled: false\nsize_memory: 77\n", "lz4", 1, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			c := config.QueryLog
++			require.NoError(t, yaml.Unmarshal([]byte(tc.data), &c))
++			assert.Equal(t, tc.mode, c.StorageMode)
++			assert.Equal(t, tc.budget, c.StorageMaxMiB)
++			assert.False(t, c.Enabled)
++			assert.Equal(t, uint(77), c.MemSize)
++			if !tc.valid {
++				require.Error(t, c.Validate())
++				return
++			}
++			require.NoError(t, c.Validate())
++			data, err := yaml.Marshal(c)
++			require.NoError(t, err)
++			assert.Contains(t, string(data), "storage_mode:")
++			assert.Contains(t, string(data), "storage_max_mib:")
++			var roundTrip configmgr.QueryLogConfig
++			require.NoError(t, yaml.Unmarshal(data, &roundTrip))
++			assert.Equal(t, c, roundTrip)
++		})
++	}
++}
 diff --git a/internal/home/dns.go b/internal/home/dns.go
-index 08fb565..5b26fbb 100644
+index 08fb565c43f85809b6527a129a13f37023e3748c..5b26fbbfc62f476f7c70d9c86cb0abde431e7010 100644
 --- a/internal/home/dns.go
 +++ b/internal/home/dns.go
 @@ -83,6 +83,8 @@ func initDNS(
@@ -267,7 +357,7 @@ index 08fb565..5b26fbb 100644
  		MemSize:           config.QueryLog.MemSize,
 diff --git a/internal/querylog/blockintegration_internal_test.go b/internal/querylog/blockintegration_internal_test.go
 new file mode 100644
-index 0000000..ccd488e
+index 0000000000000000000000000000000000000000..ccd488e696ead1fa0e3bc41b42048768d4a946c2
 --- /dev/null
 +++ b/internal/querylog/blockintegration_internal_test.go
 @@ -0,0 +1,281 @@
@@ -554,7 +644,7 @@ index 0000000..ccd488e
 +}
 diff --git a/internal/querylog/blockreader.go b/internal/querylog/blockreader.go
 new file mode 100644
-index 0000000..6e9c219
+index 0000000000000000000000000000000000000000..6e9c219f5bc49945e30769348fb3c55ea5f1ecc3
 --- /dev/null
 +++ b/internal/querylog/blockreader.go
 @@ -0,0 +1,75 @@
@@ -635,7 +725,7 @@ index 0000000..6e9c219
 +}
 diff --git a/internal/querylog/blocksearch.go b/internal/querylog/blocksearch.go
 new file mode 100644
-index 0000000..3c374ef
+index 0000000000000000000000000000000000000000..3c374efa57e9a1a823d723d87c9113b754c9f9cd
 --- /dev/null
 +++ b/internal/querylog/blocksearch.go
 @@ -0,0 +1,127 @@
@@ -768,7 +858,7 @@ index 0000000..3c374ef
 +}
 diff --git a/internal/querylog/blockstore.go b/internal/querylog/blockstore.go
 new file mode 100644
-index 0000000..52645fc
+index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845b702cce2
 --- /dev/null
 +++ b/internal/querylog/blockstore.go
 @@ -0,0 +1,483 @@
@@ -1257,7 +1347,7 @@ index 0000000..52645fc
 +}
 diff --git a/internal/querylog/blockstore_internal_test.go b/internal/querylog/blockstore_internal_test.go
 new file mode 100644
-index 0000000..48ef388
+index 0000000000000000000000000000000000000000..48ef3888a52a41035d3f539cf2d5721ca2b6b672
 --- /dev/null
 +++ b/internal/querylog/blockstore_internal_test.go
 @@ -0,0 +1,229 @@
@@ -1492,7 +1582,7 @@ index 0000000..48ef388
 +}
 diff --git a/internal/querylog/blockwriter.go b/internal/querylog/blockwriter.go
 new file mode 100644
-index 0000000..53c278d
+index 0000000000000000000000000000000000000000..53c278d161b1ad5f400dfde03c4ae64c11037538
 --- /dev/null
 +++ b/internal/querylog/blockwriter.go
 @@ -0,0 +1,80 @@
@@ -1577,7 +1667,7 @@ index 0000000..53c278d
 +	return err
 +}
 diff --git a/internal/querylog/entry.go b/internal/querylog/entry.go
-index 67272bb..6a6e6b6 100644
+index 67272bbaa18f3f78852dfce8be35f323038ec3c0..6a6e6b6e57548ac1e1847de459e1ab6742873a41 100644
 --- a/internal/querylog/entry.go
 +++ b/internal/querylog/entry.go
 @@ -14,6 +14,8 @@ import (
@@ -1590,7 +1680,7 @@ index 67272bb..6a6e6b6 100644
  	client *Client
  
 diff --git a/internal/querylog/http.go b/internal/querylog/http.go
-index fdd0523..11d9cdb 100644
+index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..11d9cdb3228e8f80d7a675b558ff3fc6aa69dfdf 100644
 --- a/internal/querylog/http.go
 +++ b/internal/querylog/http.go
 @@ -23,6 +23,11 @@ import (
@@ -1694,7 +1784,7 @@ index fdd0523..11d9cdb 100644
  
 diff --git a/internal/querylog/lifecycle_internal_test.go b/internal/querylog/lifecycle_internal_test.go
 new file mode 100644
-index 0000000..e8cc86a
+index 0000000000000000000000000000000000000000..e8cc86a4f783ee4f958efe50f792da99ffa6ebb9
 --- /dev/null
 +++ b/internal/querylog/lifecycle_internal_test.go
 @@ -0,0 +1,61 @@
@@ -1761,7 +1851,7 @@ index 0000000..e8cc86a
 +}
 diff --git a/internal/querylog/mode_switch_review_test.go b/internal/querylog/mode_switch_review_test.go
 new file mode 100644
-index 0000000..9ad7f8e
+index 0000000000000000000000000000000000000000..9ad7f8e2cb586d68e1a2b5cb5daf4d6174fb2009
 --- /dev/null
 +++ b/internal/querylog/mode_switch_review_test.go
 @@ -0,0 +1,49 @@
@@ -1816,7 +1906,7 @@ index 0000000..9ad7f8e
 +}
 diff --git a/internal/querylog/nonblocking_internal_test.go b/internal/querylog/nonblocking_internal_test.go
 new file mode 100644
-index 0000000..1ca76da
+index 0000000000000000000000000000000000000000..1ca76da5c833c13e66d3177abe001fae44b90bec
 --- /dev/null
 +++ b/internal/querylog/nonblocking_internal_test.go
 @@ -0,0 +1,137 @@
@@ -1959,7 +2049,7 @@ index 0000000..1ca76da
 +}
 diff --git a/internal/querylog/offline.go b/internal/querylog/offline.go
 new file mode 100644
-index 0000000..a70c43b
+index 0000000000000000000000000000000000000000..a70c43b5c07b5a23f8b297adf6951ddd445bf5b7
 --- /dev/null
 +++ b/internal/querylog/offline.go
 @@ -0,0 +1,231 @@
@@ -2196,7 +2286,7 @@ index 0000000..a70c43b
 +}
 diff --git a/internal/querylog/offline_internal_test.go b/internal/querylog/offline_internal_test.go
 new file mode 100644
-index 0000000..9744acf
+index 0000000000000000000000000000000000000000..9744acf1953b0f62094a46a498b3ae2cea5760ec
 --- /dev/null
 +++ b/internal/querylog/offline_internal_test.go
 @@ -0,0 +1,87 @@
@@ -2289,7 +2379,7 @@ index 0000000..9744acf
 +}
 diff --git a/internal/querylog/pending.go b/internal/querylog/pending.go
 new file mode 100644
-index 0000000..670f85b
+index 0000000000000000000000000000000000000000..670f85b5bd4f81eabc6aa079993e9e7006130c0a
 --- /dev/null
 +++ b/internal/querylog/pending.go
 @@ -0,0 +1,221 @@
@@ -2516,7 +2606,7 @@ index 0000000..670f85b
 +}
 diff --git a/internal/querylog/pending_internal_test.go b/internal/querylog/pending_internal_test.go
 new file mode 100644
-index 0000000..f4bf146
+index 0000000000000000000000000000000000000000..f4bf1463e9fb630433825929c42200dbf5db4ad6
 --- /dev/null
 +++ b/internal/querylog/pending_internal_test.go
 @@ -0,0 +1,51 @@
@@ -2572,7 +2662,7 @@ index 0000000..f4bf146
 +	require.EqualValues(t, 1, l.droppedOversize.Load())
 +}
 diff --git a/internal/querylog/qlog.go b/internal/querylog/qlog.go
-index 24a42bc..7da838e 100644
+index 24a42bc7b25b086479ef267646b3e1b68c938658..7da838e8b414c62eb7cec79a0ac35915e73cd755 100644
 --- a/internal/querylog/qlog.go
 +++ b/internal/querylog/qlog.go
 @@ -7,12 +7,12 @@ import (
@@ -2912,7 +3002,7 @@ index 24a42bc..7da838e 100644
 +	return true
  }
 diff --git a/internal/querylog/querylog.go b/internal/querylog/querylog.go
-index 3161880..9242280 100644
+index 3161880e0b2b406a5b5bbf92015487b2498608bd..9242280b423c5e4e09f65ddce67bcc5550e22f57 100644
 --- a/internal/querylog/querylog.go
 +++ b/internal/querylog/querylog.go
 @@ -13,7 +13,6 @@ import (
@@ -3005,7 +3095,7 @@ index 3161880..9242280 100644
  	return l, nil
  }
 diff --git a/internal/querylog/querylogfile.go b/internal/querylog/querylogfile.go
-index c6e0b86..c73275e 100644
+index c6e0b864cc4088274e86b1049762c571cf6ac11d..c73275e52bf4f5780752d7fa6dbb723785022b82 100644
 --- a/internal/querylog/querylogfile.go
 +++ b/internal/querylog/querylogfile.go
 @@ -20,11 +20,18 @@ const errNothingToWrite errors.Error = "nothing to write to file"
@@ -3102,7 +3192,7 @@ index c6e0b86..c73275e 100644
  	if err != nil && !errors.Is(err, os.ErrNotExist) {
  		l.logger.ErrorContext(ctx, "reading oldest record for rotation", slogutil.KeyError, err)
 diff --git a/internal/querylog/search.go b/internal/querylog/search.go
-index 5f15d5c..cf8ff4e 100644
+index 5f15d5c3d3441bbbc03cc3452e8deaaefe737330..cf8ff4e87018e8ff422b6176cd8f1342f4d783b6 100644
 --- a/internal/querylog/search.go
 +++ b/internal/querylog/search.go
 @@ -41,78 +41,94 @@ func (l *queryLog) client(clientID, ip string, cache clientCache) (c *Client, er
@@ -3310,7 +3400,7 @@ index 5f15d5c..cf8ff4e 100644
  	}
  
 diff --git a/internal/querylog/searchparams.go b/internal/querylog/searchparams.go
-index db31bc7..9b6937e 100644
+index db31bc785373644ae86b5d6e5cc9b4eb8c058404..9b6937e2b67a52f540ff3d136c6bc0d5698a91f6 100644
 --- a/internal/querylog/searchparams.go
 +++ b/internal/querylog/searchparams.go
 @@ -17,6 +17,9 @@ const (

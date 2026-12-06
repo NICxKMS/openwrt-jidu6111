@@ -35,7 +35,7 @@ Edit tracked inputs, not generated OpenWrt trees or SDK extractions. Pin immutab
 
 - Use native Make entrypoints and verified official host tools and GCC/musl. Do not substitute toolchains or compile them unnecessarily.
 - Inspect disk, RAM and concurrent builds. Reuse compatible stamps, objects, downloads and external compiler cache; preserve locks, seals, ownership and space guards.
-- Invalidate conservatively for unknown/shared changes. Release builds exclude compiler caching. Prefer scoped preparation; use the canonical builder for release firmware.
+- Invalidate conservatively for unknown/shared changes. Release builds use qualified native compiler caching by default; historical SDK reconstruction preserves its original configuration and explicit uncached qualification remains available. Prefer scoped preparation; use the canonical builder for release firmware.
 
 Preview cleanup with `make cleanup` or `make prune-sdk`; inspect owners, locks, edits, SDK/recovery references and retained caches before authorized deletion.
 
