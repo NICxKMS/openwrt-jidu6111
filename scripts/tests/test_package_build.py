@@ -34,6 +34,44 @@ class PackageBuildTests(unittest.TestCase):
         self.dev = {**self.stable, "build_id": "a" * 32}
         self.package = {"name": "new-package", "version": "1.0-r1", "arch": "aarch64_cortex-a53"}
 
+    def test_shared_profile_recipe_contract(self):
+        from package_build import profile_variants
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for profile in ("optimized", "experimental"):
+                recipe = root / profile
+                recipe.mkdir()
+                (recipe / "Makefile").write_text("PKG_NAME:=adguardhome")
+                (recipe / "engine-profile").write_text(profile + "\n")
+            args = SimpleNamespace(package="adguardhome", exact_base=True,
+                                   recipe=str(root / "optimized"), dependency_recipe=[],
+                                   next_profile=[str(root / "experimental"), str(root / "out")])
+            self.assertEqual(len(profile_variants(args)), 2)
+            (root / "experimental/Makefile").write_text("different dependency graph")
+            with self.assertRaisesRegex(ValueError, "differ only"):
+                profile_variants(args)
+
+    def test_shared_native_cache_reused_invalidated_and_discarded(self):
+        from package_build import reusable_profile_workspace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            with reusable_profile_workspace(root, scratch, "sdk-one", reuse=True) as cache:
+                (cache / "openwrt").mkdir()
+                (cache / "openwrt/private-key.pem").symlink_to(root / "key")
+                (cache / "compiled").touch()
+            self.assertFalse((cache / "openwrt/private-key.pem").is_symlink())
+            with reusable_profile_workspace(root, scratch, "sdk-one", reuse=True) as same:
+                self.assertEqual(cache, same)
+                self.assertTrue((same / "compiled").is_file())
+            with reusable_profile_workspace(root, scratch, "sdk-two", reuse=True) as new:
+                self.assertFalse((new / "compiled").exists())
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                with reusable_profile_workspace(root, scratch, "sdk-two", reuse=True):
+                    raise RuntimeError("fixture failure")
+            self.assertFalse(cache.exists())
+
     def test_sdk_cli_verbosity_defaults_to_warnings_and_accepts_explicit_verbose(self):
         from unittest.mock import patch
         from package_build import main

@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 from hashlib import sha256
@@ -402,17 +403,112 @@ def verify_builder_digest(expected):
         raise ValueError("Package builder changed during the build")
 
 
+def profile_variants(args):
+    """One exact SDK, one package, two independently published recipes."""
+    next_profile = getattr(args, "next_profile", None)
+    if not next_profile:
+        return [args]
+    if (args.package != "adguardhome" or not args.exact_base
+            or not args.recipe or args.dependency_recipe):
+        raise ValueError("Shared profile builds require exact-base AdGuard Home recipes")
+    other = copy(args)
+    other.recipe, output = next_profile
+    other.output = Path(output).absolute()
+    other.next_profile = None
+    # The shared native dependency configuration must be identical. Only
+    # the engine marker may differ between the two materialized snapshots.
+    left, right = (validate_external_recipe(Path(path)) for path in (args.recipe, other.recipe))
+    def common(directory):
+        return {p.relative_to(directory).as_posix(): (digest(p), p.stat().st_mode & 0o777)
+                for p in directory.rglob("*") if p.is_file() and p != directory / "engine-profile"}
+    if (common(left) != common(right)
+            or {(left / "engine-profile").read_text().strip(),
+                (right / "engine-profile").read_text().strip()} != {"optimized", "experimental"}):
+        raise ValueError("Profile recipes must differ only in their engine marker")
+    return [args, other]
+
+
+@contextmanager
+def reusable_profile_workspace(root, staging, fingerprint, *, reuse):
+    """Retain one native workspace, not copied compiler trees or fake stamps.
+
+    An incomplete build or changed SDK/builder/signing identity discards this
+    single owned cache. The package lock serializes all access.
+    """
+    if not reuse:
+        yield staging
+        return
+    folder = root / "adguard-sdk-cache"
+    owner = folder / ".jidu6111-owned"
+    ready = folder / "ready.json"
+    if folder.exists() or folder.is_symlink():
+        if (folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.getuid()
+                or folder.stat().st_mode & 0o077 or not owner.is_file() or owner.is_symlink()):
+            raise ValueError("Unrecognized shared AdGuard SDK cache")
+        if not ready.is_file() or ready.is_symlink() or ready.read_text() != fingerprint:
+            shutil.rmtree(folder)
+    if not folder.exists():
+        folder.mkdir(mode=0o700)
+        owner.touch()
+    else:
+        print("Reusing native AdGuard SDK and compiled dependencies", flush=True)
+    ready.unlink(missing_ok=True)
+    try:
+        yield folder
+    except BaseException:
+        shutil.rmtree(folder)
+        raise
+    else:
+        key_link = folder / "openwrt/private-key.pem"
+        if key_link.is_symlink():
+            key_link.unlink()
+        ready.write_text(fingerprint)
+
+
+def external_go_bootstrap(path):
+    """Use OpenWrt's native external-bootstrap option, not forged host stamps."""
+    if path is None:
+        return None
+    root = Path(path).resolve(strict=True)
+    if (not re.fullmatch(r"/[A-Za-z0-9_./+@-]+", str(root))
+            or not (root / "src").is_dir() or not (root / "pkg").is_dir()):
+        raise ValueError("Select a complete Linux Go bootstrap tree")
+    binary = root / "bin/go"
+    env = dict(native_environment(), GOENV="off", GOTOOLCHAIN="local", GOROOT=str(root))
+    version = subprocess.check_output([binary, "version"], env=env, text=True).strip()
+    if not re.fullmatch(r"go version go[0-9.]+ linux/(amd64|arm64)", version):
+        raise ValueError("Select a working precompiled Linux Go distribution")
+    # Include the compiler, its sources and tool executables in the cache
+    # identity, using the same content+mode hashing as recipe provenance.
+    records = []
+    for file in sorted(root.rglob("*")):
+        if file.is_symlink():
+            raise ValueError("Go bootstrap tree must not contain symlinks")
+        if file.is_file():
+            records.append((file.relative_to(root).as_posix(), file.stat().st_mode & 0o777, digest(file)))
+    return {"root": str(root), "version": version,
+            "tree_sha256": sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()}
+
+
 def compile_package(args):
-    args.builder_sha256 = digest(Path(__file__))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
-    overrides = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
-    args.recipe_provenance = {name: recipe_provenance(path) for name, path in sorted(overrides.items())}
-    if not re.fullmatch(r"[1-9][0-9]{0,2}", args.jobs):
-        raise ValueError("JOBS must be a positive integer below 1000")
-    args.output = args.output.parent.resolve(strict=True) / args.output.name
-    if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
-        raise ValueError("OUTPUT must name a new directory under an existing parent")
+    variants = profile_variants(args)
+    builder_sha256 = digest(Path(__file__))
+    for variant in variants:
+        variant.builder_sha256 = builder_sha256
+        overrides = recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)
+        variant.recipe_provenance = {name: recipe_provenance(path) for name, path in sorted(overrides.items())}
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", variant.jobs):
+            raise ValueError("JOBS must be a positive integer below 1000")
+        variant.output = variant.output.parent.resolve(strict=True) / variant.output.name
+        if variant.output.exists() or variant.output.is_symlink() or not variant.output.parent.is_dir():
+            raise ValueError("OUTPUT must name a new directory under an existing parent")
+    if len({v.output for v in variants}) != len(variants):
+        raise ValueError("Profile outputs must be distinct")
+    bootstrap = external_go_bootstrap(getattr(args, "go_bootstrap", None))
+    for variant in variants:
+        variant.bootstrap_provenance = bootstrap
     key = args.key.resolve(strict=True)
     if not key.is_file() or key.stat().st_mode & 0o077:
         raise ValueError("Use a private EC signing key (chmod 600)")
@@ -424,17 +520,18 @@ def compile_package(args):
     if qualification_key and (not args.exact_base or
                               ec_public_identity(canonical_public) == ec_public_identity(public)):
         raise ValueError("Qualification requires --exact-base and a distinct test signing key")
-    args.canonical_public = canonical_public
+    for variant in variants:
+        variant.canonical_public = canonical_public
     root = build_root()
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("The build root must be private (chmod 700)")
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(root)):
         raise ValueError("Choose a simple Linux path for the package workspace")
-    for path in (key, args.output):
+    for path in (key, *(v.output for v in variants), *(Path(v.recipe).resolve() for v in variants if v.recipe)):
         if path.is_relative_to(root):
             relative = path.relative_to(root).parts
-            if relative and (relative[0] == "current" or relative[0].startswith(("build.", "package."))):
+            if relative and (relative[0] in ("current", "adguard-sdk-cache") or relative[0].startswith(("build.", "package."))):
                 raise ValueError("Signing keys and supplemental output must stay outside disposable build workspaces")
     with (root / "package.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -467,7 +564,8 @@ def compile_package(args):
                     if not sdk.exists():
                         (reconstruction / expected["build_id"]).rename(sdk)
             check_sdk(sdk, expected)
-            args.sdk_artifacts = json.loads(safe_file(sdk, "identity.json").read_text())["artifacts"]
+            for variant in variants:
+                variant.sdk_artifacts = json.loads(safe_file(sdk, "identity.json").read_text())["artifacts"]
             archive_bytes = sum((sdk / name).stat().st_size for name in ("sdk.tar.zst", "recipes.tar.zst"))
             if shutil.disk_usage(staging).free < 2 * 1024**3 + archive_bytes:
                 print("Space advisory: SDK extraction may require additional disk space; live reserve protection remains active.",
@@ -478,8 +576,15 @@ def compile_package(args):
                 raise ValueError("The release radio profiles have different package inventories")
             if getattr(args, "exact_base", False) and args.package in installed["dual-band"]:
                 raise ValueError("Exact-base qualification cannot replace an installed base package")
-            build_supplement(args, sdk, staging, tag, expected, feed, key, public,
-                             installed=installed["dual-band"])
+            fingerprint = json.dumps({
+                "sdk": expected, "archives": args.sdk_artifacts,
+                "builder": args.builder_sha256, "host": list(os.uname())[:3] + [os.uname().machine],
+                "signing": sha256(ec_public_identity(public)).hexdigest(),
+                "go_bootstrap": bootstrap,
+            }, sort_keys=True)
+            with reusable_profile_workspace(root, staging, fingerprint, reuse=len(variants) > 1) as native:
+                build_supplement(args, sdk, staging, tag, expected, feed, key, public,
+                                 installed=installed["dual-band"], variants=variants, native=native)
 
 
 def native_environment():
@@ -507,37 +612,49 @@ def normalize_sdk_origins(source):
     path.write_text(text.replace(original, replacement))
 
 
-def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed):
-    source = staging / "openwrt"
-    source.mkdir()
-    recipes = staging / "recipes"
-    recipes.mkdir()
-    for name, directory, options in (("sdk.tar.zst", source, ["--strip-components=1"]),
-                                     ("recipes.tar.zst", recipes, [])):
-        subprocess.run(["python3", "-B", Path(__file__).with_name("build-space.py"),
-                        "--path", directory, "--", "tar", "--zstd", "-xf", sdk / name,
-                        "-C", directory, *options], check=True)
-    restore_luci_versions(recipes)
-    restore_external_toolchain(source, recipes)
-    if getattr(args, "exact_base", False):
-        normalize_sdk_origins(source)
-    # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
-    for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
-        shutil.move(builtin, source / builtin.relative_to(recipes))
-    feeds = [f"src-link base {recipes / 'package'}"]
-    feeds += [f"src-link {path.name} {path}" for path in sorted((recipes / "feeds").iterdir())]
-    (source / "feeds.conf").write_text("\n".join(feeds) + "\n")
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None):
+    variants = variants or [args]
+    native = native or staging
+    source, recipes = native / "openwrt", native / "recipes"
+    warm = source.is_dir()
+    if warm:
+        if not recipes.is_dir():
+            raise ValueError("Incomplete native SDK cache")
+    else:
+        source.mkdir()
+        recipes.mkdir()
+        for name, directory, options in (("sdk.tar.zst", source, ["--strip-components=1"]),
+                                         ("recipes.tar.zst", recipes, [])):
+            subprocess.run(["python3", "-B", Path(__file__).with_name("build-space.py"),
+                            "--path", directory, "--", "tar", "--zstd", "-xf", sdk / name,
+                            "-C", directory, *options], check=True)
+        restore_luci_versions(recipes)
+        restore_external_toolchain(source, recipes)
+        if getattr(args, "exact_base", False):
+            normalize_sdk_origins(source)
+        # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
+        for builtin in recipes.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/modules.builtin.modinfo"):
+            shutil.move(builtin, source / builtin.relative_to(recipes))
+        feeds = [f"src-link base {recipes / 'package'}"]
+        feeds += [f"src-link {path.name} {path}" for path in sorted((recipes / "feeds").iterdir())]
+        (source / "feeds.conf").write_text("\n".join(feeds) + "\n")
     root = build_root()
     cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads").resolve()
     if cache.is_relative_to(root):
         parts = cache.relative_to(root).parts
-        if parts and (parts[0] == "current" or parts[0].startswith(("build.", "package."))):
+        if parts and (parts[0] in ("current", "adguard-sdk-cache") or parts[0].startswith(("build.", "package."))):
             raise ValueError("Shared downloads must stay outside disposable build workspaces")
     cache.mkdir(parents=True, exist_ok=True)
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
         raise ValueError("Use a simple download-cache path owned by your account")
-    (source / "dl").rmdir()
-    (source / "dl").symlink_to(cache, target_is_directory=True)
+    if warm:
+        if (source / "dl").resolve() != cache:
+            raise ValueError("Cached SDK download path changed; rebuild the cache")
+    else:
+        (source / "dl").rmdir()
+        (source / "dl").symlink_to(cache, target_is_directory=True)
+    if (source / "private-key.pem").is_symlink():
+        (source / "private-key.pem").unlink()
     (source / "private-key.pem").symlink_to(key)
     (source / "public-key.pem").write_bytes(public)
 
@@ -551,39 +668,103 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         run("./scripts/feeds", "install", "-a")
         run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
 
-    prepare_feeds()
-    external_recipes = recipe_overrides(args.package, args.recipe, args.dependency_recipe)
-    if getattr(args, "recipe_provenance", {}) != {name: recipe_provenance(path) for name, path in sorted(external_recipes.items())}:
-        raise ValueError("Recipe provenance changed before SDK compilation")
-    if external_recipes:
-        run("make", "prepare-tmpinfo")
-        overrides = unique_recipe_overrides(source, external_recipes)
-        # New local recipes are discovered by native defconfig below. Only
-        # replacements of known recipes can invalidate the linked feed indexes.
-        refresh = any(package_recipe(source, name, allow_missing=True)
-                      for name in overrides)
-        for name, path in overrides.items():
-            replace_recipe(source, recipes, name, path, expected_digest=args.recipe_provenance[name]["tree_sha256"])
-        if refresh:
-            prepare_feeds()
-    symbol = f"CONFIG_PACKAGE_{args.package}"
-    with (source / ".config").open("w") as config:
-        config.write(f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
-                     f"# CONFIG_ALL_NONSHARED is not set\nCONFIG_SIGNED_PACKAGES=y\n"
-                     f"CONFIG_SIGN_EACH_PACKAGE=y\n{symbol}=m\n")
-    run("make", "defconfig")
-    config = (source / ".config").read_text().splitlines()
-    if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
-        raise ValueError(f"{args.package} cannot be selected with this SDK's kernel and package configuration")
-    for name in external_recipes:
-        package_recipe(source, name)
-    recipe = package_recipe(source, args.package)
-    run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
-        "--path", source, "--path", cache, "--", "make", f"-j{args.jobs}", f"V={args.verbosity}", f"{recipe}/compile")
-    files = sorted((source / "bin").rglob("*.apk"))
-    if not files:
-        raise ValueError("The package build did not produce any APKs")
-    build_feed(args, source, staging, tag, expected, feed, key, public, files, installed=installed)
+    if not warm:
+        prepare_feeds()
+    # Go already checks action content, compiler and flags. The exact SDK
+    # identity isolates its CGO objects from other toolchains.
+    go_cache = cache / "go-build" / expected["build_id"]
+    go_cache.mkdir(parents=True, exist_ok=True)
+    cache_arg = f"GO_BUILD_CACHE_DIR={go_cache}"
+    canonical = staging / "canonical"
+    extract_feed(feed, canonical)
+    previous = warm
+    for i, variant in enumerate(variants):
+        print(f"Building {variant.package} recipe {variant.recipe} in {source}", flush=True)
+        verify_builder_digest(variant.builder_sha256)
+        if previous:
+            recipe = package_recipe(source, variant.package)
+            run("make", cache_arg, f"{recipe}/clean")
+            for path in (source / "bin").rglob(f"{variant.package}-*.apk"):
+                # AdGuard Home has one output package; never remove unrelated
+                # dependencies or publish the previous engine's artifact.
+                path.unlink()
+        external_recipes = recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)
+        if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(external_recipes.items())}:
+            raise ValueError("Recipe provenance changed before SDK compilation")
+        if external_recipes:
+            run("make", "prepare-tmpinfo")
+            overrides = unique_recipe_overrides(source, external_recipes)
+            refresh = False
+            for name, path in overrides.items():
+                existing = package_recipe(source, name, allow_missing=True)
+                destination = (source / existing).resolve() if existing else None
+                # For the second profile the complete recipe differs only by
+                # engine-profile. Native metadata is regenerated by defconfig;
+                # the linked feed list/dependency graph has not changed.
+                if i and len(variants) > 1:
+                    marker = destination / "engine-profile"
+                    marker.write_bytes((Path(path) / "engine-profile").read_bytes())
+                    (destination / "Makefile").touch()
+                    if recipe_tree_digest(destination) != variant.recipe_provenance[name]["tree_sha256"]:
+                        raise ValueError("Shared profile recipe mismatch")
+                else:
+                    refresh |= existing is not None
+                    replace_recipe(source, recipes, name, path,
+                                   expected_digest=variant.recipe_provenance[name]["tree_sha256"])
+            if refresh:
+                prepare_feeds()
+        symbol = f"CONFIG_PACKAGE_{variant.package}"
+        if not previous or i == 0:
+            (source / ".config").write_text(
+                f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
+                f"# CONFIG_ALL_NONSHARED is not set\nCONFIG_SIGNED_PACKAGES=y\n"
+                f"CONFIG_SIGN_EACH_PACKAGE=y\n{symbol}=m\n")
+            if variant.bootstrap_provenance:
+                with (source / ".config").open("a") as config_file:
+                    config_file.write('# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set\n'
+                                      f'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="{variant.bootstrap_provenance["root"]}"\n')
+        run("make", "defconfig")
+        config = (source / ".config").read_text().splitlines()
+        if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
+            raise ValueError(f"{variant.package} cannot be selected with this SDK")
+        if variant.bootstrap_provenance and (
+                "CONFIG_GOLANG_BUILD_BOOTSTRAP=y" in config or
+                f'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="{variant.bootstrap_provenance["root"]}"' not in config):
+            raise ValueError("SDK rejected the requested external Go bootstrap")
+        for name in external_recipes:
+            package_recipe(source, name)
+        recipe = package_recipe(source, variant.package)
+        def compile_jobs(jobs):
+            run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
+                "--path", source, "--path", cache, "--", "make", cache_arg,
+                f"-j{jobs}", f"V={variant.verbosity}", f"{recipe}/compile")
+        try:
+            compile_jobs(variant.jobs)
+        except subprocess.CalledProcessError as error:
+            if not getattr(args, "retry_jobs", None) or error.returncode < 0:
+                raise
+            print(f"Retrying {variant.package} with {args.retry_jobs} jobs", flush=True)
+            run("make", cache_arg, f"{recipe}/clean")
+            compile_jobs(args.retry_jobs)
+        files = sorted((source / "bin").rglob("*.apk"))
+        if not files:
+            raise ValueError("The package build did not produce any APKs")
+        if len(variants) > 1:
+            expected_profile = (Path(variant.recipe) / "engine-profile").read_text().strip()
+            suffix = {"optimized": "o", "experimental": "x"}[expected_profile]
+            selected = [p for p in files if p.name.startswith("adguardhome-")]
+            if len(selected) != 1 or not re.fullmatch(r"adguardhome-\d+(?:\.\d+)+"
+                                                        + suffix + r"-r\d+\.apk", selected[0].name):
+                raise ValueError("Native build did not produce the selected engine profile")
+        if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(external_recipes.items())}:
+            raise ValueError("Recipe provenance changed during SDK compilation")
+        if variant.bootstrap_provenance and external_go_bootstrap(Path(variant.bootstrap_provenance["root"])) != variant.bootstrap_provenance:
+            raise ValueError("External Go bootstrap changed during compilation")
+        result_staging = staging / f"profile-{i}"
+        result_staging.mkdir()
+        build_feed(variant, source, result_staging, tag, expected, feed, key, public, files,
+                   installed=installed, canonical=canonical)
+        previous = True
 
 
 def package_recipe(source, name, *, allow_missing=False):
@@ -759,9 +940,10 @@ def base_package_constraints(installed, kernel, *, exact=False):
                  for name in sorted(installed))
 
 
-def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed):
-    canonical = staging / "canonical"
-    extract_feed(feed, canonical)
+def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed, canonical=None):
+    if canonical is None:
+        canonical = staging / "canonical"
+        extract_feed(feed, canonical)
     root = staging / "apk-root"
     keys = root / "etc/apk/keys"
     keys.mkdir(parents=True)
@@ -846,6 +1028,8 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
                    "recipes": getattr(args, "recipe_provenance", {}), "exact_base": exact,
                    "builder_sha256": args.builder_sha256,
                    "sdk_artifacts": getattr(args, "sdk_artifacts", {})}
+        if getattr(args, "bootstrap_provenance", None):
+            receipt["go_bootstrap"] = args.bootstrap_provenance
         if qualification:
             receipt["qualification_only"] = True
             receipt["test_key_sha256"] = sha256(public).hexdigest()
@@ -1003,6 +1187,9 @@ def main():
     build.add_argument("--recipe")
     build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
                        help="Additional trusted recipe for a dependency; repeat as needed")
+    build.add_argument("--go-bootstrap", type=Path, help="Use a trusted precompiled Go tree for native host bootstrap")
+    build.add_argument("--next-profile", nargs=2, metavar=("RECIPE", "OUTPUT"), help="Build the other AdGuard profile in the same SDK")
+    build.add_argument("--retry-jobs", choices=("4",), help="Retry failed native compilation with four jobs")
     build.add_argument("--output", type=lambda value: Path(value).absolute(), required=True)
     build.add_argument("package")
     args = parser.parse_args()

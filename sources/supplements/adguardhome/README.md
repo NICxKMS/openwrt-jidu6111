@@ -141,14 +141,38 @@ python3 -B scripts/materialize-adguardhome.py optimized /private/agh-optimized
 python3 -B scripts/materialize-adguardhome.py experimental /private/agh-experimental
 ```
 
-For sequential test-only qualification, `scripts/build-adguardhome-profiles.py`
-accepts the exact channel/tag, canonical public verification key, isolated test
-key and a new output directory. It attempts each build with eight jobs and
-retries with four only after a failed eight-job attempt. Retain separate logs.
-Use the existing team build lock when other agents are active.
+For test-only qualification, build both profiles together:
 
-Alternatively, run the existing exact-SDK package builder once for each snapshot,
-with its own output directory and test-only key. Both packages have the name
+```sh
+python3 -B scripts/build-adguardhome-profiles.py \
+  --channel development --tag v1.1.0-dev.2 \
+  --qualification-public-key /private/release-public.pem \
+  --key /private/test-key.pem --output /private/new-agh-qualification
+```
+
+The helper resolves the exact SDK once and uses one native workspace for both
+profiles. It builds with eight jobs and retries a failed native compilation
+with four jobs; it keeps one timestamped build log and separate receipts.
+An optional `--go-bootstrap /path/to/precompiled/go` uses the pinned SDK's
+native external-bootstrap configuration. For example, obtain the matching
+Go 1.27.4 root with `GOTOOLCHAIN=go1.27.4 go env GOROOT` on a Linux host;
+verify the downloaded toolchain and use its absolute root, not its bin/go.
+The native compiler is still built once on a cold SDK.
+
+One private `adguard-sdk-cache` under the configured build root retains
+compiled native host tools and dependencies between paired runs. SDK,
+builder, host or signing identity changes, interrupted builds and failed
+builds invalidate it. Go modules and Go compilation actions use the shared
+download cache. Only the AdGuard package is cleaned before switching
+profiles; the native SDK, dependency state and toolchain remain at the same
+path. To reclaim disk space, remove the owned cache directory when no
+package build is running. Do not delete the retained exact SDK archives.
+
+For separately authorized signed builds, the native builder accepts
+`--next-profile RECIPE OUTPUT` alongside the first `--recipe` and `--output`
+and optional `--go-bootstrap`, retaining the same independent feed verification.
+Use the existing team build lock when other agents are active.
+Both packages have the name
 `adguardhome`, but distinct APK versions and recipe digests. The installed
 profile marker is `/usr/share/adguardhome/engine-profile`. APK versions use
 `o` for optimized and `x` for experimental with independent numeric revisions.

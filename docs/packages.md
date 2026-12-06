@@ -98,6 +98,13 @@ python3 scripts/install-packages.py --router 192.168.50.1 \
   --supplement /linux/path/adguard-apks
 ```
 
+Paired AdGuard Home builds use one reusable native SDK workspace, with
+separate signed feeds for each engine. The Go module and compiler action
+caches are shared across supplemental builds. See the
+[profile build guide](../sources/supplements/adguardhome/README.md#build-both-profiles).
+The retained native cache consumes disk space; do not remove it while a
+package build owns the workspace lock.
+
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
 ## AdGuard Home first-run setup

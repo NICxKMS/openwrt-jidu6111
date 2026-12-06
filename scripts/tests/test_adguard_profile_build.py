@@ -30,27 +30,30 @@ class ProfileBuildTests(unittest.TestCase):
                     cwd=root, text=True)
                 self.assertEqual(output.strip(), release + " 1.0.1")
 
-    def test_eight_first_four_only_after_failure(self):
+    def test_both_profiles_share_one_builder_invocation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             args = SimpleNamespace(output=root / "out", channel="development", tag="dev",
                                    qualification_public_key=root / "pub", key=root / "test")
             attempts = []
-            codes = iter([1, 0, 0])
-
             def run(command, **kwargs):
-                if "--jobs" not in command:
-                    return SimpleNamespace(returncode=0)
-                attempts.append(command[command.index("--jobs") + 1])
-                self.assertEqual(command[command.index("--qualification-public-key") + 1],
-                                 str(args.qualification_public_key.absolute()))
-                self.assertEqual(command[command.index("--key") + 1], str(args.key.absolute()))
-                self.assertIn("--exact-base", command)
-                return SimpleNamespace(returncode=next(codes))
-
+                if "--jobs" in command:
+                    attempts.append(command)
+                    for profile in ("optimized", "experimental"):
+                        dest = args.output / profile
+                        dest.mkdir()
+                        (dest / "qualification.json").touch()
+                return SimpleNamespace(returncode=0)
             with patch.object(BUILD.subprocess, "run", side_effect=run):
                 self.assertEqual(BUILD.build_profiles(args), 0)
-            self.assertEqual(attempts, ["8", "4", "8"])
+            self.assertEqual(len(attempts), 1)
+            command = attempts[0]
+            self.assertEqual(command[command.index("--jobs") + 1], "8")
+            self.assertEqual(command[command.index("--retry-jobs") + 1], "4")
+            self.assertIn("--next-profile", command)
+            self.assertEqual(command[command.index("--qualification-public-key") + 1],
+                             str(args.qualification_public_key.absolute()))
+            self.assertEqual(command[command.index("--key") + 1], str(args.key.absolute()))
+            self.assertIn("--exact-base", command)
             self.assertEqual((args.output / "optimized-exit-status").read_text(), "0\n")
             self.assertEqual((args.output / "experimental-exit-status").read_text(), "0\n")
-            self.assertFalse((args.output / "experimental-4jobs.log").exists())
