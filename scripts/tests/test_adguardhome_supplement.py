@@ -110,6 +110,7 @@ start_service
         leaf = parent / 'adguardhome'
         target = self.root / 'unrelated'
         target.mkdir(mode=0o755)
+        target.chmod(0o755)
         script = self.root / 'mode-init'
         script.write_text(self.init.read_text().replace('/tmp/lib/adguardhome', str(leaf)))
         runner = r"""

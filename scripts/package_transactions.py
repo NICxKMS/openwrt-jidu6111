@@ -53,7 +53,7 @@ def reviewed_changes(output, names, available, *, upgrade=False, engine_switch=N
     return changes, sum(change["size"] for change in changes)
 
 
-def adguard_state(remote):
+def adguard_state(remote, *, timeout=15):
     """Read service state and actual DNS bindings without changing the router."""
     script = """enabled=$(uci -q get adguardhome.config.enabled || :)
 printf 'uci=%s\\n' "$enabled"
@@ -71,7 +71,7 @@ fi
 printf 'current=%s\\n' "$current"
 netstat -lnp 2>/dev/null
 """
-    result = remote(["sh", "-c", script], capture=True, check=False, timeout=15)
+    result = remote(["sh", "-c", script], capture=True, check=False, timeout=timeout)
     if result.returncode:
         raise RuntimeError("Could not read AdGuard Home runtime state.")
     rows = result.stdout.splitlines()
@@ -82,30 +82,81 @@ netstat -lnp 2>/dev/null
     bindings = set()
     for row in rows[4:]:
         fields = row.split()
-        if len(fields) < 6 or fields[0] not in {"tcp", "udp"} or not fields[-1].endswith("/AdGuardHome"):
+        if len(fields) < 6 or fields[0] not in {"tcp", "udp", "tcp6", "udp6"} or not fields[-1].endswith("/AdGuardHome"):
             continue
         address, sep, port = fields[3].rpartition(":")
-        if not sep or port != "53":
+        if not sep:
             continue
         try:
             addr = ipaddress.ip_address(address.strip("[]"))
+            port = int(port)
+            if not 1 <= port <= 65535:
+                continue
         except ValueError:
             continue
-        bindings.add((fields[0], str(addr)))
+        bindings.add((fields[0].removesuffix("6"), str(addr), port))
+    # Standard router DNS uses 53. For a custom plaintext DNS port require
+    # one unambiguous port served by both transports (not an admin TCP port).
+    tcp = {port for proto, _, port in bindings if proto == "tcp"}
+    udp = {port for proto, _, port in bindings if proto == "udp"}
+    common = tcp & udp
+    port = 53 if 53 in common else next(iter(common)) if len(common) == 1 else None
+    bindings = {binding for binding in bindings if binding[2] == port}
     return {"enabled": rows[0][4:], "boot": rows[1] == "boot=1",
             "running": rows[2] == "running=1", "current": rows[3] == "current=1",
             "bindings": bindings}
+
+
+def dns_probe(remote, binding, *, timeout):
+    proto, addr, port = binding
+    if addr == "0.0.0.0":
+        addr = "127.0.0.1"
+    elif addr == "::":
+        addr = "::1"
+    if proto == "udp":
+        server = f"[{addr}]:{port}" if ":" in addr else f"{addr}:{port}"
+        result = remote(["nslookup", "-type=a", "example.org", server], capture=True,
+                        check=False, timeout=timeout)
+        return result.returncode == 0
+
+    # One ordinary TCP DNS A query, using the router's existing BusyBox nc
+    # and hexdump. Bound the response; check the complete framed DNS reply,
+    # matching ID, response bit, success code and non-empty answer.
+    script = r"""printf '\000\035\022\064\001\000\000\001\000\000\000\000\000\000\007example\003org\000\000\001\000\001' |
+        timeout 3 nc "$1" "$2" | head -c 4098 | hexdump -v -e '1/1 "%02x"'"""
+    result = remote(["sh", "-c", script, "dns-probe", addr, str(port)],
+                    capture=True, check=False, timeout=timeout)
+    if result.returncode:
+        return False
+    try:
+        response = bytes.fromhex(result.stdout)
+    except ValueError:
+        return False
+    return (len(response) >= 47 and int.from_bytes(response[:2], "big") == len(response) - 2
+            and response[2:4] == b"\x12\x34" and response[4] & 0xFA == 0x80
+            and response[5] & 0x0F == 0 and response[6:8] == b"\x00\x01"
+            and int.from_bytes(response[8:10], "big") > 0
+            and response[14:31] == b"\x07example\x03org\x00\x00\x01\x00\x01")
 
 
 def adguard_health(remote, before):
     """Bounded post-upgrade check, preserving deliberate disabled states."""
     if before is None:
         return "Fresh installation: enable and configure AdGuard Home explicitly."
+    if before["running"] and not before["bindings"]:
+        return "Previous DNS port or bindings could not be determined; verify manually."
     error = "AdGuard Home health could not be verified."
     deadline = time.monotonic() + 35
-    while True:
+
+    def remaining(limit):
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("AdGuard Home health deadline expired")
+        return min(seconds, limit)
+
+    while time.monotonic() < deadline:
         try:
-            after = adguard_state(remote)
+            after = adguard_state(remote, timeout=remaining(15))
             if before["enabled"] != after["enabled"] or before["boot"] != after["boot"]:
                 return "AdGuard Home enable/boot state changed; inspect the preserved configuration."
             if not before["running"] and before["enabled"] != "1":
@@ -115,24 +166,17 @@ def adguard_health(remote, before):
             elif not after["bindings"] or not before["bindings"].issubset(after["bindings"]):
                 error = "AdGuard Home DNS bindings could not be preserved or verified."
             else:
-                addresses = {addr for _, addr in (before["bindings"] or after["bindings"])}
-                for addr in sorted(addresses):
-                    if addr == "0.0.0.0":
-                        addr = "127.0.0.1"
-                    elif addr == "::":
-                        addr = "::1"
-                    result = remote(["nslookup", "example.org", addr], capture=True,
-                                    check=False, timeout=8)
-                    if result.returncode:
+                for binding in sorted(before["bindings"] or after["bindings"]):
+                    if not dns_probe(remote, binding, timeout=remaining(8)):
                         error = "AdGuard Home DNS query failed after the package change."
                         break
                 else:
-                    return ""
+                    if time.monotonic() <= deadline:
+                        return ""
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             error = "AdGuard Home runtime/DNS verification could not be completed."
-        if time.monotonic() >= deadline:
-            return error
-        time.sleep(2)
+        time.sleep(max(0, min(2, deadline - time.monotonic())))
+    return error
 
 
 class PackageSession:

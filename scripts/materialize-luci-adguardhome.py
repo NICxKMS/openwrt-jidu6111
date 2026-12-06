@@ -3,7 +3,7 @@
 import argparse
 import io
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
 import tempfile
@@ -24,7 +24,18 @@ def materialize(checkout, output):
         ["git", "-C", str(checkout), "archive", "--format=tar", PIN, SUBDIR])
     with tempfile.TemporaryDirectory(prefix=".agh-luci-", dir=parent) as scratch:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(scratch, filter="data")
+            # git archive contains only regular recipe files and directories.
+            # Validate that contract explicitly, including on Python 3.10
+            # releases which do not provide tarfile extraction filters.
+            members = tar.getmembers()
+            for member in members:
+                path = PurePosixPath(member.name)
+                if (path.is_absolute() or ".." in path.parts
+                        or not (member.isfile() or member.isdir())
+                        or not (path.is_relative_to(SUBDIR) or
+                                (member.isdir() and PurePosixPath(SUBDIR).is_relative_to(path)))):
+                    raise ValueError("Unexpected file in pinned LuCI recipe archive")
+            tar.extractall(scratch, members=members)
         recipe = Path(scratch) / SUBDIR
         if any(p.is_symlink() for p in recipe.rglob("*")):
             raise ValueError("Recipe must not contain symlinks")

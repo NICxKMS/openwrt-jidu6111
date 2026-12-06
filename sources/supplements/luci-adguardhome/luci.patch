@@ -1,39 +1,36 @@
+diff --git a/Makefile b/Makefile
+index a48c04d..1e312b3 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1,6 +1,9 @@
- # SPDX-License-Identifier: GPL-2.0-only
+@@ -2,6 +2,9 @@
  
  include $(TOPDIR)/rules.mk
-+
+ 
 +PKG_VERSION:=26.329.37301~8d1aecd
 +PKG_RELEASE:=1
- 
++
  LUCI_NAME:=luci-app-adguardhome
  LUCI_MAINTAINER:=George Sapkin <george@sapk.in>
+ PKG_LICENSE:=GPL-2.0-only
+diff --git a/htdocs/luci-static/resources/view/adguardhome/config.js b/htdocs/luci-static/resources/view/adguardhome/config.js
+index 6dc2d45..e88b7b8 100644
 --- a/htdocs/luci-static/resources/view/adguardhome/config.js
 +++ b/htdocs/luci-static/resources/view/adguardhome/config.js
-@@ -15,8 +15,6 @@
- const DEFAULT_GOGC = '0';
+@@ -16,8 +16,6 @@ const DEFAULT_GOGC = '0';
  const DEFAULT_GOMAXPROCS = '0';
  const DEFAULT_GOMEMLIMIT = '0';
--
--const PATH_REGEX = new RegExp('^/etc(/[^/]+)?/?$');
  
+-const PATH_REGEX = new RegExp('^/etc(/[^/]+)?/?$');
+-
  const POLL_INTERVAL = 5;
  
-@@ -76,29 +74,23 @@
+ const RUNNING_SPAN = `<span style="color: var(--success-color-high); font-weight: bold">${_('Running')}</span>`;
+@@ -76,29 +74,23 @@ function updateStatus(node) {
  }
  
  function validateConfigFile(_unused, value) {
 -	if (value == null || value === '') {
-+	return !value || /^\/etc\/adguardhome\/[A-Za-z0-9_.-]+$/.test(value) &&
-+		!['.', '..'].includes(value.split('/').pop())
-+		? true : _('Use a file directly inside /etc/adguardhome.');
-+}
-+
-+function validateWorkDir(_unused, value) {
-+	if (!value || value === DEFAULT_WORK_DIR)
- 		return true;
+-		return true;
 -	}
 -	if (!value.startsWith('/')) {
 -		return _('Path must be absolute.');
@@ -45,11 +42,15 @@
 -		return _('Configuration file must be stored in its own directory, and not in \'/etc\'.');
 -	}
 -	return true;
--}
--
--function validateWorkDir(_unused, value) {
++	return !value || /^\/etc\/adguardhome\/[A-Za-z0-9_.-]+$/.test(value) &&
++		!['.', '..'].includes(value.split('/').pop())
++		? true : _('Use a file directly inside /etc/adguardhome.');
+ }
+ 
+ function validateWorkDir(_unused, value) {
 -	if (value == null || value === '') {
--		return true;
++	if (!value || value === DEFAULT_WORK_DIR)
+ 		return true;
 -	}
 -	if (!value.startsWith('/')) {
 -		return _('Path must be absolute.');
@@ -67,7 +68,7 @@
  }
  
  return view.extend({
-@@ -125,6 +117,7 @@
+@@ -125,6 +117,7 @@ return view.extend({
  
  		const mainSect = map.section(form.TypedSection, 'adguardhome');
  		mainSect.anonymous = true;
@@ -75,7 +76,7 @@
  
  		mainSect.tab('general', _('General Settings'));
  		mainSect.tab(
-@@ -139,14 +132,22 @@
+@@ -139,13 +132,22 @@ return view.extend({
  				' ' + _('Modify at your own risk.'),
  		);
  
@@ -86,7 +87,8 @@
 +
 +		const cacheOpt = mainSect.taboption('general', form.DummyValue, 'filter_cache_dir',
 +			_('Persistent filter cache'), _('Read-only here: change cache mode with the documented offline migration.'));
-+		cacheOpt.default = _('RAM only');
++		cacheOpt.cfgvalue = sectionId =>
++			cacheOpt.map.data.get('adguardhome', sectionId, 'filter_cache_dir') || _('RAM only');
 +
  		const configFileOpt = mainSect.taboption(
  			'general',
@@ -95,21 +97,18 @@
  			_('Configuration file'),
 -			_('Configuration file must be stored in its own directory, and not in \'/etc\'.') +
 -				'<br />' + _('Parent directory will be owned by the service user.') +
--				'<br />' + _('If empty, defaults to') + ` '${DEFAULT_CONFIG_FILE}'.`,
 +			_('Use a service-owned configuration file in /etc/adguardhome.') +
-+				'<br />' + _('If empty, defaults to') + ` '${DEFAULT_CONFIG_FILE}'.`,
+ 				'<br />' + _('If empty, defaults to') + ` '${DEFAULT_CONFIG_FILE}'.`,
  		);
  		configFileOpt.placeholder = DEFAULT_CONFIG_FILE;
- 		configFileOpt.validate = validateConfigFile;
-@@ -156,33 +157,17 @@
+@@ -156,33 +158,17 @@ return view.extend({
  			form.Value,
  			'work_dir',
  			_('Working directory'),
 -			_('Directory where filters, logs, and statistics are stored.') +
 -				'<br />' + _('Will be owned by the service user.') +
--				'<br />' + _('If empty, defaults to') + ` '${DEFAULT_WORK_DIR}'.`,
 +			_('Dedicated RAM-backed directory for runtime files. Existing custom paths and permissions must be prepared offline.') +
-+				'<br />' + _('If empty, defaults to') + ` '${DEFAULT_WORK_DIR}'.`,
+ 				'<br />' + _('If empty, defaults to') + ` '${DEFAULT_WORK_DIR}'.`,
  		);
  		workDirOpt.placeholder = DEFAULT_WORK_DIR;
  		workDirOpt.validate = validateWorkDir;
@@ -142,7 +141,7 @@
  
  		const verboseOpt = mainSect.taboption(
  			'general',
-@@ -240,13 +225,13 @@
+@@ -240,13 +226,13 @@ return view.extend({
  			'advanced',
  			form.Value,
  			'memlimit',
@@ -153,10 +152,9 @@
 +				'frequently as usage approaches the limit to reduce memory pressure. This is not an RSS cap.') +
  				'<br />' +
 -				_('If empty, defaults to') + ' ' + _('unset') + '.',
--		);
--		memLimitOpt.datatype = 'uinteger';
 +				_('0 or empty leaves the soft limit unset. Enter MiB (1–4096).'),
-+		);
+ 		);
+-		memLimitOpt.datatype = 'uinteger';
 +		memLimitOpt.validate = validateMemLimit;
  		memLimitOpt.depends('advanced_settings', '1');
  		memLimitOpt.placeholder = DEFAULT_GOMEMLIMIT;

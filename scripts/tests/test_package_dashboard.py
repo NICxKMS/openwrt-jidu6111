@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from package_transactions import PackageSession, adguard_state, adguard_health
+from package_transactions import PackageSession, adguard_state, adguard_health, dns_probe
 
 
 class PackageDashboardTests(unittest.TestCase):
@@ -242,7 +242,65 @@ class PackageDashboardTests(unittest.TestCase):
                   "udp 0 0 192.0.2.1:53 0.0.0.0:* 8/dnsmasq\n")
         state = adguard_state(lambda *a, **k: subprocess.CompletedProcess(a, 0, output))
         self.assertTrue(state["running"])
-        self.assertEqual(state["bindings"], {("tcp", "127.0.0.1"), ("udp", "::1")})
+        self.assertEqual(state["bindings"], {("tcp", "127.0.0.1", 53), ("udp", "::1", 53)})
+
+    def test_adguard_custom_port_and_ambiguous_port(self):
+        head = "uci=1\nboot=1\nrunning=1\ncurrent=1\n"
+        def pair(port):
+            return (f"tcp 0 0 127.0.0.1:{port} 0.0.0.0:* LISTEN 9/AdGuardHome\n"
+                    f"udp 0 0 127.0.0.1:{port} 0.0.0.0:* 9/AdGuardHome\n")
+        for output, expected in ((head + pair(5353), {("tcp", "127.0.0.1", 5353), ("udp", "127.0.0.1", 5353)}),
+                                 (head + pair(5353) + pair(5354), set())):
+            state = adguard_state(lambda *a, **k: subprocess.CompletedProcess(a, 0, output))
+            self.assertEqual(state["bindings"], expected)
+
+    def test_adguard_health_checks_both_transports_and_preserves_disabled(self):
+        state = {"enabled": "1", "boot": True, "running": True, "current": True,
+                 "bindings": {("tcp", "::1", 5353), ("udp", "::1", 5353)}}
+        with patch("package_transactions.adguard_state", return_value=state), \
+             patch("package_transactions.dns_probe", return_value=True) as probe:
+            self.assertEqual(adguard_health(self.remote, state), "")
+            self.assertEqual({c.args[1] for c in probe.call_args_list}, state["bindings"])
+        disabled = {**state, "enabled": "0", "running": False, "current": False, "bindings": set()}
+        with patch("package_transactions.adguard_state", return_value=disabled), \
+             patch("package_transactions.dns_probe") as probe:
+            self.assertEqual(adguard_health(self.remote, disabled), "disabled")
+            probe.assert_not_called()
+
+    def test_adguard_health_deadline_limits_each_remote_call(self):
+        state = {"enabled": "1", "boot": True, "running": True, "current": True,
+                 "bindings": {("tcp", "::1", 53), ("udp", "::1", 53)}}
+        clock = [0.]
+        def read(*a, timeout):
+            self.assertEqual(timeout, 15)
+            clock[0] = 30
+            return state
+        def query(*a, timeout):
+            self.assertEqual(timeout, 5)
+            clock[0] += timeout
+            return False
+        with patch("package_transactions.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("package_transactions.time.sleep", side_effect=lambda n: clock.__setitem__(0, clock[0] + n)), \
+             patch("package_transactions.adguard_state", side_effect=read), \
+             patch("package_transactions.dns_probe", side_effect=query) as probe:
+            self.assertIn("DNS query failed", adguard_health(self.remote, state))
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(clock[0], 35)
+
+    def test_dns_probe_validates_tcp_frame_and_custom_ipv6_udp_address(self):
+        # A real DNS frame: one question and one compressed-name A answer.
+        valid = ("002d123481800001000100000000"
+                 "076578616d706c65036f72670000010001"
+                 "c00c000100010000003c0004c0000201")
+        for response, expected in ((valid, True), (valid[:-2], False),
+                                   (valid.replace("1234", "1235"), False),
+                                   (valid.replace("8180", "8182"), False)):
+            self.assertEqual(dns_probe(lambda *a, **k: subprocess.CompletedProcess(a, 0, response),
+                                       ("tcp", "::1", 5353), timeout=3), expected)
+        def udp(args, **kwargs):
+            self.assertEqual(args[-1], "[::1]:5353")
+            return subprocess.CompletedProcess(args, 0, "")
+        self.assertTrue(dns_probe(udp, ("udp", "::1", 5353), timeout=3))
 
     def test_adguard_runtime_failure_is_not_package_success(self):
         old, new = "1.0.1x-r2", "1.0.1x-r3"
@@ -266,7 +324,7 @@ class PackageDashboardTests(unittest.TestCase):
             status, job = self.dashboard.install({"id": preview["id"]})
         self.assertEqual(status, 202)
         self.assertFalse(job["success"])
-        self.assertIn("DNS runtime verification failed", job["message"])
+        self.assertEqual(job["message"], "APK changed, but DNS runtime verification failed: DNS query failed")
         self.assertEqual(job["apk_exit"], 0)
 
     def test_firmware_identity_change_blocks_review(self):
