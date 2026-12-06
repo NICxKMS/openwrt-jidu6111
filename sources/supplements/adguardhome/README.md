@@ -162,7 +162,8 @@ The native compiler is still built once on a cold SDK.
 The native SDK cache under the build root's `package-sdk-cache/` is shared
 by paired and single-profile builds with matching SDK, host, recipe and
 bootstrap inputs. Both profile build directories are retained inside that
-SDK. Native content-based preparation stamps and the shared Go action
+SDK. Materialized profile snapshots omit this top-level guide, so editing
+only the guide does not change the native recipe hash. Native content-based preparation stamps and the shared Go action
 cache avoid redoing unchanged compilation. Output directories remain independent. For test-key qualification, the
 canonical release public key differs from the requested APK signer. Switching from test-key qualification to an authorized
 release-key build keeps the compiled objects but removes the previous

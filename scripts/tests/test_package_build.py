@@ -96,6 +96,36 @@ class PackageBuildTests(unittest.TestCase):
             (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
             self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
 
+    @patch("package_build.command", return_value="fixture-tool-version")
+    def test_pinned_packages_share_native_cache_but_external_graphs_do_not(self, command):
+        from package_build import native_cache_group, native_selection_changed, clear_packaged_outputs
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(package="coreutils-stat", recipe=None, dependency_recipe=[],
+                                   builder_sha256="fixture", sdk_artifacts={"sdk": "fixture"})
+            first = native_cache_group(args, self.dev, None, root / "downloads")
+            args.package = "coreutils-stty"
+            self.assertEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            recipe = root / "recipe"
+            recipe.mkdir()
+            (recipe / "Makefile").write_text("PKG_NAME:=coreutils")
+            args.recipe = str(recipe)
+            self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            source = root / "openwrt"
+            (source / "bin").mkdir(parents=True)
+            obj = source / "compiled.o"
+            obj.touch()
+            (source / "bin/old.apk").touch()
+            (source / "bin/packages.adb").touch()
+            self.assertTrue(native_selection_changed(root, "coreutils-stat"))
+            (root / "selected-package").write_text("coreutils-stat")
+            self.assertFalse(native_selection_changed(root, "coreutils-stat"))
+            self.assertTrue(native_selection_changed(root, "coreutils-stty"))
+            clear_packaged_outputs(source)
+            self.assertTrue(obj.exists())
+            self.assertEqual(list((source / "bin").iterdir()), [])
+
     def test_signer_change_invalidates_only_native_signed_outputs(self):
         from package_build import reset_signed_outputs
         import subprocess

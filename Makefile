@@ -141,7 +141,8 @@ local-package: local-check
 	  fi; \
 	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
 	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json; \
-	  go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)"); \
+	  go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)") || exit 1; \
+	  test -n "$$go_cache" || exit 1; \
 	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" GO_BUILD_CACHE_DIR="$$go_cache" "$${recipe%/Makefile}/compile"
 endif
 

@@ -103,7 +103,10 @@ test-key qualification and the authorized release-key build. A signer
 change invalidates packaged outputs, not compiled objects; native Make
 recreates the signed APKs and the usual feed checks run again. The two
 AdGuard Home profiles share one SDK, with separate retained build trees.
-Unrelated recipe/dependency graphs stay isolated. Base-package upgrades
+Packages using the same pinned SDK recipe graph share its native workspace.
+Switching the selected package discards its previous packaged outputs, not
+compiled state. Different external recipe/dependency graphs stay isolated.
+Base-package upgrades
 continue to use isolated workspaces.
 
 The Go module and compilation caches survive disposable workspaces. Immutable

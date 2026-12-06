@@ -36,6 +36,7 @@ class ScratchCleanupTests(unittest.TestCase):
                              [("a" * 24, first)])
             self.assertFalse(first.exists())
             self.assertTrue(second.exists() and foreign.exists() and archives.exists())
+            self.assertTrue((namespace / ("d" * 24)).is_symlink())
 
     def test_refuses_to_clean_a_shared_root(self):
         with tempfile.TemporaryDirectory() as directory:

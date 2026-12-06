@@ -504,7 +504,11 @@ def reusable_profile_workspace(root, staging, fingerprint, *, reuse, directory="
 
 
 def native_cache_group(args, expected, bootstrap, cache):
-    """Cache by compatible native inputs, never the output signing key."""
+    """Share the SDK when the complete recipe graph matches.
+
+    The requested package is a native configuration selection, not an SDK
+    identity. Different external recipe graphs remain isolated.
+    """
     recipes = {}
     for name, path in sorted(recipe_overrides(args.package, args.recipe, args.dependency_recipe).items()):
         directory = validate_external_recipe(path)
@@ -525,10 +529,23 @@ def native_cache_group(args, expected, bootstrap, cache):
               "preparation": {name: digest(Path(__file__).with_name(name))
                               for name in ("prepare-feeds.sh", "build-space.py")},
               "go_bootstrap": bootstrap, "recipes": recipes,
-              "package": args.package, "downloads": str(cache)}
+              "downloads": str(cache)}
     fingerprint = json.dumps(inputs, sort_keys=True)
     group = sha256(fingerprint.encode()).hexdigest()[:24]
     return fingerprint, f"package-sdk-cache/{group}"
+
+
+def clear_packaged_outputs(source):
+    for pattern in ("*.apk", "packages.adb"):
+        for path in (source / "bin").rglob(pattern):
+            path.unlink()
+
+
+def native_selection_changed(native, package):
+    marker = native / "selected-package"
+    if marker.is_symlink():
+        raise ValueError("Invalid native package selection marker")
+    return not marker.is_file() or marker.read_text() != package
 
 
 def reset_signed_outputs(source, public):
@@ -538,10 +555,7 @@ def reset_signed_outputs(source, public):
     if marker.is_symlink():
         raise ValueError("Invalid APK signer cache marker")
     if not marker.is_file() or marker.read_text() != identity:
-        for path in (source / "bin").rglob("*.apk"):
-            path.unlink()
-        for path in (source / "bin").rglob("packages.adb"):
-            path.unlink()
+        clear_packaged_outputs(source)
         marker.write_text(identity)
         print("Packaging for the requested signer; compiled SDK state retained", flush=True)
 
@@ -817,7 +831,13 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
             if refresh:
                 prepare_feeds()
         symbol = f"CONFIG_PACKAGE_{variant.package}"
-        if not previous or (i == 0 and not shared):
+        selection_changed = shared and native_selection_changed(native, variant.package)
+        if selection_changed:
+            # Reuse native objects, never APKs produced for a different
+            # effective package configuration. Make decides which dependencies
+            # need rebuilding or repackaging.
+            clear_packaged_outputs(source)
+        if not previous or (i == 0 and not shared) or selection_changed:
             (source / ".config").write_text(
                 f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
                 f"# CONFIG_ALL_NONSHARED is not set\nCONFIG_SIGNED_PACKAGES=y\n"
@@ -870,6 +890,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         result_staging.mkdir()
         build_feed(variant, source, result_staging, tag, expected, feed, key, public, files,
                    installed=installed, canonical=canonical)
+        if shared:
+            (native / "selected-package").write_text(variant.package)
         previous = True
 
 

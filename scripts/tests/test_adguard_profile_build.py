@@ -14,6 +14,29 @@ SPEC.loader.exec_module(BUILD)
 
 
 class ProfileBuildTests(unittest.TestCase):
+    def test_materialized_profile_ignores_only_the_top_level_guide(self):
+        materializer = SCRIPT.with_name("materialize-adguardhome.py")
+        spec = importlib.util.spec_from_file_location("profile_materialize", materializer)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            (source / "files").mkdir(parents=True)
+            (source / "Makefile").write_text("PKG_NAME:=adguardhome")
+            (source / "README.md").write_text("first guide")
+            (source / "files/README.md").write_text("native fixture payload")
+            with patch.object(module, "SOURCE", source):
+                first = module.materialize("optimized", root / "first")
+                (source / "README.md").write_text("revised guide")
+                second = module.materialize("optimized", root / "second")
+            def inventory(folder):
+                return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            self.assertEqual(inventory(first), inventory(second))
+            self.assertFalse((first / "README.md").exists())
+            self.assertEqual((first / "files/README.md").read_text(), "native fixture payload")
+            self.assertEqual((first / "engine-profile").read_text(), "optimized\n")
+
     def test_recipe_profile_path_is_independent_of_make_cwd(self):
         recipe = SCRIPT.parents[1] / "sources/supplements/adguardhome/Makefile"
         prefix = recipe.read_text().split("PKG_SOURCE:=", 1)[0]

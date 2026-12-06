@@ -22,6 +22,9 @@ def materialize(profile, output):
         shutil.copytree(SOURCE, staged, ignore=shutil.ignore_patterns("__pycache__", ".git"), symlinks=True)
         if any(p.is_symlink() for p in staged.rglob("*")):
             raise ValueError("Recipe must not contain symlinks")
+        # The top-level guide is not a native build input. Keep it in the
+        # repository, not in a snapshot whose file hashes drive Make stamps.
+        (staged / "README.md").unlink(missing_ok=True)
         (staged / "engine-profile").write_text(profile + "\n")
         if output.exists() or output.is_symlink():
             raise ValueError("Recipe destination already exists")
