@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **61 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **62 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -122,6 +122,7 @@ Each row links to the exact repository patch. The catalog includes all **61 inve
 | [Experimental urlfilter 909f167](../sources/supplements/adguardhome/dependency-patches/100-urlfilter-experimental-909f167.patch) | Alternative complete engine; mutually exclusive with optimized urlfilter patches. |
 | [120 experimental local adaptations](../sources/supplements/adguardhome/dependency-patches/120-urlfilter-experimental-local-adaptations.patch) | Consolidated local scanner, matching, attribution policy and regression corrections to the pinned experimental engine. |
 | [990 reject incomplete filter scans](../sources/supplements/adguardhome/patches/990-agh-reject-incomplete-filter-scans.patch) | Preserve the previous engine and metadata; retry failed local rebuilds and prevent publication after shutdown. |
+| [995 compressed query log](../sources/supplements/adguardhome/patches/995-querylog-bounded-compressed-storage.patch) | Opt-in bounded compressed blocks, asynchronous storage, history migration and failure isolation. |
 
 ## Main OpenWrt overlay
 

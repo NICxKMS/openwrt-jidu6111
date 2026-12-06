@@ -1,0 +1,3181 @@
+diff --git a/cmd/querylog-migrate/main.go b/cmd/querylog-migrate/main.go
+new file mode 100644
+index 0000000..3dafef1
+--- /dev/null
++++ b/cmd/querylog-migrate/main.go
+@@ -0,0 +1,53 @@
++// querylog-migrate is an offline staging utility. It never changes an active
++// service, YAML settings, or the original history.
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"flag"
++	"fmt"
++	"os"
++	"os/signal"
++
++	"github.com/AdguardTeam/AdGuardHome/internal/querylog"
++)
++
++func run() error {
++	flags := flag.NewFlagSet("querylog-migrate", flag.ContinueOnError)
++	mode := flags.String("mode", "", "import or export")
++	dest := flags.String("dest", "", "new destination (must not exist)")
++	budget := flags.Int64("budget-mib", 16, "storage budget, including staging reserve")
++	hc := flags.Bool("hc", false, "use LZ4 HC for import")
++	if err := flags.Parse(os.Args[1:]); err != nil {
++		return err
++	}
++	if *dest == "" || *budget < 3 || *budget > 256 {
++		return fmt.Errorf("require new destination and budget between 3 and 256 MiB")
++	}
++	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	defer cancel()
++	var receipt querylog.OfflineReceipt
++	var err error
++	switch *mode {
++	case "import":
++		receipt, err = querylog.StageOfflineImport(ctx, flags.Args(), *dest, *budget<<20, *hc)
++	case "export":
++		if len(flags.Args()) != 1 || *hc {
++			return fmt.Errorf("export requires exactly one store path and no -hc")
++		}
++		receipt, err = querylog.ExportOfflineHistory(ctx, flags.Arg(0), *dest, *budget<<20)
++	default:
++		return fmt.Errorf("choose -mode import or -mode export; operate only on stopped-service snapshots")
++	}
++	if err != nil {
++		return err
++	}
++	return json.NewEncoder(os.Stdout).Encode(receipt)
++}
++func main() {
++	if err := run(); err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++}
+diff --git a/internal/configmgr/querylog.go b/internal/configmgr/querylog.go
+index 1ef60b4..d7e411f 100644
+--- a/internal/configmgr/querylog.go
++++ b/internal/configmgr/querylog.go
+@@ -8,6 +8,12 @@ import (
+ 
+ // QueryLogConfig is the on-disk query log configuration.
+ type QueryLogConfig struct {
++	// StorageMode selects the optional downstream compressed backend.
++	StorageMode string `yaml:"storage_mode,omitempty"`
++
++	// StorageMaxMiB bounds compressed query-log block storage, including staging.
++	StorageMaxMiB uint `yaml:"storage_max_mib,omitempty"`
++
+ 	// DirPath is the custom directory for logs.  If it's empty the default
+ 	// directory will be used.
+ 	DirPath string `yaml:"dir_path"`
+@@ -43,7 +49,18 @@ func (c *QueryLogConfig) Validate() (err error) {
+ 		return errors.ErrNoValue
+ 	}
+ 
+-	// TODO(d.kolyshev):  Add more validations.
++	switch c.StorageMode {
++	case "", "json":
++		if c.StorageMaxMiB != 0 {
++			return errors.Error("storage_max_mib requires compressed query logs")
++		}
++	case "lz4", "lz4hc":
++		if c.StorageMaxMiB != 0 && (c.StorageMaxMiB < 3 || c.StorageMaxMiB > 256) {
++			return errors.Error("storage_max_mib must be between 3 and 256")
++		}
++	default:
++		return errors.Error("unsupported query log storage_mode")
++	}
+ 
+ 	return nil
+ }
+diff --git a/internal/dnsforward/querylog_nonblocking_internal_test.go b/internal/dnsforward/querylog_nonblocking_internal_test.go
+new file mode 100644
+index 0000000..2d3c1d5
+--- /dev/null
++++ b/internal/dnsforward/querylog_nonblocking_internal_test.go
+@@ -0,0 +1,103 @@
++package dnsforward
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/AdguardTeam/AdGuardHome/internal/aghhttp"
++	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
++	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
++	"github.com/AdguardTeam/AdGuardHome/internal/querylog"
++	"github.com/AdguardTeam/dnsproxy/proxy"
++	"github.com/AdguardTeam/dnsproxy/upstream"
++	"github.com/AdguardTeam/golibs/timeutil"
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// TestQueryLogDoesNotDelayDNS uses real local UDP/TCP listeners and a
++// deterministic in-process upstream, with a deliberately stalled web search.
++func TestQueryLogDoesNotDelayDNS(t *testing.T) {
++	for _, mode := range []string{"json", "lz4", "lz4hc"} {
++		t.Run(mode, func(t *testing.T) {
++			ctx, cancel := context.WithCancel(context.Background())
++			defer cancel()
++			entered, release := make(chan struct{}), make(chan struct{})
++			var once, releaseOnce sync.Once
++			unblock := func() { releaseOnce.Do(func() { close(release) }) }
++			defer unblock()
++
++			mux := http.NewServeMux()
++			reg := aghhttp.NewDefaultRegistrar(mux, func(_ string, h http.HandlerFunc) http.Handler { return h })
++			anon := aghnet.NewIPMut(nil)
++			ql, err := querylog.New(querylog.Config{
++				Logger: testLogger, Enabled: true, FileEnabled: true,
++				RotationIvl: timeutil.Day, MemSize: 128, BaseDir: t.TempDir(),
++				StorageMode: mode, Anonymizer: anon, HTTPReg: reg,
++				FindClient: func(ids []string) (*querylog.Client, error) {
++					if len(ids) > 0 && ids[0] == "history-only" {
++						once.Do(func() { close(entered) })
++						<-release
++					}
++					return nil, nil
++				},
++			})
++			require.NoError(t, err)
++			require.NoError(t, ql.Start(ctx))
++			t.Cleanup(func() { require.NoError(t, ql.Shutdown(context.Background())) })
++			ql.Add(&querylog.AddParams{
++				Question: createTestMessage("history.example."),
++				ClientID: "history-only", ClientIP: net.IPv4(192, 0, 2, 1),
++			})
++			s := createTestServer(t, &filtering.Config{BlockingMode: filtering.BlockingModeDefault}, ServerConfig{
++				UDPListenAddrs: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1)}},
++				TCPListenAddrs: []*net.TCPAddr{{IP: net.IPv4(127, 0, 0, 1)}},
++				TLSConf:        &TLSConfig{}, UpstreamMode: proxy.UpstreamModeLoadBalance,
++				EDNSClientSubnet: &EDNSClientSubnet{Enabled: false},
++				ClientsContainer: EmptyClientsContainer{}, ServePlainDNS: true,
++			}, testTLSManager)
++			s.queryLog = ql
++			s.anonymizer = anon
++			s.conf.UpstreamConfig.Upstreams = []upstream.Upstream{newGoogleUpstream()}
++			startDeferStop(t, s)
++			searchDone := make(chan int, 1)
++			go func() {
++				w := httptest.NewRecorder()
++				mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/control/querylog", nil))
++				searchDone <- w.Code
++			}()
++			select {
++			case <-entered:
++			case <-time.After(5 * time.Second):
++				t.Fatal("historical search did not reach stalled client lookup")
++			}
++			// Both transports must deliver responses while the historical
++			// search remains stalled, not just after releasing the search.
++			for _, proto := range []proxy.Proto{proxy.ProtoUDP, proxy.ProtoTCP} {
++				client := &dns.Client{Net: string(proto), Timeout: time.Second}
++				for i := 0; i < 10; i++ {
++					reply, _, exchangeErr := client.Exchange(createGoogleATestMessage(), s.dnsProxy.Addr(proto).String())
++					require.NoError(t, exchangeErr)
++					assertGoogleAResponse(t, reply)
++				}
++			}
++			select {
++			case <-searchDone:
++				t.Fatal("historical search unexpectedly finished")
++			default:
++			}
++			unblock()
++			select {
++			case status := <-searchDone:
++				require.Equal(t, http.StatusOK, status)
++			case <-time.After(5 * time.Second):
++				t.Fatal("historical search did not finish")
++			}
++		})
++	}
++}
+diff --git a/internal/home/dns.go b/internal/home/dns.go
+index 08fb565..5b26fbb 100644
+--- a/internal/home/dns.go
++++ b/internal/home/dns.go
+@@ -83,6 +83,8 @@ func initDNS(
+ 		HTTPReg:           httpReg,
+ 		FindClient:        globalContext.clients.findMultiple,
+ 		BaseDir:           querylogDir,
++		StorageMode:       config.QueryLog.StorageMode,
++		StorageMaxMiB:     config.QueryLog.StorageMaxMiB,
+ 		AnonymizeClientIP: config.DNS.AnonymizeClientIP,
+ 		RotationIvl:       time.Duration(config.QueryLog.Interval),
+ 		MemSize:           config.QueryLog.MemSize,
+diff --git a/internal/querylog/blockintegration_internal_test.go b/internal/querylog/blockintegration_internal_test.go
+new file mode 100644
+index 0000000..7a1de22
+--- /dev/null
++++ b/internal/querylog/blockintegration_internal_test.go
+@@ -0,0 +1,232 @@
++package querylog
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
++	"github.com/AdguardTeam/golibs/timeutil"
++	"github.com/stretchr/testify/require"
++)
++
++func TestCompressedQueryLogIntegration(t *testing.T) {
++	dir := t.TempDir()
++	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir, StorageMode: "lz4"}
++	l, err := newQueryLog(c)
++	require.NoError(t, err)
++	ctx := context.Background()
++	base := time.Now().UTC()
++	// Two blocks with overlapping timestamp ranges and one memory record.
++	makeEntry := func(host string, sec int) *logEntry {
++		return &logEntry{QHost: host, Time: base.Add(time.Duration(sec) * time.Second), IP: net.IPv4(192, 0, 2, 1), Result: filtering.Result{Reason: filtering.FilteredBlockList, IsFiltered: true}}
++	}
++	for _, e := range []*logEntry{makeEntry("a.invalid", 5), makeEntry("b.invalid", 1), makeEntry("c.invalid", 4)} {
++		l.buffer.Push(e)
++	}
++	require.NoError(t, l.flushLogBuffer(ctx))
++	for _, e := range []*logEntry{makeEntry("d.invalid", 2), makeEntry("e.invalid", 6), makeEntry("f.invalid", 3)} {
++		l.buffer.Push(e)
++	}
++	require.NoError(t, l.flushLogBuffer(ctx))
++	l.buffer.Push(makeEntry("g.invalid", 0))
++	p := newSearchParams()
++	p.limit = 2
++	var seen []string
++	for i := 0; i < 4; i++ {
++		entries, oldest := l.search(ctx, p)
++		for _, e := range entries {
++			seen = append(seen, e.QHost)
++		}
++		p.olderThan = oldest
++	}
++	require.Equal(t, []string{"e.invalid", "a.invalid", "c.invalid", "f.invalid", "d.invalid", "b.invalid", "g.invalid"}, seen)
++	p = newSearchParams()
++	p.searchCriteria = []searchCriterion{searchCriTerm("A.INVALID", true)}
++	entries, _ := l.search(ctx, p)
++	require.Len(t, entries, 1)
++	require.Equal(t, "a.invalid", entries[0].QHost)
++	require.NoError(t, l.flushLogBuffer(ctx))
++	l, err = newQueryLog(c)
++	require.NoError(t, err)
++	p = newSearchParams()
++	entries, _ = l.search(ctx, p)
++	require.Len(t, entries, 7)
++	cancelled, cancel := context.WithCancel(ctx)
++	cancel()
++	entries, _ = l.search(cancelled, p)
++	require.Empty(t, entries)
++	require.NoError(t, l.clear(ctx))
++	entries, _ = l.search(ctx, p)
++	require.Empty(t, entries)
++	require.Empty(t, l.blocks.snapshot())
++}
++
++func TestCompressedFormatSwitchGuard(t *testing.T) {
++	dir := t.TempDir()
++	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir, StorageMode: "lz4"}
++	old := filepath.Join(dir, queryLogFileName)
++	data := blockFixture(t, 1, time.Now().UTC())
++	require.NoError(t, os.WriteFile(old, data, 0600))
++	l, err := newQueryLog(c)
++	require.NoError(t, err)
++	require.Error(t, l.storageInitErr)
++	require.False(t, l.ShouldLog("test.invalid", 1, 1, nil))
++	addNonblockingFixture(l, 1)
++	require.Zero(t, l.buffer.Len())
++	w := httptest.NewRecorder()
++	l.handleQueryLogClear(w, httptest.NewRequest(http.MethodPost, "/control/querylog_clear", nil))
++	require.Equal(t, http.StatusServiceUnavailable, w.Code)
++	require.NoError(t, l.Shutdown(context.Background()))
++	got, err := os.ReadFile(old)
++	require.NoError(t, err)
++	require.Equal(t, data, got)
++	require.NoError(t, os.Remove(old))
++	_, err = newQueryLog(c)
++	require.NoError(t, err)
++	c.StorageMode = "json"
++	l, err = newQueryLog(c)
++	require.NoError(t, err)
++	require.Error(t, l.storageInitErr)
++}
++
++func TestBlockStoreFailedStagePreservesHistory(t *testing.T) {
++	s, err := openBlockStore(filepath.Join(t.TempDir(), "blocks"), 3<<20, false)
++	require.NoError(t, err)
++	data := blockFixture(t, 100, time.Now().UTC())
++	require.NoError(t, s.appendBlock(data))
++	before := s.snapshot()
++	require.NoError(t, os.WriteFile(filepath.Join(s.dir, ".pending"), []byte("blocked"), 0600))
++	require.Error(t, s.appendBlock(data))
++	require.Equal(t, before, s.snapshot())
++	got, err := s.readBlock(before[0].id, nil)
++	require.NoError(t, err)
++	require.Equal(t, data, got)
++}
++
++func TestBlockStoreHeaderCorruption(t *testing.T) {
++	s, err := openBlockStore(filepath.Join(t.TempDir(), "blocks"), blockDefaultBudget, false)
++	require.NoError(t, err)
++	require.NoError(t, s.appendBlock(blockFixture(t, 100, time.Now().UTC())))
++	m := s.snapshot()[0]
++	path := filepath.Join(s.dir, blockName(m.id))
++	b, err := os.ReadFile(path)
++	require.NoError(t, err)
++	b[20] ^= 1
++	require.NoError(t, os.WriteFile(path, b, 0600))
++	_, err = openBlockStore(s.dir, blockDefaultBudget, false)
++	require.Error(t, err)
++}
++
++func TestCompressedEntryPreservesJSON(t *testing.T) {
++	l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4hc"})
++	require.NoError(t, err)
++	addTestEntry(l, "example.org", testAnswerIPv4, testClientIPv4, filtering.Rewritten)
++	var want bytes.Buffer
++	l.buffer.Range(func(e *logEntry) bool { require.NoError(t, json.NewEncoder(&want).Encode(e)); return true })
++	require.NoError(t, l.flushLogBuffer(context.Background()))
++	m := l.blocks.snapshot()
++	require.Len(t, m, 1)
++	got, err := l.blocks.readBlock(m[0].id, nil)
++	require.NoError(t, err)
++	require.Equal(t, want.Bytes(), got)
++}
++
++func TestCompressedCorruptStorageDegradesWithoutDeleting(t *testing.T) {
++	dir := t.TempDir()
++	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: dir, StorageMode: "lz4"}
++	l, err := newQueryLog(c)
++	require.NoError(t, err)
++	require.NoError(t, l.blocks.appendBlock(blockFixture(t, 10, time.Now().UTC())))
++	path := filepath.Join(l.blocks.dir, blockName(l.blocks.snapshot()[0].id))
++	bad := []byte("corrupted header")
++	require.NoError(t, os.WriteFile(path, bad, 0600))
++	l, err = newQueryLog(c)
++	require.NoError(t, err)
++	require.Error(t, l.storageInitErr)
++	require.True(t, l.configSnapshot().Enabled)
++	require.False(t, l.ShouldLog("test.invalid", 1, 1, nil))
++	require.NoError(t, l.Start(context.Background()))
++	require.NoError(t, l.Shutdown(context.Background()))
++	w := httptest.NewRecorder()
++	l.handleQueryLog(w, httptest.NewRequest(http.MethodGet, "/control/querylog", nil))
++	require.Equal(t, http.StatusServiceUnavailable, w.Code)
++	got, err := os.ReadFile(path)
++	require.NoError(t, err)
++	require.Equal(t, bad, got)
++}
++
++func TestCompressedWriterFailureAccounting(t *testing.T) {
++	l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4"})
++	require.NoError(t, err)
++	for i := range 5 {
++		addNonblockingFixture(l, i)
++	}
++	pending := filepath.Join(l.blocks.dir, ".pending")
++	require.NoError(t, os.WriteFile(pending, []byte("blocked"), 0600))
++	require.Error(t, l.flushLogBuffer(context.Background()))
++	require.EqualValues(t, 5, l.droppedWrite.Load())
++	require.EqualValues(t, 1, l.writeFailures.Load())
++	require.Empty(t, l.blocks.snapshot())
++	require.NoError(t, os.Remove(pending))
++	addNonblockingFixture(l, 6)
++	require.NoError(t, l.flushLogBuffer(context.Background()))
++	require.EqualValues(t, 5, l.droppedWrite.Load())
++	require.EqualValues(t, 1, l.writeFailures.Load())
++	require.Len(t, l.blocks.snapshot(), 1)
++}
++
++func TestCompressedFlushSkipsOnlyInvalidRecord(t *testing.T) {
++	l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4"})
++	require.NoError(t, err)
++	now := time.Now().UTC()
++	for _, e := range []*logEntry{
++		{QHost: "first.invalid", Time: now},
++		{QHost: strings.Repeat("x", blockMaxRaw+1), Time: now},
++		{QHost: "invalid-time.invalid", Time: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)},
++		{QHost: "last.invalid", Time: now},
++	} {
++		l.buffer.Push(e)
++	}
++	require.NoError(t, l.flushLogBuffer(context.Background()))
++	m := l.blocks.snapshot()
++	require.Len(t, m, 1)
++	require.EqualValues(t, 2, m[0].count)
++	raw, err := l.blocks.readBlock(m[0].id, nil)
++	require.NoError(t, err)
++	require.Contains(t, string(raw), "first.invalid")
++	require.Contains(t, string(raw), "last.invalid")
++	require.EqualValues(t, 1, l.droppedOversize.Load())
++	require.EqualValues(t, 1, l.droppedWrite.Load())
++	require.Zero(t, l.writeFailures.Load())
++}
++
++func TestClearReportsStorageFailure(t *testing.T) {
++	for _, mode := range []string{"json", "lz4", "lz4hc"} {
++		t.Run(mode, func(t *testing.T) {
++			l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: mode})
++			require.NoError(t, err)
++			path := l.logFile
++			if l.blocks != nil {
++				require.NoError(t, l.blocks.appendBlock(blockFixture(t, 10, time.Now().UTC())))
++				path = filepath.Join(l.blocks.dir, blockName(l.blocks.snapshot()[0].id))
++				require.NoError(t, os.Remove(path))
++			}
++			require.NoError(t, os.Mkdir(path, 0700))
++			require.NoError(t, os.WriteFile(filepath.Join(path, "keep"), []byte("fixture"), 0600))
++			w := httptest.NewRecorder()
++			l.handleQueryLogClear(w, httptest.NewRequest(http.MethodPost, "/control/querylog_clear", nil))
++			require.Equal(t, http.StatusInternalServerError, w.Code)
++			require.Contains(t, w.Body.String(), "clear incomplete")
++			require.FileExists(t, filepath.Join(path, "keep"))
++		})
++	}
++}
+diff --git a/internal/querylog/blockreader.go b/internal/querylog/blockreader.go
+new file mode 100644
+index 0000000..6e9c219
+--- /dev/null
++++ b/internal/querylog/blockreader.go
+@@ -0,0 +1,75 @@
++package querylog
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"io"
++	"time"
++)
++
++// logLineReader is the common read surface used by the existing query-log
++// parser.  The public response, client lookup and filter matching remain
++// unchanged.
++type logLineReader interface {
++	ReadNext() (string, error)
++	Close() error
++}
++
++// blockLineReader snapshots bounded metadata only.  It reads one block at a
++// time, does not pin removed tmpfs files, and honors the request context.
++type blockLineReader struct {
++	ctx       context.Context
++	store     *blockStore
++	blocks    []blockMeta
++	next      int
++	raw       []byte
++	pos       int
++	olderThan time.Time
++}
++
++func newBlockLineReader(ctx context.Context, s *blockStore, olderThan time.Time) *blockLineReader {
++	b := s.snapshot()
++	return &blockLineReader{ctx: ctx, store: s, blocks: b, next: len(b) - 1, olderThan: olderThan}
++}
++
++func (r *blockLineReader) ReadNext() (line string, err error) {
++	for {
++		if err = r.ctx.Err(); err != nil {
++			return "", err
++		}
++		if r.pos > 0 {
++			end := r.pos - 1 // the preceding record ends in newline
++			start := bytes.LastIndexByte(r.raw[:end], '\n') + 1
++			r.pos = start
++			return string(r.raw[start:end]), nil
++		}
++		if r.next < 0 {
++			return "", io.EOF
++		}
++		m := r.blocks[r.next]
++		r.next--
++		// The minimum is computed from every record, not append order.
++		if !r.olderThan.IsZero() && m.min >= r.olderThan.UnixNano() {
++			continue
++		}
++		r.raw, err = r.store.readBlock(m.id, r.raw[:0])
++		if errors.Is(err, errBlockEvicted) {
++			continue
++		}
++		if err != nil {
++			return "", err
++		}
++		if len(r.raw) == 0 || r.raw[len(r.raw)-1] != '\n' {
++			return "", errors.New("invalid query log block record boundary")
++		}
++		r.pos = len(r.raw)
++	}
++}
++func (r *blockLineReader) Close() error {
++	r.raw = nil
++	r.blocks = nil
++	r.pos = 0
++	r.next = -1
++	return nil
++}
+diff --git a/internal/querylog/blocksearch.go b/internal/querylog/blocksearch.go
+new file mode 100644
+index 0000000..3c374ef
+--- /dev/null
++++ b/internal/querylog/blocksearch.go
+@@ -0,0 +1,127 @@
++package querylog
++
++import (
++	"container/heap"
++	"context"
++	"io"
++	"sort"
++	"time"
++)
++
++// The embedded backend bounds result count and allows one historical search at
++// a time.  Full-history rare-term searches are cancellable.  The legacy API's
++// partial-scan cursor is not used: append order is not timestamp order.
++const maxCompressedPage = 2000
++
++type rankedLogEntry struct {
++	entry *logEntry
++	rank  uint64
++}
++type logEntryHeap []rankedLogEntry
++
++func (h logEntryHeap) Len() int { return len(h) }
++func (h logEntryHeap) Less(i, j int) bool {
++	if h[i].entry.Time.Equal(h[j].entry.Time) {
++		return h[i].rank > h[j].rank
++	}
++	return h[i].entry.Time.Before(h[j].entry.Time)
++}
++func (h logEntryHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
++func (h *logEntryHeap) Push(x any)   { *h = append(*h, x.(rankedLogEntry)) }
++func (h *logEntryHeap) Pop() any {
++	a := *h
++	i := len(a) - 1
++	x := a[i]
++	a[i] = rankedLogEntry{}
++	*h = a[:i]
++	return x
++}
++
++func (l *queryLog) searchBlocks(ctx context.Context, p *searchParams) (entries []*logEntry, oldest time.Time) {
++	total := p.offset + p.limit
++	if total <= 0 || total > maxCompressedPage {
++		return nil, time.Time{}
++	}
++	select {
++	case l.compressedSearchGate <- struct{}{}:
++		defer func() { <-l.compressedSearchGate }()
++	case <-ctx.Done():
++		return nil, time.Time{}
++	}
++	cache := clientCache{}
++	// Freeze the handoff from the in-memory buffer to disk for the snapshot,
++	// not for historical reads.  DNS Add never takes fileFlushLock.
++	l.fileFlushLock.Lock()
++	snapshot := l.snapshotMemory(p.conf)
++	blocks := l.blocks.snapshot()
++	l.fileFlushLock.Unlock()
++	memory := l.filterMemory(ctx, p, cache, snapshot)
++	// Process newest maximum timestamps first.  A lower block maximum than
++	// the oldest selected entry proves the rest cannot enter the result.
++	sort.SliceStable(blocks, func(i, j int) bool {
++		if blocks[i].max == blocks[j].max {
++			return blocks[i].id > blocks[j].id
++		}
++		return blocks[i].max > blocks[j].max
++	})
++	h := make(logEntryHeap, 0, min(total, defaultLimit))
++	var rank uint64
++	add := func(e *logEntry) {
++		rank++
++		v := rankedLogEntry{e, rank}
++		if len(h) < total {
++			heap.Push(&h, v)
++		} else if e.Time.After(h[0].entry.Time) {
++			h[0] = v
++			heap.Fix(&h, 0)
++		}
++	}
++	for _, e := range memory {
++		add(e)
++	}
++	r := &blockLineReader{ctx: ctx, store: l.blocks, olderThan: p.olderThan}
++	defer r.Close()
++	for _, m := range blocks {
++		if ctx.Err() != nil {
++			return nil, time.Time{}
++		}
++		if !p.olderThan.IsZero() && m.min >= p.olderThan.UnixNano() {
++			continue
++		}
++		if len(h) == total && m.max < h[0].entry.Time.UnixNano() {
++			break
++		}
++		r.blocks = []blockMeta{m}
++		r.next = 0
++		r.pos = 0
++		for {
++			e, _, err := l.readNextEntry(ctx, r, p, cache)
++			if err == io.EOF {
++				break
++			}
++			if err != nil {
++				if ctx.Err() != nil {
++					return nil, time.Time{}
++				}
++				l.logger.ErrorContext(ctx, "reading compressed query log block", "block_id", m.id, "error", err)
++				break
++			}
++			if e != nil {
++				add(e)
++			}
++		}
++	}
++	sort.Slice(h, func(i, j int) bool {
++		if h[i].entry.Time.Equal(h[j].entry.Time) {
++			return h[i].rank < h[j].rank
++		}
++		return h[i].entry.Time.After(h[j].entry.Time)
++	})
++	if len(h) <= p.offset {
++		return nil, time.Time{}
++	}
++	for _, e := range h[p.offset:] {
++		entries = append(entries, e.entry)
++	}
++	return entries, entries[len(entries)-1].Time
++}
+diff --git a/internal/querylog/blockstore.go b/internal/querylog/blockstore.go
+new file mode 100644
+index 0000000..8289cfb
+--- /dev/null
++++ b/internal/querylog/blockstore.go
+@@ -0,0 +1,427 @@
++// Package querylog's compressed block storage is a downstream embedded feature.
++package querylog
++
++import (
++	"bytes"
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"hash/crc32"
++	"io"
++	"os"
++	"path/filepath"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/pierrec/lz4/v4"
++)
++
++const (
++	blockTarget        = 128 << 10
++	blockMaxRaw        = 1 << 20
++	blockHeader        = 44
++	blockVersion       = 1
++	blockPage          = 4096
++	blockDefaultBudget = 16 << 20
++	blockMagic         = "AGQL"
++)
++
++var errBlockEvicted = errors.New("query log block evicted")
++
++// blockCommittedError means the new data was published but subsequent
++// retention cleanup failed.  It must not be counted as an uncommitted batch.
++type blockCommittedError struct{ err error }
++
++func (e *blockCommittedError) Error() string { return e.err.Error() }
++func (e *blockCommittedError) Unwrap() error { return e.err }
++
++type blockMeta struct {
++	id          uint64
++	min, max    int64
++	raw, stored uint32
++	count       uint32
++	flags       byte
++	crc         uint32
++}
++
++// blockStore owns an exclusive private directory.  All disk operations hold mu;
++// readers retain IDs, not open files or unlinked tmpfs pages.  charged includes
++// page-rounded header+payload storage, not inode metadata or Go workspace.
++type blockStore struct {
++	mu              sync.Mutex
++	dir             string
++	budget, charged int64
++	next            uint64
++	blocks          []blockMeta
++	compressor      *lz4.Compressor
++	hc              *lz4.CompressorHC
++	highCompression bool
++	noEvict         bool
++	scratch         []byte
++}
++
++func blockCharge(n int64) int64   { return (n + blockPage - 1) / blockPage * blockPage }
++func (m blockMeta) charge() int64 { return blockCharge(blockHeader + int64(m.stored)) }
++func blockName(id uint64) string  { return fmt.Sprintf("%020d.qlb", id) }
++
++func marshalBlockHeader(m blockMeta) []byte {
++	h := make([]byte, blockHeader)
++	copy(h, blockMagic)
++	h[4], h[5] = blockVersion, m.flags
++	binary.LittleEndian.PutUint32(h[8:], m.raw)
++	binary.LittleEndian.PutUint32(h[12:], m.stored)
++	binary.LittleEndian.PutUint32(h[16:], m.count)
++	binary.LittleEndian.PutUint64(h[20:], uint64(m.min))
++	binary.LittleEndian.PutUint64(h[28:], uint64(m.max))
++	binary.LittleEndian.PutUint32(h[36:], m.crc)
++	binary.LittleEndian.PutUint32(h[40:], crc32.ChecksumIEEE(h[:40]))
++	return h
++}
++
++func parseBlockHeader(h []byte) (m blockMeta, err error) {
++	if len(h) != blockHeader || string(h[:4]) != blockMagic || h[4] != blockVersion ||
++		h[5] > 1 || h[6] != 0 || h[7] != 0 || binary.LittleEndian.Uint32(h[40:]) != crc32.ChecksumIEEE(h[:40]) {
++		return m, errors.New("invalid query log block header")
++	}
++	m.flags = h[5]
++	m.raw = binary.LittleEndian.Uint32(h[8:])
++	m.stored = binary.LittleEndian.Uint32(h[12:])
++	m.count = binary.LittleEndian.Uint32(h[16:])
++	m.min = int64(binary.LittleEndian.Uint64(h[20:]))
++	m.max = int64(binary.LittleEndian.Uint64(h[28:]))
++	m.crc = binary.LittleEndian.Uint32(h[36:])
++	if m.raw == 0 || m.raw > blockMaxRaw || m.stored == 0 || m.stored > m.raw ||
++		m.count == 0 || m.count > m.raw || m.min > m.max ||
++		(m.flags == 0 && m.stored != m.raw) || (m.flags == 1 && m.stored >= m.raw) {
++		return m, errors.New("invalid query log block bounds")
++	}
++	return m, nil
++}
++
++func openBlockStore(dir string, budget int64, hc bool) (s *blockStore, err error) {
++	return loadBlockStore(dir, budget, hc, false)
++}
++
++// loadBlockStore in strict mode never creates, removes, or evicts files.
++func loadBlockStore(dir string, budget int64, hc, strict bool) (s *blockStore, err error) {
++	if budget < 2*blockCharge(blockMaxRaw+blockHeader) || budget > 256<<20 {
++		return nil, errors.New("query log block budget outside supported range")
++	}
++	if !strict {
++		if err = os.MkdirAll(dir, 0700); err != nil {
++			return nil, err
++		}
++	}
++	info, err := os.Lstat(dir)
++	if err != nil {
++		return nil, err
++	}
++	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
++		return nil, errors.New("query log block directory must be private")
++	}
++	s = &blockStore{dir: dir, budget: budget, next: 1, highCompression: hc, noEvict: strict}
++	if hc {
++		s.hc = &lz4.CompressorHC{Level: lz4.Level9}
++	} else {
++		s.compressor = &lz4.Compressor{}
++	}
++	files, err := os.ReadDir(dir)
++	if err != nil {
++		return nil, err
++	}
++	pending := false
++	for _, f := range files {
++		name := f.Name()
++		if name == ".pending" {
++			if strict {
++				return nil, errors.New("pending block requires offline recovery")
++			}
++			if !f.Type().IsRegular() {
++				return nil, errors.New("invalid pending block")
++			}
++			pending = true
++			continue
++		}
++		if !strings.HasSuffix(name, ".qlb") || len(name) != 24 || !f.Type().IsRegular() {
++			return nil, errors.New("unexpected file in query log block directory")
++		}
++		id, e := strconv.ParseUint(name[:20], 10, 64)
++		if e != nil || id == 0 || id == ^uint64(0) || blockName(id) != name {
++			return nil, errors.New("invalid block ID")
++		}
++		fd, e := os.Open(filepath.Join(dir, name))
++		if e != nil {
++			return nil, e
++		}
++		var h [blockHeader]byte
++		_, e = io.ReadFull(fd, h[:])
++		ce := fd.Close()
++		if e != nil {
++			return nil, e
++		}
++		if ce != nil {
++			return nil, ce
++		}
++		m, e := parseBlockHeader(h[:])
++		if e != nil {
++			return nil, e
++		}
++		fi, e := f.Info()
++		if e != nil {
++			return nil, e
++		}
++		if fi.Size() != blockHeader+int64(m.stored) {
++			return nil, errors.New("truncated or oversized query log block")
++		}
++		m.id = id
++		s.blocks = append(s.blocks, m)
++		s.charged += m.charge()
++		if id >= s.next {
++			s.next = id + 1
++		}
++	}
++	sort.Slice(s.blocks, func(i, j int) bool { return s.blocks[i].id < s.blocks[j].id })
++	// Validate the complete committed history before deleting any files.
++	// Reuse one bounded decompression buffer; a corrupt block must not
++	// cause pending cleanup or budget eviction during startup.
++	if !strict {
++		var raw []byte
++		for _, m := range s.blocks {
++			raw, err = s.readBlock(m.id, raw[:0])
++			if err != nil {
++				return nil, err
++			}
++			min, max, count, e := blockBounds(raw)
++			if e != nil || min != m.min || max != m.max || count != m.count {
++				return nil, errors.New("query log block content differs from metadata")
++			}
++		}
++	}
++	if pending {
++		if err = os.Remove(filepath.Join(dir, ".pending")); err != nil {
++			return nil, err
++		}
++	}
++	if strict && s.charged+blockCharge(blockMaxRaw+blockHeader) > s.budget {
++		return nil, errors.New("history exceeds offline storage budget")
++	}
++	if err = s.evictLocked(blockCharge(blockMaxRaw + blockHeader)); err != nil {
++		return nil, err
++	}
++	return s, nil
++}
++
++// evictLocked removes oldest committed blocks until the reserve fits.
++// One maximum-sized staging block is reserved in the committed budget.
++func (s *blockStore) evictLocked(reserve int64) error {
++	if reserve > s.budget {
++		return errors.New("query log block exceeds budget")
++	}
++	for s.charged+reserve > s.budget && len(s.blocks) > 0 {
++		m := s.blocks[0]
++		if err := os.Remove(filepath.Join(s.dir, blockName(m.id))); err != nil {
++			return err
++		}
++		s.charged -= m.charge()
++		s.blocks = s.blocks[1:]
++	}
++	return nil
++}
++
++// blockBounds validates complete JSON lines without retaining parsed entries.
++func blockBounds(raw []byte) (min, max int64, count uint32, err error) {
++	if len(raw) == 0 || len(raw) > blockMaxRaw || raw[len(raw)-1] != '\n' {
++		return 0, 0, 0, errors.New("invalid query log block length")
++	}
++	for len(raw) > 0 {
++		i := bytes.IndexByte(raw, '\n')
++		if i < 0 {
++			return 0, 0, 0, errors.New("unterminated query log record")
++		}
++		var row struct{ T time.Time }
++		if e := json.Unmarshal(raw[:i], &row); e != nil || row.T.IsZero() {
++			return 0, 0, 0, errors.New("invalid query log record timestamp")
++		}
++		t := row.T.UnixNano()
++		if count == 0 || t < min {
++			min = t
++		}
++		if count == 0 || t > max {
++			max = t
++		}
++		count++
++		raw = raw[i+1:]
++	}
++	return min, max, count, nil
++}
++
++// appendBlock stores exact original JSON bytes.  Independently compressed
++// blocks allow bounded reverse reads and do not change the public API.
++func (s *blockStore) appendBlock(raw []byte) error {
++	min, max, count, err := blockBounds(raw)
++	if err != nil {
++		return err
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.next == ^uint64(0) {
++		return errors.New("query log sequence exhausted")
++	}
++	capacity := lz4.CompressBlockBound(len(raw))
++	if cap(s.scratch) < capacity {
++		s.scratch = make([]byte, capacity)
++	}
++	dst := s.scratch[:capacity]
++	var n int
++	if s.highCompression {
++		n, err = s.hc.CompressBlock(raw, dst)
++	} else {
++		n, err = s.compressor.CompressBlock(raw, dst)
++	}
++	if err != nil {
++		return err
++	}
++	payload := raw
++	var flags byte
++	if n > 0 && n < len(raw) {
++		payload = dst[:n]
++		flags = 1
++	}
++	m := blockMeta{id: s.next, min: min, max: max, raw: uint32(len(raw)), stored: uint32(len(payload)), count: count, flags: flags, crc: crc32.ChecksumIEEE(raw)}
++	if s.noEvict && s.charged+m.charge()+blockCharge(blockMaxRaw+blockHeader) > s.budget {
++		return errors.New("lossless import exceeds storage budget")
++	}
++	if s.charged+m.charge() > s.budget {
++		return errors.New("query log staging reserve unavailable")
++	}
++	tmp := filepath.Join(s.dir, ".pending")
++	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
++	if err != nil {
++		return err
++	}
++	_, err = f.Write(marshalBlockHeader(m))
++	if err == nil {
++		_, err = f.Write(payload)
++	}
++	ce := f.Close()
++	if err == nil {
++		err = ce
++	}
++	if err == nil {
++		err = os.Rename(tmp, filepath.Join(s.dir, blockName(m.id)))
++	}
++	if err != nil {
++		_ = os.Remove(tmp)
++		return err
++	}
++	s.blocks = append(s.blocks, m)
++	s.next++
++	s.charged += m.charge()
++	if err = s.evictLocked(blockCharge(blockMaxRaw + blockHeader)); err != nil {
++		return &blockCommittedError{err}
++	}
++	return nil
++}
++
++func (s *blockStore) snapshot() []blockMeta {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return append([]blockMeta(nil), s.blocks...)
++}
++
++// readBlock returns exact bytes or a bounded, explicit error.  Evicted
++// snapshots cannot pin file pages, and corruption never reaches the parser.
++func (s *blockStore) readBlock(id uint64, dst []byte) (raw []byte, err error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	i := sort.Search(len(s.blocks), func(i int) bool { return s.blocks[i].id >= id })
++	if i == len(s.blocks) || s.blocks[i].id != id {
++		return nil, errBlockEvicted
++	}
++	m := s.blocks[i]
++	f, err := os.Open(filepath.Join(s.dir, blockName(id)))
++	if err != nil {
++		return nil, err
++	}
++	defer f.Close()
++	var h [blockHeader]byte
++	if _, err = io.ReadFull(f, h[:]); err != nil {
++		return nil, err
++	}
++	got, err := parseBlockHeader(h[:])
++	if err != nil {
++		return nil, err
++	}
++	got.id = id
++	if got != m {
++		return nil, errors.New("query log block metadata changed")
++	}
++	if cap(dst) < int(m.raw) {
++		dst = make([]byte, m.raw)
++	} else {
++		dst = dst[:m.raw]
++	}
++	if m.flags == 0 {
++		if _, err = io.ReadFull(f, dst); err != nil {
++			return nil, err
++		}
++	} else {
++		if cap(s.scratch) < int(m.stored) {
++			s.scratch = make([]byte, m.stored)
++		}
++		c := s.scratch[:m.stored]
++		if _, err = io.ReadFull(f, c); err != nil {
++			return nil, err
++		}
++		n, e := lz4.UncompressBlock(c, dst)
++		if e != nil || n != len(dst) {
++			return nil, errors.New("invalid compressed query log block")
++		}
++	}
++	var extra [1]byte
++	if n, e := f.Read(extra[:]); n != 0 || e != io.EOF {
++		return nil, errors.New("unexpected trailing block data")
++	}
++	if crc32.ChecksumIEEE(dst) != m.crc {
++		return nil, errors.New("query log block checksum mismatch")
++	}
++	return dst, nil
++}
++
++func (s *blockStore) expire(before int64) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	// Timestamps can be out of order.  Expire only blocks whose maximum
++	// timestamp is strictly older than the retention cutoff.
++	for i := 0; i < len(s.blocks); {
++		m := s.blocks[i]
++		if m.max >= before {
++			i++
++			continue
++		}
++		if err := os.Remove(filepath.Join(s.dir, blockName(m.id))); err != nil {
++			return err
++		}
++		s.charged -= m.charge()
++		s.blocks = append(s.blocks[:i], s.blocks[i+1:]...)
++	}
++	return nil
++}
++
++func (s *blockStore) clear() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	for len(s.blocks) > 0 {
++		m := s.blocks[0]
++		if err := os.Remove(filepath.Join(s.dir, blockName(m.id))); err != nil {
++			return err
++		}
++		s.charged -= m.charge()
++		s.blocks = s.blocks[1:]
++	}
++	return nil
++}
+diff --git a/internal/querylog/blockstore_internal_test.go b/internal/querylog/blockstore_internal_test.go
+new file mode 100644
+index 0000000..48ef388
+--- /dev/null
++++ b/internal/querylog/blockstore_internal_test.go
+@@ -0,0 +1,229 @@
++package querylog
++
++import (
++	"bytes"
++	"crypto/rand"
++	"encoding/base64"
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"sync"
++	"testing"
++	"time"
++)
++
++func blockFixture(t *testing.T, n int, ts time.Time) []byte {
++	t.Helper()
++	var buf bytes.Buffer
++	e := json.NewEncoder(&buf)
++	for i := 0; i < n; i++ {
++		r := struct {
++			T      time.Time
++			QH     string
++			Answer string
++		}{ts.Add(time.Duration(i%7) * time.Nanosecond), "example.invalid", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
++		if err := e.Encode(r); err != nil {
++			t.Fatal(err)
++		}
++	}
++	return buf.Bytes()
++}
++
++func TestBlockStoreRoundTrip(t *testing.T) {
++	for _, hc := range []bool{false, true} {
++		dir := filepath.Join(t.TempDir(), "blocks")
++		s, err := openBlockStore(dir, blockDefaultBudget, hc)
++		if err != nil {
++			t.Fatal(err)
++		}
++		now := time.Now().UTC()
++		first := blockFixture(t, 1000, now)
++		second := blockFixture(t, 11, now.Add(-time.Hour))
++		for _, b := range [][]byte{first, second} {
++			if err = s.appendBlock(b); err != nil {
++				t.Fatal(err)
++			}
++		}
++		m := s.snapshot()
++		if len(m) != 2 || m[0].count != 1000 || m[0].min != now.UnixNano() || m[0].max != now.Add(6*time.Nanosecond).UnixNano() {
++			t.Fatalf("metadata: %+v", m)
++		}
++		if m[0].stored >= m[0].raw {
++			t.Fatal("expected compression")
++		}
++		if err = os.WriteFile(filepath.Join(dir, ".pending"), []byte("interrupted"), 0600); err != nil {
++			t.Fatal(err)
++		}
++		s, err = openBlockStore(dir, blockDefaultBudget, hc)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err = os.Stat(filepath.Join(dir, ".pending")); !errors.Is(err, os.ErrNotExist) {
++			t.Fatal("pending block not removed")
++		}
++		for i, want := range [][]byte{first, second} {
++			got, e := s.readBlock(m[i].id, nil)
++			if e != nil || !bytes.Equal(got, want) {
++				t.Fatalf("roundtrip %d: %v", i, e)
++			}
++		}
++		if err = s.expire(now.Add(-time.Minute).UnixNano()); err != nil {
++			t.Fatal(err)
++		}
++		if got := s.snapshot(); len(got) != 1 || got[0].id != m[0].id {
++			t.Fatalf("expiration: %+v", got)
++		}
++		if err = s.clear(); err != nil {
++			t.Fatal(err)
++		}
++		if _, err = s.readBlock(m[0].id, nil); !errors.Is(err, errBlockEvicted) {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestBlockStoreBudget(t *testing.T) {
++	s, err := openBlockStore(filepath.Join(t.TempDir(), "blocks"), 3<<20, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var data [64 << 10]byte
++	if _, err = rand.Read(data[:]); err != nil {
++		t.Fatal(err)
++	}
++	var b bytes.Buffer
++	e := json.NewEncoder(&b)
++	for i := 0; i < 5; i++ {
++		if err = e.Encode(map[string]any{"T": time.Now().UTC(), "Answer": base64.StdEncoding.EncodeToString(data[:])}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	for i := 0; i < 20; i++ {
++		if err = s.appendBlock(b.Bytes()); err != nil {
++			t.Fatal(err)
++		}
++		if s.charged > s.budget {
++			t.Fatal("budget exceeded")
++		}
++	}
++	if len(s.snapshot()) >= 20 {
++		t.Fatal("expected eviction")
++	}
++	if _, err = s.readBlock(1, nil); !errors.Is(err, errBlockEvicted) {
++		t.Fatal(err)
++	}
++}
++
++func TestBlockStoreCorruption(t *testing.T) {
++	s, err := openBlockStore(filepath.Join(t.TempDir(), "blocks"), blockDefaultBudget, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = s.appendBlock(blockFixture(t, 100, time.Now().UTC())); err != nil {
++		t.Fatal(err)
++	}
++	m := s.snapshot()[0]
++	f, err := os.OpenFile(filepath.Join(s.dir, blockName(m.id)), os.O_RDWR, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err = f.WriteAt([]byte{0xff}, blockHeader+int64(m.stored)-1); err != nil {
++		t.Fatal(err)
++	}
++	if err = f.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if _, err = s.readBlock(m.id, nil); err == nil {
++		t.Fatal("accepted corrupted block")
++	}
++	if err = s.appendBlock([]byte("invalid\n")); err == nil {
++		t.Fatal("accepted invalid JSON")
++	}
++	if err = s.appendBlock(make([]byte, blockMaxRaw+1)); err == nil {
++		t.Fatal("accepted oversized block")
++	}
++}
++
++func TestBlockStoreStartupPreservesCorruptHistory(t *testing.T) {
++	for _, damage := range []string{"unexpected", "checksum", "bounds"} {
++		t.Run(damage, func(t *testing.T) {
++			dir := filepath.Join(t.TempDir(), "blocks")
++			s, err := openBlockStore(dir, blockDefaultBudget, false)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err = s.appendBlock(blockFixture(t, 100, time.Now().UTC())); err != nil {
++				t.Fatal(err)
++			}
++			m := s.snapshot()[0]
++			path := filepath.Join(dir, blockName(m.id))
++			data, err := os.ReadFile(path)
++			if err != nil {
++				t.Fatal(err)
++			}
++			switch damage {
++			case "unexpected":
++				if err = os.WriteFile(filepath.Join(dir, "unexpected"), []byte("keep"), 0600); err != nil {
++					t.Fatal(err)
++				}
++			case "checksum":
++				data[len(data)-1] ^= 0xff
++			case "bounds":
++				m.count++
++				copy(data, marshalBlockHeader(m))
++			}
++			if err = os.WriteFile(path, data, 0600); err != nil {
++				t.Fatal(err)
++			}
++			pending := filepath.Join(dir, ".pending")
++			if err = os.WriteFile(pending, []byte("uncommitted"), 0600); err != nil {
++				t.Fatal(err)
++			}
++			if _, err = openBlockStore(dir, blockDefaultBudget, false); err == nil {
++				t.Fatal("invalid history accepted")
++			}
++			got, err := os.ReadFile(pending)
++			if err != nil || string(got) != "uncommitted" {
++				t.Fatalf("pending data changed: %v", err)
++			}
++			got, err = os.ReadFile(path)
++			if err != nil || !bytes.Equal(got, data) {
++				t.Fatalf("committed data changed: %v", err)
++			}
++		})
++	}
++}
++
++func TestBlockStoreConcurrent(t *testing.T) {
++	s, err := openBlockStore(filepath.Join(t.TempDir(), "blocks"), blockDefaultBudget, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	b := blockFixture(t, 100, time.Now().UTC())
++	var wg sync.WaitGroup
++	for i := 0; i < 4; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 30; j++ {
++				if e := s.appendBlock(b); e != nil {
++					t.Error(e)
++					return
++				}
++				for _, m := range s.snapshot() {
++					got, e := s.readBlock(m.id, nil)
++					if e != nil && !errors.Is(e, errBlockEvicted) {
++						t.Error(e)
++						return
++					}
++					if e == nil && !bytes.Equal(got, b) {
++						t.Error("mismatch")
++						return
++					}
++				}
++			}
++		}()
++	}
++	wg.Wait()
++}
+diff --git a/internal/querylog/blockwriter.go b/internal/querylog/blockwriter.go
+new file mode 100644
+index 0000000..53c278d
+--- /dev/null
++++ b/internal/querylog/blockwriter.go
+@@ -0,0 +1,80 @@
++package querylog
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++)
++
++// flushCompressed is called with fileFlushLock held.  Swap out the ring under
++// its lock, so DNS additions do not wait for serialization or disk I/O.
++// The ring's Clear method does not clear retained pointers, so a replacement
++// also releases the old batch after the writer is finished.
++func (l *queryLog) flushCompressed(ctx context.Context) error {
++	old, dropped := l.detachLogBuffer()
++	if old.Len() == 0 {
++		return nil
++	}
++	if dropped > 0 {
++		l.logger.WarnContext(ctx, "compressed query log buffer overflow", "dropped", dropped)
++	}
++
++	var block, record bytes.Buffer
++	block.Grow(blockTarget)
++	enc := json.NewEncoder(&record)
++	var committed, skipped int
++	var count int
++	flush := func() error {
++		if block.Len() == 0 {
++			return nil
++		}
++		if err := l.blocks.appendBlock(block.Bytes()); err != nil {
++			var published *blockCommittedError
++			if errors.As(err, &published) {
++				committed += count
++			}
++			return err
++		}
++		committed += count
++		count = 0
++		block.Reset()
++		return nil
++	}
++	var err error
++	old.Range(func(entry *logEntry) bool {
++		record.Reset()
++		if e := enc.Encode(entry); e != nil {
++			l.droppedWrite.Add(1)
++			skipped++
++			return true
++		}
++		if record.Len() > blockMaxRaw {
++			l.droppedOversize.Add(1)
++			skipped++
++			return true
++		}
++		if block.Len()+record.Len() > blockTarget {
++			if err = flush(); err != nil {
++				return false
++			}
++		}
++		block.Write(record.Bytes())
++		count++
++		return true
++	})
++	if err == nil {
++		err = flush()
++	}
++	if err != nil {
++		l.writeFailures.Add(1)
++		l.droppedWrite.Add(uint64(old.Len()) - uint64(committed+skipped))
++		// A partial batch may have been committed.  Do not replay it and
++		// create duplicate records.  Expose the loss explicitly.
++		l.logger.ErrorContext(ctx, "compressed query log flush incomplete", "committed", committed, "batch_entries", old.Len(), "error", err)
++	}
++	if skipped != 0 {
++		l.logger.WarnContext(ctx, "compressed query log records rejected during encoding", "dropped", skipped)
++	}
++	return err
++}
+diff --git a/internal/querylog/entry.go b/internal/querylog/entry.go
+index 67272bb..6a6e6b6 100644
+--- a/internal/querylog/entry.go
++++ b/internal/querylog/entry.go
+@@ -14,6 +14,8 @@ import (
+ 
+ // logEntry represents a single entry in the file.
+ type logEntry struct {
++	// pendingCharge is internal admission accounting, never serialized.
++	pendingCharge int
+ 	// client is the found client information, if any.
+ 	client *Client
+ 
+diff --git a/internal/querylog/http.go b/internal/querylog/http.go
+index fdd0523..11d9cdb 100644
+--- a/internal/querylog/http.go
++++ b/internal/querylog/http.go
+@@ -23,6 +23,11 @@ import (
+ 
+ // getConfigResp is the JSON structure for the querylog configuration.
+ type getConfigResp struct {
++	StorageUnavailable bool   `json:"storage_unavailable,omitempty"`
++	DroppedOversize    uint64 `json:"dropped_oversize,omitempty"`
++	DroppedOverflow    uint64 `json:"dropped_overflow,omitempty"`
++	DroppedWrite       uint64 `json:"dropped_write,omitempty"`
++	WriteFailures      uint64 `json:"write_failures,omitempty"`
+ 	// Ignored is the list of host names, which should not be written to log.
+ 	Ignored []string `json:"ignored"`
+ 
+@@ -58,6 +63,20 @@ func (l *queryLog) initWeb() {
+ // handleQueryLog is the handler for the GET /control/querylog HTTP API.
+ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
+ 	ctx := r.Context()
++	if l.storageInitErr != nil {
++		http.Error(w, "query log storage unavailable; history preserved", http.StatusServiceUnavailable)
++		return
++	}
++	// Admission covers search, result conversion and response writing.
++	if l.compressedHTTPGate != nil {
++		select {
++		case l.compressedHTTPGate <- struct{}{}:
++			defer func() { <-l.compressedHTTPGate }()
++		default:
++			http.Error(w, "query log search busy", http.StatusTooManyRequests)
++			return
++		}
++	}
+ 	params, err := l.parseSearchParams(ctx, r)
+ 	if err != nil {
+ 		aghhttp.ErrorAndLog(ctx, l.logger, r, w, http.StatusBadRequest, "parsing params: %s", err)
+@@ -65,14 +84,7 @@ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 
+-	var entries []*logEntry
+-	var oldest time.Time
+-	func() {
+-		l.confMu.RLock()
+-		defer l.confMu.RUnlock()
+-
+-		entries, oldest = l.search(ctx, params)
+-	}()
++	entries, oldest := l.search(ctx, params)
+ 
+ 	resp := l.entriesToJSON(ctx, entries, oldest, l.anonymizer.Load())
+ 
+@@ -81,8 +93,15 @@ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
+ 
+ // handleQueryLogClear is the handler for the POST /control/querylog/clear HTTP
+ // API.
+-func (l *queryLog) handleQueryLogClear(_ http.ResponseWriter, r *http.Request) {
+-	l.clear(r.Context())
++func (l *queryLog) handleQueryLogClear(w http.ResponseWriter, r *http.Request) {
++	if l.storageInitErr != nil {
++		http.Error(w, "query log storage unavailable; history preserved", http.StatusServiceUnavailable)
++		return
++	}
++	if err := l.clear(r.Context()); err != nil {
++		l.logger.ErrorContext(r.Context(), "clearing query log failed", "error", err)
++		http.Error(w, "query log clear incomplete; storage error", http.StatusInternalServerError)
++	}
+ }
+ 
+ // handleGetQueryLogConfig is the handler for the GET /control/querylog/config
+@@ -94,11 +113,16 @@ func (l *queryLog) handleGetQueryLogConfig(w http.ResponseWriter, r *http.Reques
+ 		defer l.confMu.RUnlock()
+ 
+ 		resp = &getConfigResp{
+-			Interval:          float64(l.conf.RotationIvl.Milliseconds()),
+-			Enabled:           aghalg.BoolToNullBool(l.conf.Enabled),
+-			AnonymizeClientIP: aghalg.BoolToNullBool(l.conf.AnonymizeClientIP),
+-			Ignored:           l.conf.Ignored.Values(),
+-			IgnoredEnabled:    aghalg.BoolToNullBool(l.conf.Ignored.IsEnabled()),
++			StorageUnavailable: l.storageInitErr != nil,
++			DroppedOversize:    l.droppedOversize.Load(),
++			DroppedOverflow:    l.droppedOverflow.Load(),
++			DroppedWrite:       l.droppedWrite.Load(),
++			WriteFailures:      l.writeFailures.Load(),
++			Interval:           float64(l.conf.RotationIvl.Milliseconds()),
++			Enabled:            aghalg.BoolToNullBool(l.conf.Enabled),
++			AnonymizeClientIP:  aghalg.BoolToNullBool(l.conf.AnonymizeClientIP),
++			Ignored:            l.conf.Ignored.Values(),
++			IgnoredEnabled:     aghalg.BoolToNullBool(l.conf.Ignored.IsEnabled()),
+ 		}
+ 	}()
+ 
+@@ -365,6 +389,9 @@ func (l *queryLog) parseSearchParams(
+ 		p.maxFileScanEntries = 0
+ 	}
+ 
++	if l.blocks != nil && offset+limit > maxCompressedPage {
++		return nil, fmt.Errorf("compressed query log page exceeds %d entries; use older_than pagination", maxCompressedPage)
++	}
+ 	p.limit = limit
+ 	p.offset = offset
+ 
+diff --git a/internal/querylog/lifecycle_internal_test.go b/internal/querylog/lifecycle_internal_test.go
+new file mode 100644
+index 0000000..e8cc86a
+--- /dev/null
++++ b/internal/querylog/lifecycle_internal_test.go
+@@ -0,0 +1,61 @@
++package querylog
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/AdguardTeam/golibs/timeutil"
++	"github.com/stretchr/testify/require"
++)
++
++func TestCompressedShutdownJoinsWriter(t *testing.T) {
++	for _, mode := range []string{"json", "lz4", "lz4hc"} {
++		t.Run(mode, func(t *testing.T) {
++			l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 4, BaseDir: t.TempDir(), StorageMode: mode})
++			require.NoError(t, err)
++			require.NoError(t, l.Start(context.Background()))
++			l.fileFlushLock.Lock()
++			locked := true
++			defer func() {
++				if locked {
++					l.fileFlushLock.Unlock()
++				}
++			}()
++			for i := range 4 {
++				addNonblockingFixture(l, i)
++			}
++			done := make(chan error, 1)
++			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++			defer cancel()
++			go func() { done <- l.Shutdown(ctx) }()
++			require.Eventually(t, func() bool { l.bufferLock.RLock(); defer l.bufferLock.RUnlock(); return l.closed }, time.Second, time.Millisecond)
++			addNonblockingFixture(l, 5)
++			l.bufferLock.RLock()
++			n := l.buffer.Len()
++			l.bufferLock.RUnlock()
++			require.EqualValues(t, 4, n)
++			select {
++			case <-done:
++				t.Fatal("shutdown did not wait for writer")
++			default:
++			}
++			l.fileFlushLock.Unlock()
++			locked = false
++			require.NoError(t, <-done)
++			l.bufferLock.RLock()
++			n = l.buffer.Len()
++			pending := l.flushPending
++			l.bufferLock.RUnlock()
++			require.Zero(t, n)
++			require.False(t, pending)
++			select {
++			case <-l.rotationDone:
++			default:
++				t.Fatal("rotation not joined")
++			}
++			require.NoError(t, l.Shutdown(context.Background()))
++			require.Error(t, l.Start(context.Background()))
++		})
++	}
++}
+diff --git a/internal/querylog/mode_switch_review_test.go b/internal/querylog/mode_switch_review_test.go
+new file mode 100644
+index 0000000..9ad7f8e
+--- /dev/null
++++ b/internal/querylog/mode_switch_review_test.go
+@@ -0,0 +1,49 @@
++package querylog
++
++import (
++	"bytes"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestReviewCompressionModeSwitchPreservesBlocks(t *testing.T) {
++	dir := filepath.Join(t.TempDir(), "blocks")
++	first := blockFixture(t, 1000, time.Now().UTC())
++	second := blockFixture(t, 1500, time.Now().UTC())
++	for _, initial := range []bool{false, true} {
++		t.Run(map[bool]string{false: "fast_to_hc", true: "hc_to_fast"}[initial], func(t *testing.T) {
++			path := filepath.Join(dir, t.Name())
++			s, err := openBlockStore(path, blockDefaultBudget, initial)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err = s.appendBlock(first); err != nil {
++				t.Fatal(err)
++			}
++			s, err = openBlockStore(path, blockDefaultBudget, !initial)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err = s.appendBlock(second); err != nil {
++				t.Fatal(err)
++			}
++			for _, mode := range []bool{false, true} {
++				r, e := openBlockStore(path, blockDefaultBudget, mode)
++				if e != nil {
++					t.Fatal(e)
++				}
++				m := r.snapshot()
++				if len(m) != 2 {
++					t.Fatalf("lost blocks: %d", len(m))
++				}
++				for i, want := range [][]byte{first, second} {
++					got, e := r.readBlock(m[i].id, nil)
++					if e != nil || !bytes.Equal(got, want) {
++						t.Fatalf("block %d changed: %v", i, e)
++					}
++				}
++			}
++		})
++	}
++}
+diff --git a/internal/querylog/nonblocking_internal_test.go b/internal/querylog/nonblocking_internal_test.go
+new file mode 100644
+index 0000000..1ca76da
+--- /dev/null
++++ b/internal/querylog/nonblocking_internal_test.go
+@@ -0,0 +1,137 @@
++package querylog
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/AdguardTeam/golibs/timeutil"
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++func addNonblockingFixture(l *queryLog, n int) {
++	q := new(dns.Msg)
++	q.SetQuestion(fmt.Sprintf("q%d.example.", n), dns.TypeA)
++	a := new(dns.Msg)
++	a.SetReply(q)
++	l.Add(&AddParams{Question: q, Answer: a, ClientIP: net.IPv4(192, 0, 2, 2)})
++}
++
++func TestLoggingDoesNotWaitForHistoricalSearch(t *testing.T) {
++	for _, mode := range []string{"json", "lz4", "lz4hc"} {
++		t.Run(mode, func(t *testing.T) {
++			entered := make(chan struct{})
++			release := make(chan struct{})
++			var once sync.Once
++			var releaseOnce sync.Once
++			unblock := func() { releaseOnce.Do(func() { close(release) }) }
++			defer unblock()
++			l, err := newQueryLog(Config{
++				Logger: testLogger, Enabled: true, FileEnabled: true,
++				RotationIvl: timeutil.Day, MemSize: 128, BaseDir: t.TempDir(), StorageMode: mode,
++				FindClient: func(_ []string) (*Client, error) {
++					once.Do(func() { close(entered) })
++					<-release
++					return nil, nil
++				},
++			})
++			require.NoError(t, err)
++			addNonblockingFixture(l, 0)
++			searchDone := make(chan struct{})
++			go func() {
++				defer close(searchDone)
++				l.search(context.Background(), newSearchParams())
++			}()
++			select {
++			case <-entered:
++			case <-time.After(5 * time.Second):
++				t.Fatal("search did not reach client lookup")
++			}
++
++			// A blocked search must not hold the config read lock or prevent
++			// the configuration writer or DNS producer from proceeding.
++			configDone := make(chan struct{})
++			go func() {
++				l.confMu.Lock()
++				c := *l.conf
++				l.conf = &c
++				l.confMu.Unlock()
++				close(configDone)
++			}()
++			select {
++			case <-configDone:
++			case <-time.After(time.Second):
++				t.Fatal("config blocked behind historical search")
++			}
++			addDone := make(chan struct{})
++			go func() {
++				defer close(addDone)
++				for i := 1; i <= 64; i++ {
++					addNonblockingFixture(l, i)
++				}
++			}()
++			select {
++			case <-addDone:
++			case <-time.After(time.Second):
++				t.Fatal("DNS-side logging blocked behind search")
++			}
++			unblock()
++			<-searchDone
++			require.NoError(t, l.Shutdown(context.Background()))
++		})
++	}
++}
++
++func TestLoggingDoesNotWaitForStalledWriter(t *testing.T) {
++	for _, mode := range []string{"json", "lz4", "lz4hc"} {
++		t.Run(mode, func(t *testing.T) {
++			const capacity = 16
++			const count = 512
++			l, err := newQueryLog(Config{
++				Logger: testLogger, Enabled: true, FileEnabled: true,
++				RotationIvl: timeutil.Day, MemSize: capacity, BaseDir: t.TempDir(), StorageMode: mode,
++			})
++			require.NoError(t, err)
++			l.fileFlushLock.Lock()
++			locked := true
++			defer func() {
++				if locked {
++					l.fileFlushLock.Unlock()
++				}
++			}()
++			done := make(chan struct{})
++			go func() {
++				defer close(done)
++				for i := range count {
++					addNonblockingFixture(l, i)
++				}
++			}()
++			select {
++			case <-done:
++			case <-time.After(time.Second):
++				t.Fatal("producer blocked behind stalled writer")
++			}
++			l.bufferLock.RLock()
++			pending, dropped, size := l.flushPending, l.compressedDropped, l.buffer.Len()
++			l.bufferLock.RUnlock()
++			require.True(t, pending)
++			require.EqualValues(t, capacity, size)
++			require.EqualValues(t, count-capacity, dropped)
++			require.EqualValues(t, count-capacity, l.droppedOverflow.Load())
++			l.fileFlushLock.Unlock()
++			locked = false
++			require.Eventually(t, func() bool {
++				l.bufferLock.RLock()
++				defer l.bufferLock.RUnlock()
++				return !l.flushPending
++			}, 5*time.Second, time.Millisecond)
++			entries, _ := l.search(context.Background(), newSearchParams())
++			require.Len(t, entries, capacity)
++			require.NoError(t, l.Shutdown(context.Background()))
++		})
++	}
++}
+diff --git a/internal/querylog/offline.go b/internal/querylog/offline.go
+new file mode 100644
+index 0000000..a70c43b
+--- /dev/null
++++ b/internal/querylog/offline.go
+@@ -0,0 +1,231 @@
++package querylog
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++)
++
++// OfflineReceipt summarizes an exact-byte offline conversion, not an
++// authorization to replace the active history.
++type OfflineReceipt struct {
++	Records      uint64 `json:"records"`
++	RawBytes     int64  `json:"raw_bytes"`
++	SHA256       string `json:"sha256"`
++	ChargedBytes int64  `json:"charged_bytes"`
++}
++
++// readOfflineLines processes complete newline-delimited records from a
++// regular, quiescent source.  It never loads an unbounded line into memory.
++func readOfflineLines(ctx context.Context, path string, consume func([]byte) error) (err error) {
++	before, err := os.Lstat(path)
++	if err != nil {
++		return err
++	}
++	if !before.Mode().IsRegular() {
++		return errors.New("offline input must be a regular file")
++	}
++	f, err := os.Open(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	opened, err := f.Stat()
++	if err != nil {
++		return err
++	}
++	if !os.SameFile(before, opened) {
++		return errors.New("offline input changed while opening")
++	}
++	r := bufio.NewReaderSize(f, blockMaxRaw)
++	for {
++		if err = ctx.Err(); err != nil {
++			return err
++		}
++		line, e := r.ReadSlice('\n')
++		if errors.Is(e, io.EOF) && len(line) == 0 {
++			break
++		}
++		if e != nil {
++			return fmt.Errorf("incomplete or oversized offline record: %w", e)
++		}
++		if err = consume(line); err != nil {
++			return err
++		}
++	}
++	after, err := os.Lstat(path)
++	if err != nil {
++		return err
++	}
++	if !os.SameFile(before, after) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
++		return errors.New("offline input changed during conversion")
++	}
++	return nil
++}
++
++func offlineExport(ctx context.Context, s *blockStore, w io.Writer) (receipt OfflineReceipt, err error) {
++	h := sha256.New()
++	var raw []byte
++	for _, m := range s.snapshot() {
++		if err = ctx.Err(); err != nil {
++			return receipt, err
++		}
++		raw, err = s.readBlock(m.id, raw[:0])
++		if err != nil {
++			return receipt, err
++		}
++		lo, hi, count, e := blockBounds(raw)
++		if e != nil || lo != m.min || hi != m.max || count != m.count {
++			return receipt, errors.New("offline block metadata mismatch")
++		}
++		n, e := io.MultiWriter(w, h).Write(raw)
++		if e != nil {
++			return receipt, e
++		}
++		receipt.RawBytes += int64(n)
++		receipt.Records += uint64(count)
++	}
++	receipt.SHA256 = hex.EncodeToString(h.Sum(nil))
++	receipt.ChargedBytes = s.charged
++	return receipt, nil
++}
++
++// StageOfflineImport creates a new private directory, without touching
++// existing history.  Sources must be frozen and supplied oldest file first.
++// A failed import deletes only its own newly created staging directory.
++// The caller must separately arrange activation and rollback with the daemon
++// stopped; this function deliberately does not change the service or config.
++func StageOfflineImport(ctx context.Context, sources []string, dest string, budget int64, hc bool) (receipt OfflineReceipt, err error) {
++	if len(sources) == 0 {
++		return receipt, errors.New("no offline inputs")
++	}
++	if err = os.Mkdir(dest, 0700); err != nil {
++		return receipt, err
++	}
++	ok := false
++	defer func() {
++		if !ok {
++			err = errors.Join(err, os.RemoveAll(dest))
++		}
++	}()
++	s, err := loadBlockStore(dest, budget, hc, true)
++	if err != nil {
++		return receipt, err
++	}
++	var block bytes.Buffer
++	h := sha256.New()
++	flush := func() error {
++		if block.Len() == 0 {
++			return nil
++		}
++		e := s.appendBlock(block.Bytes())
++		block.Reset()
++		return e
++	}
++	for _, source := range sources {
++		if err = readOfflineLines(ctx, source, func(line []byte) error {
++			if block.Len() > 0 && block.Len()+len(line) > blockTarget {
++				if e := flush(); e != nil {
++					return e
++				}
++			}
++			_, _ = block.Write(line)
++			_, _ = h.Write(line)
++			receipt.Records++
++			receipt.RawBytes += int64(len(line))
++			return nil
++		}); err != nil {
++			return receipt, err
++		}
++	}
++	if err = flush(); err != nil {
++		return receipt, err
++	}
++	receipt.SHA256 = hex.EncodeToString(h.Sum(nil))
++	s, err = loadBlockStore(dest, budget, hc, true)
++	if err != nil {
++		return receipt, err
++	}
++	got, err := offlineExport(ctx, s, io.Discard)
++	if err != nil {
++		return receipt, err
++	}
++	if got.Records != receipt.Records || got.RawBytes != receipt.RawBytes || got.SHA256 != receipt.SHA256 {
++		return receipt, errors.New("offline import verification mismatch")
++	}
++	receipt.ChargedBytes = got.ChargedBytes
++	ok = true
++	return receipt, nil
++}
++
++// ExportOfflineHistory reads a frozen store without eviction or recovery and
++// creates a new output file.  Existing output is never overwritten.
++func ExportOfflineHistory(ctx context.Context, source, dest string, budget int64) (receipt OfflineReceipt, err error) {
++	s, err := loadBlockStore(source, budget, false, true)
++	if err != nil {
++		return receipt, err
++	}
++	// Refuse output inside the store, which would invalidate its inventory.
++	sourceAbs, err := filepath.Abs(source)
++	if err != nil {
++		return receipt, err
++	}
++	sourceAbs, err = filepath.EvalSymlinks(sourceAbs)
++	if err != nil {
++		return receipt, err
++	}
++	parent, err := filepath.Abs(filepath.Dir(dest))
++	if err != nil {
++		return receipt, err
++	}
++	parent, err = filepath.EvalSymlinks(parent)
++	if err != nil {
++		return receipt, err
++	}
++	for p := parent; ; p = filepath.Dir(p) {
++		if p == sourceAbs {
++			return receipt, errors.New("offline export cannot write into its source store")
++		}
++		if p == filepath.Dir(p) {
++			break
++		}
++	}
++	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
++	if err != nil {
++		return receipt, err
++	}
++	ok := false
++	defer func() {
++		if !ok {
++			err = errors.Join(err, os.Remove(dest))
++		}
++	}()
++	receipt, err = offlineExport(ctx, s, f)
++	if err == nil {
++		err = f.Sync()
++	}
++	err = errors.Join(err, f.Close())
++	if err != nil {
++		return receipt, err
++	}
++	// Verify the resulting file independently, using bounded reads.
++	h := sha256.New()
++	var n uint64
++	var size int64
++	err = readOfflineLines(ctx, dest, func(line []byte) error { _, _ = h.Write(line); n++; size += int64(len(line)); return nil })
++	if err != nil {
++		return receipt, err
++	}
++	if n != receipt.Records || size != receipt.RawBytes || hex.EncodeToString(h.Sum(nil)) != receipt.SHA256 {
++		return receipt, errors.New("offline export verification mismatch")
++	}
++	ok = true
++	return receipt, nil
++}
+diff --git a/internal/querylog/offline_internal_test.go b/internal/querylog/offline_internal_test.go
+new file mode 100644
+index 0000000..9744acf
+--- /dev/null
++++ b/internal/querylog/offline_internal_test.go
+@@ -0,0 +1,87 @@
++package querylog
++
++import (
++	"bytes"
++	"context"
++	"crypto/rand"
++	"encoding/base64"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestOfflineStageAndExport(t *testing.T) {
++	ctx := context.Background()
++	root := t.TempDir()
++	old := filepath.Join(root, "old")
++	current := filepath.Join(root, "current")
++	a := blockFixture(t, 30, time.Now().UTC())
++	b := blockFixture(t, 40, time.Now().UTC().Add(-time.Hour))
++	require.NoError(t, os.WriteFile(old, a, 0600))
++	require.NoError(t, os.WriteFile(current, b, 0600))
++	for _, hc := range []bool{false, true} {
++		stage := filepath.Join(t.TempDir(), "stage")
++		out := filepath.Join(t.TempDir(), "export")
++		imp, err := StageOfflineImport(ctx, []string{old, current}, stage, 16<<20, hc)
++		require.NoError(t, err)
++		require.EqualValues(t, 70, imp.Records)
++		exp, err := ExportOfflineHistory(ctx, stage, out, 16<<20)
++		require.NoError(t, err)
++		require.Equal(t, imp, exp)
++		got, err := os.ReadFile(out)
++		require.NoError(t, err)
++		require.Equal(t, append(bytes.Clone(a), b...), got)
++		_, err = StageOfflineImport(ctx, []string{old}, stage, 16<<20, false)
++		require.Error(t, err)
++		_, err = ExportOfflineHistory(ctx, stage, out, 16<<20)
++		require.Error(t, err)
++		_, err = ExportOfflineHistory(ctx, stage, filepath.Join(stage, "bad"), 16<<20)
++		require.Error(t, err)
++	}
++	got, err := os.ReadFile(old)
++	require.NoError(t, err)
++	require.Equal(t, a, got)
++	got, err = os.ReadFile(current)
++	require.NoError(t, err)
++	require.Equal(t, b, got)
++}
++
++func TestOfflineImportRejectsInsufficientBudget(t *testing.T) {
++	root := t.TempDir()
++	src := filepath.Join(root, "source")
++	stage := filepath.Join(root, "stage")
++	f, err := os.Create(src)
++	require.NoError(t, err)
++	enc := json.NewEncoder(f)
++	var random [64 << 10]byte
++	for i := 0; i < 40; i++ {
++		_, err = rand.Read(random[:])
++		require.NoError(t, err)
++		require.NoError(t, enc.Encode(map[string]any{"T": time.Now().UTC(), "Answer": base64.StdEncoding.EncodeToString(random[:])}))
++	}
++	require.NoError(t, f.Close())
++	before, err := os.ReadFile(src)
++	require.NoError(t, err)
++	_, err = StageOfflineImport(context.Background(), []string{src}, stage, 3<<20, false)
++	require.ErrorContains(t, err, "lossless import exceeds storage budget")
++	_, err = os.Stat(stage)
++	require.ErrorIs(t, err, os.ErrNotExist)
++	after, err := os.ReadFile(src)
++	require.NoError(t, err)
++	require.Equal(t, before, after)
++}
++
++func TestOfflineImportRejectsIncompleteInput(t *testing.T) {
++	root := t.TempDir()
++	src := filepath.Join(root, "source")
++	stage := filepath.Join(root, "stage")
++	require.NoError(t, os.WriteFile(src, []byte("partial"), 0600))
++	_, err := StageOfflineImport(context.Background(), []string{src}, stage, 16<<20, false)
++	require.Error(t, err)
++	_, err = os.Stat(stage)
++	require.ErrorIs(t, err, os.ErrNotExist)
++}
+diff --git a/internal/querylog/pending.go b/internal/querylog/pending.go
+new file mode 100644
+index 0000000..670f85b
+--- /dev/null
++++ b/internal/querylog/pending.go
+@@ -0,0 +1,221 @@
++package querylog
++
++import (
++	"net"
++	"net/netip"
++	"slices"
++	"strings"
++
++	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
++	"github.com/AdguardTeam/urlfilter/rules"
++)
++
++const (
++	pendingBudget         = 2 << 20
++	pendingFlushThreshold = pendingBudget / 2
++	pendingRecordMax      = 128 << 10
++	pendingMaxEntries     = 2048
++)
++
++// pendingRing owns references in append order. Unlike Clear on the upstream
++// ring, removing an entry releases the pointer immediately.
++type pendingRing struct {
++	entries []*logEntry
++	head, n uint
++	charge  int
++}
++
++func newPendingRing(size uint) *pendingRing { return &pendingRing{entries: make([]*logEntry, size)} }
++func (b *pendingRing) Len() uint            { return b.n }
++func (b *pendingRing) PopOldest() {
++	if b.n == 0 {
++		return
++	}
++	b.charge -= b.entries[b.head].pendingCharge
++	b.entries[b.head] = nil
++	b.head = (b.head + 1) % uint(len(b.entries))
++	b.n--
++}
++func (b *pendingRing) Push(e *logEntry) {
++	if len(b.entries) == 0 {
++		return
++	}
++	if b.n == uint(len(b.entries)) {
++		b.PopOldest()
++	}
++	b.entries[(b.head+b.n)%uint(len(b.entries))] = e
++	b.n++
++	b.charge += e.pendingCharge
++}
++func (b *pendingRing) Range(f func(*logEntry) bool) {
++	for i := uint(0); i < b.n; i++ {
++		if !f(b.entries[(b.head+i)%uint(len(b.entries))]) {
++			return
++		}
++	}
++}
++func (b *pendingRing) ReverseRange(f func(*logEntry) bool) {
++	for i := b.n; i > 0; i-- {
++		if !f(b.entries[(b.head+i-1)%uint(len(b.entries))]) {
++			return
++		}
++	}
++}
++
++// pendingSizer charges owned data and conservative per-object allowances.
++// This is a bounded admission estimate, not physical RSS or a Go heap limit.
++// It intentionally excludes transient DNS packing and codec/search workspaces.
++type pendingSizer struct{ n int }
++
++func (s *pendingSizer) add(n int) bool {
++	if n < 0 || n > pendingRecordMax-s.n {
++		return false
++	}
++	s.n += n
++	return true
++}
++func (s *pendingSizer) str(p *string) bool {
++	if !s.add(len(*p) + 32) {
++		return false
++	}
++	*p = strings.Clone(*p)
++	return true
++}
++func (s *pendingSizer) addr(a netip.Addr) (netip.Addr, bool) {
++	if a.Zone() != "" {
++		return a, false
++	}
++	return a, true
++}
++
++// ownPendingEntry detaches variable-sized fields from request/filter storage.
++// Unknown rewrite types are rejected rather than retaining arbitrary objects.
++func ownPendingEntry(e *logEntry) bool {
++	s := pendingSizer{n: 512}
++	for _, p := range []*string{&e.QHost, &e.QType, &e.QClass, &e.ReqECS, &e.ClientID, &e.Upstream, &e.Result.CanonName, &e.Result.ServiceName} {
++		if !s.str(p) {
++			return false
++		}
++	}
++	if !s.add(len(e.Answer) + len(e.OrigAnswer) + len(e.IP) + len(e.ClientProto) + 128) {
++		return false
++	}
++	e.Answer = slices.Clone(e.Answer)
++	e.OrigAnswer = slices.Clone(e.OrigAnswer)
++	e.IP = slices.Clone(e.IP)
++	e.ClientProto = ClientProto(strings.Clone(string(e.ClientProto)))
++	r := &e.Result
++	if len(r.IPList) > pendingRecordMax/64 || !s.add(len(r.IPList)*64) {
++		return false
++	}
++	r.IPList = slices.Clone(r.IPList)
++	for i, a := range r.IPList {
++		v, ok := s.addr(a)
++		if !ok {
++			return false
++		}
++		r.IPList[i] = v
++	}
++	if len(r.Rules) > pendingRecordMax/128 || !s.add(len(r.Rules)*128) {
++		return false
++	}
++	r.Rules = slices.Clone(r.Rules)
++	for i, p := range r.Rules {
++		if p == nil {
++			return false
++		}
++		q := *p
++		if !s.str(&q.Text) {
++			return false
++		}
++		if _, ok := s.addr(q.IP); !ok {
++			return false
++		}
++		r.Rules[i] = &q
++	}
++	if d := r.DNSRewriteResult; d != nil {
++		if len(d.Response) > pendingRecordMax/128 || !s.add(128+len(d.Response)*128) {
++			return false
++		}
++		copyResult := &filtering.DNSRewriteResult{RCode: d.RCode}
++		if d.Response != nil {
++			copyResult.Response = make(filtering.DNSRewriteResultResponse, len(d.Response))
++		}
++		for typ, values := range d.Response {
++			if len(values) > pendingRecordMax/64 || !s.add(len(values)*64) {
++				return false
++			}
++			if values == nil {
++				copyResult.Response[typ] = nil
++				continue
++			}
++			copied := make([]rules.RRValue, len(values))
++			for i, value := range values {
++				switch v := value.(type) {
++				case nil:
++					copied[i] = nil
++				case string:
++					if !s.str(&v) {
++						return false
++					}
++					copied[i] = v
++				case netip.Addr:
++					if _, ok := s.addr(v); !ok {
++						return false
++					}
++					copied[i] = v
++				case net.IP:
++					if !s.add(len(v) + 32) {
++						return false
++					}
++					copied[i] = slices.Clone(v)
++				case *rules.DNSMX:
++					if v == nil {
++						copied[i] = v
++						continue
++					}
++					q := *v
++					if !s.str(&q.Exchange) {
++						return false
++					}
++					copied[i] = &q
++				case *rules.DNSSRV:
++					if v == nil {
++						copied[i] = v
++						continue
++					}
++					q := *v
++					if !s.str(&q.Target) {
++						return false
++					}
++					copied[i] = &q
++				case *rules.DNSSVCB:
++					if v == nil {
++						copied[i] = v
++						continue
++					}
++					q := *v
++					if !s.str(&q.Target) || len(v.Params) > pendingRecordMax/128 || !s.add(len(v.Params)*128) {
++						return false
++					}
++					if v.Params != nil {
++						q.Params = make(map[string]string, len(v.Params))
++					}
++					for k, val := range v.Params {
++						if !s.str(&k) || !s.str(&val) {
++							return false
++						}
++						q.Params[k] = val
++					}
++					copied[i] = &q
++				default:
++					return false
++				}
++			}
++			copyResult.Response[typ] = copied
++		}
++		r.DNSRewriteResult = copyResult
++	}
++	e.pendingCharge = s.n
++	return true
++}
+diff --git a/internal/querylog/pending_internal_test.go b/internal/querylog/pending_internal_test.go
+new file mode 100644
+index 0000000..f4bf146
+--- /dev/null
++++ b/internal/querylog/pending_internal_test.go
+@@ -0,0 +1,51 @@
++package querylog
++
++import (
++	"context"
++	"net"
++	"strings"
++	"testing"
++
++	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
++	"github.com/AdguardTeam/golibs/timeutil"
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++func TestCompressedPendingByteBudget(t *testing.T) {
++	for _, fileEnabled := range []bool{false, true} {
++		l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: fileEnabled, RotationIvl: timeutil.Day, MemSize: 1000, BaseDir: t.TempDir(), StorageMode: "lz4"})
++		require.NoError(t, err)
++		l.fileFlushLock.Lock()
++		for i := range 200 {
++			q := new(dns.Msg)
++			q.SetQuestion("example.invalid.", dns.TypeA)
++			rr := &filtering.ResultRule{Text: strings.Repeat("r", 32<<10)}
++			l.Add(&AddParams{Question: q, ClientIP: net.IPv4(192, 0, 2, 1), Result: &filtering.Result{Rules: []*filtering.ResultRule{rr}}})
++			rr.Text = "changed"
++			l.bufferLock.RLock()
++			if l.buffer.charge > pendingBudget {
++				l.bufferLock.RUnlock()
++				l.fileFlushLock.Unlock()
++				t.Fatal("pending budget exceeded")
++			}
++			l.bufferLock.RUnlock()
++			_ = i
++		}
++		l.bufferLock.RLock()
++		require.Less(t, l.buffer.Len(), uint(1000))
++		l.buffer.Range(func(e *logEntry) bool { require.Len(t, e.Result.Rules[0].Text, 32<<10); return true })
++		l.bufferLock.RUnlock()
++		l.fileFlushLock.Unlock()
++		require.NoError(t, l.Shutdown(context.Background()))
++	}
++}
++func TestCompressedRejectsOversizeEntry(t *testing.T) {
++	l, err := newQueryLog(Config{Logger: testLogger, Enabled: true, FileEnabled: false, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4"})
++	require.NoError(t, err)
++	q := new(dns.Msg)
++	q.SetQuestion("example.invalid.", dns.TypeA)
++	l.Add(&AddParams{Question: q, ClientIP: net.IPv4(192, 0, 2, 1), Result: &filtering.Result{Rules: []*filtering.ResultRule{{Text: strings.Repeat("x", pendingRecordMax+1)}}}})
++	require.Zero(t, l.buffer.Len())
++	require.EqualValues(t, 1, l.droppedOversize.Load())
++}
+diff --git a/internal/querylog/qlog.go b/internal/querylog/qlog.go
+index 24a42bc..7da838e 100644
+--- a/internal/querylog/qlog.go
++++ b/internal/querylog/qlog.go
+@@ -7,12 +7,12 @@ import (
+ 	"log/slog"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
+ 	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
+ 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
+-	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/errors"
+ 	"github.com/AdguardTeam/golibs/logutil/slogutil"
+ 	"github.com/AdguardTeam/golibs/timeutil"
+@@ -39,7 +39,21 @@ type queryLog struct {
+ 
+ 	// buffer contains recent log entries.  The entries in this buffer must not
+ 	// be modified.
+-	buffer *container.RingBuffer[*logEntry]
++	buffer *pendingRing
++	// bufferSize is immutable after construction.
++	bufferSize uint
++
++	// blocks is non-nil only for the explicitly selected compressed backend.
++	blocks               *blockStore
++	compressedSearchGate chan struct{}
++	compressedHTTPGate   chan struct{}
++	storageInitErr       error // immutable after construction
++	compressedDropped    uint64
++	// Process-lifetime counters are independent of the current pending batch.
++	droppedOversize atomic.Uint64
++	droppedOverflow atomic.Uint64
++	droppedWrite    atomic.Uint64
++	writeFailures   atomic.Uint64
+ 
+ 	// logFile is the path to the log file.
+ 	logFile string
+@@ -51,6 +65,14 @@ type queryLog struct {
+ 	fileFlushLock sync.Mutex
+ 	fileWriteLock sync.Mutex
+ 
++	// Lifecycle is serialized independently of the DNS-side buffer lock.
++	lifecycleMu  sync.Mutex
++	started      bool
++	stopRotation context.CancelFunc
++	rotationDone chan struct{}
++	// Protected by bufferLock.  closed is irreversible for this instance.
++	closed       bool
++	writerDone   chan struct{}
+ 	flushPending bool
+ }
+ 
+@@ -88,28 +110,61 @@ var _ QueryLog = (*queryLog)(nil)
+ 
+ // Start implements the [QueryLog] interface for *queryLog.
+ func (l *queryLog) Start(ctx context.Context) (err error) {
+-	if l.conf.HTTPReg != nil {
++	l.lifecycleMu.Lock()
++	defer l.lifecycleMu.Unlock()
++	l.bufferLock.RLock()
++	closed := l.closed
++	l.bufferLock.RUnlock()
++	if closed {
++		return fmt.Errorf("query log instance already shut down")
++	}
++	if l.started {
++		return nil
++	}
++	if l.configSnapshot().HTTPReg != nil {
+ 		l.initWeb()
+ 	}
+-
+-	go l.periodicRotate(ctx)
+-
++	l.started = true
++	if l.storageInitErr == nil {
++		rotationCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
++		l.stopRotation = cancel
++		l.rotationDone = make(chan struct{})
++		go func() { defer close(l.rotationDone); l.periodicRotate(rotationCtx) }()
++	}
+ 	return nil
+ }
+ 
+-// Shutdown implements the [QueryLog] interface for *queryLog.
++// Shutdown stops admission, joins scheduled workers and flushes remaining
++// entries.  Cancellation returns an error without allowing a new producer.
+ func (l *queryLog) Shutdown(ctx context.Context) (err error) {
+-	l.confMu.RLock()
+-	defer l.confMu.RUnlock()
+-
+-	if l.conf.FileEnabled {
+-		err = l.flushLogBuffer(ctx)
+-		if err != nil {
+-			// Don't wrap the error because it's informative enough as is.
+-			return err
++	l.lifecycleMu.Lock()
++	defer l.lifecycleMu.Unlock()
++	l.bufferLock.Lock()
++	l.closed = true
++	writer := l.writerDone
++	l.bufferLock.Unlock()
++	if l.stopRotation != nil {
++		l.stopRotation()
++	}
++	for _, done := range []chan struct{}{l.rotationDone, writer} {
++		if done == nil {
++			continue
++		}
++		select {
++		case <-done:
++		case <-ctx.Done():
++			return ctx.Err()
+ 		}
+ 	}
+-
++	if l.storageInitErr != nil {
++		return nil
++	}
++	if err = ctx.Err(); err != nil {
++		return err
++	}
++	if l.configSnapshot().FileEnabled {
++		return l.flushLogBuffer(ctx)
++	}
+ 	return nil
+ }
+ 
+@@ -134,6 +189,8 @@ func (l *queryLog) WriteDiskConfig(dc *configmgr.QueryLogConfig, dnsConf *config
+ 
+ 	c := l.conf
+ 
++	dc.StorageMode = c.StorageMode
++	dc.StorageMaxMiB = c.StorageMaxMiB
+ 	dc.Ignored = c.Ignored.Values()
+ 	dc.Interval = timeutil.Duration(c.RotationIvl)
+ 	dc.MemSize = c.MemSize
+@@ -145,35 +202,29 @@ func (l *queryLog) WriteDiskConfig(dc *configmgr.QueryLogConfig, dnsConf *config
+ }
+ 
+ // Clear memory buffer and remove log files
+-func (l *queryLog) clear(ctx context.Context) {
++func (l *queryLog) clear(ctx context.Context) error {
++	if l.storageInitErr != nil {
++		return l.storageInitErr
++	}
+ 	l.fileFlushLock.Lock()
+ 	defer l.fileFlushLock.Unlock()
+ 
+ 	func() {
+ 		l.bufferLock.Lock()
+ 		defer l.bufferLock.Unlock()
+-
+-		l.buffer.Clear()
+-		l.flushPending = false
++		l.buffer = newPendingRing(l.bufferSize)
++		l.compressedDropped = 0
+ 	}()
+-
+-	oldLogFile := l.logFile + ".1"
+-	err := os.Remove(oldLogFile)
+-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+-		l.logger.ErrorContext(
+-			ctx,
+-			"removing old log file",
+-			"file", oldLogFile,
+-			slogutil.KeyError, err,
+-		)
++	if l.blocks != nil {
++		return l.blocks.clear()
+ 	}
+-
+-	err = os.Remove(l.logFile)
+-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+-		l.logger.ErrorContext(ctx, "removing log file", "file", l.logFile, slogutil.KeyError, err)
++	for _, path := range []string{l.logFile + ".1", l.logFile} {
++		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
++			return fmt.Errorf("removing query log file: %w", err)
++		}
+ 	}
+-
+ 	l.logger.DebugContext(ctx, "cleared")
++	return nil
+ }
+ 
+ // newLogEntry creates an instance of logEntry from parameters.
+@@ -214,17 +265,11 @@ func newLogEntry(ctx context.Context, logger *slog.Logger, params *AddParams) (e
+ 
+ // Add implements the [QueryLog] interface for *queryLog.
+ func (l *queryLog) Add(params *AddParams) {
+-	var isEnabled, fileIsEnabled bool
+-	var memSize uint
+-	func() {
+-		l.confMu.RLock()
+-		defer l.confMu.RUnlock()
+-
+-		isEnabled, fileIsEnabled = l.conf.Enabled, l.conf.FileEnabled
+-		memSize = l.conf.MemSize
+-	}()
+-
+-	if !isEnabled {
++	if l.storageInitErr != nil {
++		return
++	}
++	conf := l.configSnapshot()
++	if !conf.Enabled {
+ 		return
+ 	}
+ 
+@@ -243,29 +288,101 @@ func (l *queryLog) Add(params *AddParams) {
+ 	}
+ 
+ 	entry := newLogEntry(ctx, l.logger, params)
++	if l.blocks != nil && !ownPendingEntry(entry) {
++		l.droppedOversize.Add(1)
++		return
++	}
+ 
++	// Only publish an immutable record and reserve at most one writer under
++	// this lock.  Never hold it across encoding, I/O, or client enrichment.
+ 	l.bufferLock.Lock()
+-	defer l.bufferLock.Unlock()
+-
++	if l.closed {
++		l.bufferLock.Unlock()
++		return
++	}
++	// Drop oldest queued entries under pressure rather than waiting for I/O.
++	for l.buffer.Len() > 0 && (l.buffer.Len() >= l.bufferSize ||
++		(l.blocks != nil && l.buffer.charge+entry.pendingCharge > pendingBudget)) {
++		l.buffer.PopOldest()
++		if conf.FileEnabled {
++			l.compressedDropped++
++			l.droppedOverflow.Add(1)
++		}
++	}
+ 	l.buffer.Push(entry)
++	schedule := !l.flushPending && conf.FileEnabled && l.bufferNeedsFlush()
+ 
+-	if !l.flushPending && fileIsEnabled && l.buffer.Len() >= memSize {
++	if schedule {
+ 		l.flushPending = true
++		l.writerDone = make(chan struct{})
++	}
++	l.bufferLock.Unlock()
+ 
+-		// TODO(s.chzhen):  Fix occasional rewrite of entires.
+-		go func() {
+-			flushErr := l.flushLogBuffer(ctx)
+-			if flushErr != nil {
+-				l.logger.ErrorContext(ctx, "flushing after adding", slogutil.KeyError, flushErr)
+-			}
+-		}()
++	if schedule {
++		go l.drainLogBuffer(ctx)
++	}
++}
++
++// configSnapshot returns the immutable configuration currently in use.
++// The updater replaces the complete configuration rather than mutating it.
++func (l *queryLog) configSnapshot() *Config {
++	l.confMu.RLock()
++	conf := l.conf
++	l.confMu.RUnlock()
++	return conf
++}
++
++// drainLogBuffer owns the writer reservation until the pending ring is below
++// its flush threshold.  Bursts may overwrite the oldest pending records, as
++// with the original ring; no DNS request waits for disk or for a writer slot.
++func (l *queryLog) drainLogBuffer(ctx context.Context) {
++	for {
++		err := l.flushLogBuffer(ctx)
++		if err != nil {
++			l.logger.ErrorContext(ctx, "flushing after adding", slogutil.KeyError, err)
++		}
++		conf := l.configSnapshot()
++		l.bufferLock.Lock()
++		more := !l.closed && err == nil && conf.FileEnabled && l.bufferNeedsFlush()
++		if !more {
++			l.flushPending = false
++			close(l.writerDone)
++			l.writerDone = nil
++		}
++		l.bufferLock.Unlock()
++		if !more {
++			return
++		}
+ 	}
+ }
+ 
++// bufferNeedsFlush requires bufferLock.
++func (l *queryLog) bufferNeedsFlush() bool {
++	return l.buffer.Len() >= l.bufferSize || (l.blocks != nil && l.buffer.charge >= pendingFlushThreshold)
++}
++
++// detachLogBuffer swaps the active ring in a short critical section.
++// fileFlushLock must be held by the caller.
++func (l *queryLog) detachLogBuffer() (old *pendingRing, dropped uint64) {
++	next := newPendingRing(l.bufferSize)
++	l.bufferLock.Lock()
++	old = l.buffer
++	l.buffer = next
++	dropped = l.compressedDropped
++	l.compressedDropped = 0
++	l.bufferLock.Unlock()
++	return old, dropped
++}
++
+ // ShouldLog returns true if request for the host should be logged.
+ func (l *queryLog) ShouldLog(host string, _, _ uint16, ids []string) bool {
+-	l.confMu.RLock()
+-	defer l.confMu.RUnlock()
++	if l.storageInitErr != nil {
++		return false
++	}
++	conf := l.configSnapshot()
++	if !conf.Enabled || conf.Ignored.Has(host) {
++		return false
++	}
+ 
+ 	c, err := l.findClient(ids)
+ 	if err != nil {
+@@ -277,11 +394,5 @@ func (l *queryLog) ShouldLog(host string, _, _ uint16, ids []string) bool {
+ 		return false
+ 	}
+ 
+-	return !l.isIgnored(host)
+-}
+-
+-// isIgnored returns true if the host is in the ignored domains list.  It
+-// assumes that l.confMu is locked for reading.
+-func (l *queryLog) isIgnored(host string) bool {
+-	return l.conf.Ignored.Has(host)
++	return true
+ }
+diff --git a/internal/querylog/querylog.go b/internal/querylog/querylog.go
+index 3161880..82cc313 100644
+--- a/internal/querylog/querylog.go
++++ b/internal/querylog/querylog.go
+@@ -4,6 +4,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"net"
++	"os"
+ 	"path/filepath"
+ 	"sync"
+ 	"time"
+@@ -13,7 +14,6 @@ import (
+ 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
+ 	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
+ 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
+-	"github.com/AdguardTeam/golibs/container"
+ 	"github.com/AdguardTeam/golibs/errors"
+ 	"github.com/AdguardTeam/golibs/service"
+ 	"github.com/miekg/dns"
+@@ -60,6 +60,10 @@ type Config struct {
+ 	// FindClient returns client information by their IDs.
+ 	FindClient func(ids []string) (c *Client, err error)
+ 
++	// StorageMode selects the optional compressed block backend.
++	StorageMode   string
++	StorageMaxMiB uint
++
+ 	// BaseDir is the base directory for log files.
+ 	BaseDir string
+ 
+@@ -157,11 +161,15 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
+ 		memSize = 1
+ 	}
+ 
++	if conf.StorageMode == "lz4" || conf.StorageMode == "lz4hc" {
++		memSize = min(memSize, pendingMaxEntries)
++	}
+ 	l = &queryLog{
+ 		logger:     conf.Logger,
+ 		findClient: findClient,
+ 
+-		buffer: container.NewRingBuffer[*logEntry](memSize),
++		buffer:     newPendingRing(memSize),
++		bufferSize: memSize,
+ 
+ 		conf:    &Config{},
+ 		confMu:  &sync.RWMutex{},
+@@ -177,5 +185,54 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
+ 		return nil, fmt.Errorf("unsupported interval: %w", err)
+ 	}
+ 
++	// Format switches are intentionally blocked when incompatible history is
++	// present.  A verified offline importer/exporter is required before rollout.
++	blockDir := filepath.Join(conf.BaseDir, "querylog.blocks")
++	switch conf.StorageMode {
++	case "", "json":
++		if conf.StorageMaxMiB != 0 {
++			return nil, fmt.Errorf("storage_max_mib requires compressed query logs")
++		}
++		if _, e := os.Lstat(blockDir); e == nil {
++			return l.degradeStorage(fmt.Errorf("compressed query log history exists; export it before switching formats"))
++		} else if !os.IsNotExist(e) {
++			return l.degradeStorage(e)
++		}
++	case "lz4", "lz4hc":
++		for _, path := range []string{l.logFile + ".1", l.logFile} {
++			if st, e := os.Lstat(path); e == nil {
++				if !st.Mode().IsRegular() || st.Size() != 0 {
++					return l.degradeStorage(fmt.Errorf("legacy query log history exists; migrate it before enabling compressed storage"))
++				}
++			} else if !os.IsNotExist(e) {
++				return l.degradeStorage(e)
++			}
++		}
++		budget := int64(blockDefaultBudget)
++		if conf.StorageMaxMiB != 0 {
++			if conf.StorageMaxMiB < 3 || conf.StorageMaxMiB > 256 {
++				return nil, fmt.Errorf("storage_max_mib must be between 3 and 256")
++			}
++			budget = int64(conf.StorageMaxMiB) << 20
++		}
++		l.blocks, err = openBlockStore(blockDir, budget, conf.StorageMode == "lz4hc")
++		if err != nil {
++			return l.degradeStorage(fmt.Errorf("opening compressed query log: %w", err))
++		}
++		l.compressedSearchGate = make(chan struct{}, 1)
++		l.compressedHTTPGate = make(chan struct{}, 1)
++	default:
++		return nil, fmt.Errorf("unsupported query log storage_mode")
++	}
++	return l, nil
++}
++
++// degradeStorage isolates optional query logging from resolver availability.
++// Keep the configured intent and all existing history; do not switch formats
++// or write into the failed store.  Recovery requires a restart after repair.
++func (l *queryLog) degradeStorage(err error) (*queryLog, error) {
++	l.storageInitErr = err
++	l.blocks = nil
++	l.logger.Error("query log storage unavailable; logging suspended", "error", err)
+ 	return l, nil
+ }
+diff --git a/internal/querylog/querylogfile.go b/internal/querylog/querylogfile.go
+index c6e0b86..c73275e 100644
+--- a/internal/querylog/querylogfile.go
++++ b/internal/querylog/querylogfile.go
+@@ -20,11 +20,18 @@ const errNothingToWrite errors.Error = "nothing to write to file"
+ // flushLogBuffer flushes the current buffer to file and resets the current
+ // buffer.
+ func (l *queryLog) flushLogBuffer(ctx context.Context) (err error) {
++	if l.storageInitErr != nil {
++		return l.storageInitErr
++	}
+ 	defer func() { err = errors.Annotate(err, "flushing log buffer: %w") }()
+ 
+ 	l.fileFlushLock.Lock()
+ 	defer l.fileFlushLock.Unlock()
+ 
++	if l.blocks != nil {
++		return l.flushCompressed(ctx)
++	}
++
+ 	b, err := l.encodeEntries(ctx)
+ 	if err != nil {
+ 		if errors.Is(err, errNothingToWrite) {
+@@ -43,10 +50,11 @@ func (l *queryLog) flushLogBuffer(ctx context.Context) (err error) {
+ // encodeEntries returns JSON encoded log entries, logs estimated time, clears
+ // the log buffer.
+ func (l *queryLog) encodeEntries(ctx context.Context) (b *bytes.Buffer, err error) {
+-	l.bufferLock.Lock()
+-	defer l.bufferLock.Unlock()
+-
+-	bufLen := l.buffer.Len()
++	old, dropped := l.detachLogBuffer()
++	if dropped > 0 {
++		l.logger.WarnContext(ctx, "query log buffer overflow", "dropped", dropped)
++	}
++	bufLen := old.Len()
+ 	if bufLen == 0 {
+ 		return nil, errNothingToWrite
+ 	}
+@@ -56,7 +64,7 @@ func (l *queryLog) encodeEntries(ctx context.Context) (b *bytes.Buffer, err erro
+ 	b = &bytes.Buffer{}
+ 	e := json.NewEncoder(b)
+ 
+-	l.buffer.Range(func(entry *logEntry) (cont bool) {
++	old.Range(func(entry *logEntry) (cont bool) {
+ 		err = e.Encode(entry)
+ 
+ 		return err == nil
+@@ -79,9 +87,6 @@ func (l *queryLog) encodeEntries(ctx context.Context) (b *bytes.Buffer, err erro
+ 		"time_per_entry", elapsed/time.Duration(bufLen),
+ 	)
+ 
+-	l.buffer.Clear()
+-	l.flushPending = false
+-
+ 	return b, nil
+ }
+ 
+@@ -171,14 +176,22 @@ func (l *queryLog) periodicRotate(ctx context.Context) {
+ 	rotations := time.NewTicker(rotationCheckIvl)
+ 	defer rotations.Stop()
+ 
+-	for range rotations.C {
+-		l.checkAndRotate(ctx)
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case <-rotations.C:
++			l.checkAndRotate(ctx)
++		}
+ 	}
+ }
+ 
+ // checkAndRotate rotates log files if those are older than the specified
+ // rotation interval.
+ func (l *queryLog) checkAndRotate(ctx context.Context) {
++	if l.storageInitErr != nil {
++		return
++	}
+ 	var rotationIvl time.Duration
+ 	func() {
+ 		l.confMu.RLock()
+@@ -187,6 +200,13 @@ func (l *queryLog) checkAndRotate(ctx context.Context) {
+ 		rotationIvl = l.conf.RotationIvl
+ 	}()
+ 
++	if l.blocks != nil {
++		if err := l.blocks.expire(time.Now().Add(-2 * rotationIvl).UnixNano()); err != nil {
++			l.logger.ErrorContext(ctx, "expiring compressed query log", slogutil.KeyError, err)
++		}
++		return
++	}
++
+ 	oldest, err := l.readFileFirstTimeValue(ctx)
+ 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+ 		l.logger.ErrorContext(ctx, "reading oldest record for rotation", slogutil.KeyError, err)
+diff --git a/internal/querylog/search.go b/internal/querylog/search.go
+index 5f15d5c..cf8ff4e 100644
+--- a/internal/querylog/search.go
++++ b/internal/querylog/search.go
+@@ -41,78 +41,94 @@ func (l *queryLog) client(clientID, ip string, cache clientCache) (c *Client, er
+ 
+ 	// Cache all results, including negative ones, to prevent excessive and
+ 	// expensive client searching.
+-	cache[cck] = c
++	if l.blocks == nil || len(cache) < 2048 {
++		cache[cck] = c
++	}
+ 
+ 	return c, nil
+ }
+ 
+-// searchMemory looks up log records which are currently in the in-memory
+-// buffer.  It optionally uses the client cache, if provided.  It also returns
+-// the total amount of records in the buffer at the moment of searching.
+-// l.confMu is expected to be locked.
+-func (l *queryLog) searchMemory(
++// snapshotMemory retains immutable entry references under a short read lock.
++// The caller may coordinate it with the disk snapshot using fileFlushLock.
++func (l *queryLog) snapshotMemory(conf *Config) (entries []*logEntry) {
++	if conf.MemSize == 0 {
++		return nil
++	}
++	l.bufferLock.RLock()
++	entries = make([]*logEntry, 0, l.buffer.Len())
++	l.buffer.ReverseRange(func(entry *logEntry) bool {
++		entries = append(entries, entry)
++		return true
++	})
++	l.bufferLock.RUnlock()
++	return entries
++}
++
++// filterMemory enriches and matches entries without blocking DNS producers.
++func (l *queryLog) filterMemory(
+ 	ctx context.Context,
+ 	params *searchParams,
+ 	cache clientCache,
+-) (entries []*logEntry, total int) {
+-	// Check memory size, as the buffer can contain a single log record.  See
+-	// [newQueryLog].
+-	if l.conf.MemSize == 0 {
+-		return nil, 0
+-	}
+-
+-	l.bufferLock.Lock()
+-	defer l.bufferLock.Unlock()
+-
+-	l.buffer.ReverseRange(func(entry *logEntry) (cont bool) {
+-		// A shallow clone is enough, since the only thing that this loop
+-		// modifies is the client field.
++	snapshot []*logEntry,
++) (entries []*logEntry) {
++	for _, entry := range snapshot {
++		if ctx.Err() != nil {
++			break
++		}
+ 		e := entry.shallowClone()
+-
+ 		var err error
+ 		e.client, err = l.client(e.ClientID, e.IP.String(), cache)
+ 		if err != nil {
+-			l.logger.ErrorContext(
+-				ctx,
+-				"enriching memory record",
+-				"at", e.Time,
+-				"client_ip", e.IP,
+-				"client_id", e.ClientID,
+-				slogutil.KeyError, err,
+-			)
+-
+-			// Go on and try to match anyway.
++			l.logger.ErrorContext(ctx, "enriching memory record", "at", e.Time, slogutil.KeyError, err)
+ 		}
+-
+ 		if params.match(e) {
+ 			entries = append(entries, e)
+ 		}
+-
+-		return true
+-	})
+-
+-	return entries, int(l.buffer.Len())
++	}
++	return entries
+ }
+ 
+ // search searches log entries in memory buffer and log file using specified
+ // parameters and returns the list of entries found and the time of the oldest
+-// entry.  l.confMu is expected to be locked.
++// entry.
+ func (l *queryLog) search(
+ 	ctx context.Context,
+ 	params *searchParams,
+ ) (entries []*logEntry, oldest time.Time) {
++	if l.storageInitErr != nil {
++		return nil, time.Time{}
++	}
+ 	start := time.Now()
++	// Never keep confMu locked throughout a historical scan.  A queued
++	// configuration writer otherwise blocks new DNS readers of confMu.
++	local := *params
++	local.conf = l.configSnapshot()
++	params = &local
+ 
+ 	if params.limit == 0 {
+ 		return []*logEntry{}, time.Time{}
+ 	}
+ 
++	if l.blocks != nil {
++		return l.searchBlocks(ctx, params)
++	}
++
+ 	cache := clientCache{}
+ 
+-	memoryEntries, bufLen := l.searchMemory(ctx, params, cache)
++	// Coordinate the in-memory/disk handoff but do no matching under this
++	// lock.  DNS producers never acquire fileFlushLock.
++	l.fileFlushLock.Lock()
++	snapshot := l.snapshotMemory(params.conf)
++	r, err := l.setQLogReader(ctx, params.olderThan)
++	l.fileFlushLock.Unlock()
++	if err != nil {
++		l.logger.ErrorContext(ctx, "opening query log search", slogutil.KeyError, err)
++	}
++	memoryEntries := l.filterMemory(ctx, params, cache, snapshot)
++	bufLen := len(snapshot)
+ 	l.logger.DebugContext(ctx, "got entries from memory", "count", len(memoryEntries))
+ 
+-	fileEntries, oldest, total := l.searchFiles(ctx, params, cache)
++	fileEntries, oldest, total := l.searchFiles(ctx, r, params, cache)
+ 	l.logger.DebugContext(ctx, "got entries from files", "count", len(fileEntries))
+ 
+ 	total += bufLen
+@@ -193,7 +209,7 @@ func (r *qLogReader) seekRecord(ctx context.Context, olderThan time.Time) (err e
+ func (l *queryLog) setQLogReader(
+ 	ctx context.Context,
+ 	olderThan time.Time,
+-) (qr *qLogReader, err error) {
++) (qr logLineReader, err error) {
+ 	files := []string{
+ 		l.logFile + ".1",
+ 		l.logFile,
+@@ -221,12 +237,15 @@ func (l *queryLog) setQLogReader(
+ // This behavior can be overridden if maxFileScanEntries is set to 0.
+ func (l *queryLog) readEntries(
+ 	ctx context.Context,
+-	r *qLogReader,
++	r logLineReader,
+ 	params *searchParams,
+ 	cache clientCache,
+ 	totalLimit int,
+ ) (entries []*logEntry, oldestNano int64, total int) {
+ 	for total < params.maxFileScanEntries || params.maxFileScanEntries <= 0 {
++		if ctx.Err() != nil {
++			break
++		}
+ 		ent, ts, rErr := l.readNextEntry(ctx, r, params, cache)
+ 		if rErr == io.EOF {
+ 			oldestNano = 0
+@@ -234,6 +253,9 @@ func (l *queryLog) readEntries(
+ 			break
+ 		} else if rErr != nil {
+ 			l.logger.ErrorContext(ctx, "reading next entry", slogutil.KeyError, rErr)
++			if _, ok := r.(*blockLineReader); ok {
++				break
++			}
+ 		}
+ 
+ 		oldestNano = ts
+@@ -260,14 +282,10 @@ func (l *queryLog) readEntries(
+ // correspondingly.
+ func (l *queryLog) searchFiles(
+ 	ctx context.Context,
++	r logLineReader,
+ 	params *searchParams,
+ 	cache clientCache,
+ ) (entries []*logEntry, oldest time.Time, total int) {
+-	r, err := l.setQLogReader(ctx, params.olderThan)
+-	if err != nil {
+-		l.logger.ErrorContext(ctx, "searching files", slogutil.KeyError, err)
+-	}
+-
+ 	if r == nil {
+ 		return entries, oldest, 0
+ 	}
+@@ -322,7 +340,7 @@ func (f quickMatchClientFinder) findClient(
+ // processed entry.
+ func (l *queryLog) readNextEntry(
+ 	ctx context.Context,
+-	r *qLogReader,
++	r logLineReader,
+ 	params *searchParams,
+ 	cache clientCache,
+ ) (e *logEntry, ts int64, err error) {
+@@ -346,7 +364,7 @@ func (l *queryLog) readNextEntry(
+ 	e = &logEntry{}
+ 	l.decodeLogEntry(ctx, e, line)
+ 
+-	if l.isIgnored(e.QHost) {
++	if params.conf.Ignored.Has(e.QHost) {
+ 		return nil, ts, nil
+ 	}
+ 
+diff --git a/internal/querylog/searchparams.go b/internal/querylog/searchparams.go
+index db31bc7..9b6937e 100644
+--- a/internal/querylog/searchparams.go
++++ b/internal/querylog/searchparams.go
+@@ -17,6 +17,9 @@ const (
+ 
+ // searchParams represent the search query sent by the client.
+ type searchParams struct {
++	// conf is an immutable snapshot captured at the start of each search.
++	conf *Config
++
+ 	// olderThen represents a parameter for entries that are older than this
+ 	// parameter value.  If not set, disregard it and return any value.
+ 	olderThan time.Time
