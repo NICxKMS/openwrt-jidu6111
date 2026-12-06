@@ -163,9 +163,8 @@ The native SDK cache under the build root's `package-sdk-cache/` is shared
 by paired and single-profile builds with matching SDK, host, recipe and
 bootstrap inputs. Both profile build directories are retained inside that
 SDK. Native content-based preparation stamps and the shared Go action
-cache avoid redoing unchanged compilation. Independent output directories
-and the canonical release public key remain separate from the requested
-APK signer. Switching from test-key qualification to an authorized
+cache avoid redoing unchanged compilation. Output directories remain independent. For test-key qualification, the
+canonical release public key differs from the requested APK signer. Switching from test-key qualification to an authorized
 release-key build keeps the compiled objects but removes the previous
 signed APKs and regenerates and verifies the new feed natively.
 
@@ -175,8 +174,8 @@ if using a trusted precompiled Go installation; this works for both the
 paired helper and the normal package command. Changed SDK, native recipe,
 host or builder inputs use a different cache group. Failed or interrupted
 groups cannot be accepted as ready. Use `make storage-report` to inspect
-retained caches; remove only an inactive, owned cache group if disk space
-is needed. Preserve exact SDK archives and qualified output feeds.
+retained caches. Preview with `make prune-package-cache` and remove a
+specific inactive group with `make prune-package-cache CACHE_GROUP=<id> APPLY=1`. Preserve exact SDK archives and qualified output feeds.
 
 For separately authorized signed builds, the native builder accepts
 `--next-profile RECIPE OUTPUT` alongside the first `--recipe` and `--output`

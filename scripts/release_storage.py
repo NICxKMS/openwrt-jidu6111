@@ -103,6 +103,74 @@ def clean_private_root(root, root_fd, *, apply, primary, automatic=False):
     return candidates
 
 
+
+def prune_package_cache(root, *, apply=False, group=""):
+    """Preview or explicitly remove a generated SDK group under the package lock.
+
+    Never select SDK archives, downloads, output feeds, or firmware workspaces.
+    """
+    if group and not re.fullmatch(r"(?:[a-f0-9]{24}|legacy)", group):
+        raise ValueError("CACHE_GROUP must be a listed group ID or legacy")
+    if apply and not group:
+        raise ValueError("Select one listed CACHE_GROUP before applying cleanup")
+    if not root.exists():
+        return []
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(root_fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Build workspace root must be private and owned by your account")
+        lock_fd = os.open("package.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                          0o600, dir_fd=root_fd)
+        try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                raise ValueError("Invalid package lock")
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            candidates = []
+            for parent, label in ((root, "legacy"), (root / "package-sdk-cache", "native")):
+                if parent.is_symlink():
+                    raise ValueError("Invalid native SDK cache directory")
+                if not parent.is_dir():
+                    continue
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    parent_info = os.fstat(fd)
+                    if parent_info.st_uid != os.getuid() or parent_info.st_mode & 0o077:
+                        raise ValueError("Native SDK cache directory must be private and owned")
+                    names = ["adguard-sdk-cache"] if label == "legacy" else sorted(os.listdir(fd))
+                    for name in names:
+                        identifier = "legacy" if label == "legacy" else name
+                        if (label != "legacy" and not re.fullmatch(r"[a-f0-9]{24}", name)) or (group and group != identifier):
+                            continue
+                        try:
+                            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        try:
+                            child_info = os.fstat(child)
+                            owner = os.stat(".jidu6111-owned", dir_fd=child, follow_symlinks=False)
+                            if (child_info.st_uid != os.getuid() or child_info.st_mode & 0o077
+                                    or not stat.S_ISREG(owner.st_mode) or owner.st_uid != os.getuid()
+                                    or not os.path.samestat(child_info, os.stat(name, dir_fd=fd, follow_symlinks=False))):
+                                continue
+                            fcntl.flock(child, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            if apply:
+                                remove_workspace(fd, name, child)
+                            candidates.append((identifier, parent / name))
+                        except (FileNotFoundError, BlockingIOError):
+                            continue
+                        finally:
+                            os.close(child)
+                finally:
+                    os.close(fd)
+            if group and not candidates:
+                raise ValueError("Selected cache group is missing, unowned or busy")
+            return candidates
+        finally:
+            os.close(lock_fd)
+    finally:
+        os.close(root_fd)
+
 def verify_source_history(source, project=None):
     project = project or Path(__file__).resolve().parents[1]
     if subprocess.run(["git", "-C", source, "show-ref", "--verify", "--quiet", "refs/stash"]).returncode == 0:
@@ -383,8 +451,9 @@ def report(root, remote):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("report", "cleanup", "refresh-config", "refresh-overlay"))
+    parser.add_argument("operation", choices=("report", "cleanup", "prune-package-cache", "refresh-config", "refresh-overlay"))
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--cache-group", default="")
     parser.add_argument("--remote", action="store_true")
     parser.add_argument("--primary", action="store_true")
     parser.add_argument("--workspace", type=Path, help=argparse.SUPPRESS)
@@ -396,6 +465,11 @@ def main():
     try:
         if args.operation == "report":
             report(build_root().absolute(), args.remote)
+        elif args.operation == "prune-package-cache":
+            for identifier, path in prune_package_cache(build_root(), apply=args.apply, group=args.cache_group):
+                print(("Removed" if args.apply else "Would remove") + f" [{identifier}] {path}")
+                if not args.apply:
+                    subprocess.run(["du", "-sh", "--", path], check=True)
         elif args.operation in {"refresh-config", "refresh-overlay"}:
             if args.workspace != build_root() / "current" or not re.fullmatch(r"[0-9a-f]{40}", args.commit or "") or not re.fullmatch(r"[0-9a-f]{64}", args.identity or ""):
                 raise ValueError("Invalid internal configuration refresh request")

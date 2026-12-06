@@ -69,7 +69,7 @@ Default paths (relative to `XDG_STATE_HOME`, or `~/.local/state`):
 jidu6111/
   ccache/             Persistent compiler cache
   builds/
-    downloads/        Source archives, official layers, Go modules and Go action caches
+    downloads/        Source archives, official layers, Go modules/actions, verified release assets
     current/          Canonical release workspace
     sdk/              SDK archives by build ID
     recovery/         Verified release recovery assets
@@ -149,6 +149,7 @@ Keep the configuration, source commit, compiler identity, complete error context
 
 | Command | Action |
 | --- | --- |
+| `make prune-package-cache` | Preview generated SDK groups; specify `CACHE_GROUP=<id> APPLY=1` to remove one |
 | `make storage-report` | Show workspaces, downloads, compiler cache and SDKs |
 | `make clean-local` | Remove experimental target outputs; retain source, host tools and compiler cache |
 | `make clean-local FULL=1` | Also remove native host/toolchain build state; retain external compiler cache |

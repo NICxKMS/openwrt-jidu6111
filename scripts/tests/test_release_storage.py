@@ -11,6 +11,32 @@ from release_storage import build_root, cleanup
 
 
 class ScratchCleanupTests(unittest.TestCase):
+    def test_package_cache_prunes_only_explicit_owned_group_and_respects_lock(self):
+        from release_storage import prune_package_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            namespace = root / "package-sdk-cache"
+            namespace.mkdir(mode=0o700)
+            first, second, foreign = [namespace / (letter * 24) for letter in "abc"]
+            for item in (first, second, foreign):
+                item.mkdir(mode=0o700)
+            for item in (first, second):
+                (item / ".jidu6111-owned").touch()
+            (namespace / ("d" * 24)).symlink_to(foreign)
+            archives = root / "sdk"
+            archives.mkdir()
+            self.assertEqual(prune_package_cache(root), [("a" * 24, first), ("b" * 24, second)])
+            with self.assertRaisesRegex(ValueError, "Select one"):
+                prune_package_cache(root, apply=True)
+            with (root / "package.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    prune_package_cache(root, group="a" * 24, apply=True)
+            self.assertEqual(prune_package_cache(root, group="a" * 24, apply=True),
+                             [("a" * 24, first)])
+            self.assertFalse(first.exists())
+            self.assertTrue(second.exists() and foreign.exists() and archives.exists())
+
     def test_refuses_to_clean_a_shared_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

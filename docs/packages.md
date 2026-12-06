@@ -106,12 +106,16 @@ AdGuard Home profiles share one SDK, with separate retained build trees.
 Unrelated recipe/dependency graphs stay isolated. Base-package upgrades
 continue to use isolated workspaces.
 
-The Go module and compilation caches survive disposable workspaces.
+The Go module and compilation caches survive disposable workspaces. Immutable
+release manifests, build information and canonical feed archives are reused
+only after matching the current GitHub asset size and SHA-256 digest.
 Use the same build root, download cache and optional
 `JIDU6111_GO_BOOTSTRAP` for matching builds. See the
 [AdGuard Home build guide](../sources/supplements/adguardhome/README.md)
 for the paired build command. Inspect retained groups with
-`make storage-report`; do not remove a group during a package build.
+`make storage-report`. Use `make prune-package-cache` for a size and ID
+preview, then `make prune-package-cache CACHE_GROUP=<id> APPLY=1` to remove
+one inactive group. This leaves exact SDK archives, feeds and downloads intact.
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 

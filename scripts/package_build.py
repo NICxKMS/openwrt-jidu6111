@@ -20,7 +20,7 @@ from firmware_artifacts import command, output_json, safe_file, verify_simulated
 from release_feed import extract_feed
 from release_storage import build_root, cleanup
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
-                              channel_of, digest, eligible, remote_assets, verify_local, version_key)
+                              channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
 def identity(document):
     if document.get("schema") != 1:
@@ -300,15 +300,44 @@ def check_sdk(directory, expected):
             raise ValueError(f"Local SDK check failed: {name}")
 
 
-def download_asset(github, release, directory, name, expected):
+def download_asset(github, release, directory, name, expected, *, cache=None):
+    """Reuse only bytes matching the freshly obtained immutable GitHub digest."""
+    name = checked_file(name)
+    checksum = expected["sha256"]
+    if not re.fullmatch(r"[a-f0-9]{64}", checksum):
+        raise ValueError("Invalid release asset digest")
+    def matches(path):
+        return (not path.is_symlink() and path.is_file()
+                and path.stat().st_size == expected["size"] and digest(path) == checksum)
+    if cache is not None:
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if cache.is_symlink() or cache.stat().st_uid != os.getuid() or cache.stat().st_mode & 0o077:
+            raise ValueError("Release asset cache must be private and owned")
+        cached = cache / checksum
+        if matches(cached):
+            path = directory / name
+            # Copy rather than link: disposable work never mutates the cache.
+            with path.open("xb") as output, cached.open("rb") as source:
+                shutil.copyfileobj(source, output)
+            if not matches(path):
+                raise ValueError(f"Cached release asset changed during copying: {name}")
+            print(f"Reusing verified release asset: {name}", flush=True)
+            return path
     github.download(release, directory, name)
     path = safe_file(directory, name)
-    if path.stat().st_size != expected["size"] or digest(path) != expected["sha256"]:
+    if not matches(path):
         raise ValueError(f"Release asset differs from its GitHub digest: {name}")
+    if cache is not None:
+        with tempfile.TemporaryDirectory(prefix=".asset-", dir=cache) as temp:
+            candidate = Path(temp) / checksum
+            shutil.copyfile(path, candidate)
+            if not matches(candidate):
+                raise ValueError(f"Release asset changed during cache population: {name}")
+            os.replace(candidate, cached)
     return path
 
 
-def resolve_release(github, channel, tag, directory, *, key_sha256=None):
+def resolve_release(github, channel, tag, directory, *, key_sha256=None, asset_cache=None):
     if tag:
         if not TAGS[channel].fullmatch(tag):
             raise ValueError("TAG belongs to a different release channel")
@@ -327,7 +356,10 @@ def resolve_release(github, channel, tag, directory, *, key_sha256=None):
     assets = remote_assets(release)
     if MANIFEST not in assets:
         raise ValueError("Release has no current build manifest")
-    download_asset(github, release, directory, manifest.name, assets[manifest.name])
+    def fetch(name):
+        options = {"cache": asset_cache} if asset_cache is not None else {}
+        return download_asset(github, release, directory, name, assets[name], **options)
+    fetch(manifest.name)
     document = json.loads(manifest.read_text())
     if document["schema"] != 1 or document["source_commit"] != commit:
         raise ValueError("Release manifest differs from its source tag")
@@ -337,11 +369,11 @@ def resolve_release(github, channel, tag, directory, *, key_sha256=None):
     buildinfo = document["build"]["buildinfo"]
     if document["assets"][buildinfo] != assets[buildinfo]:
         raise ValueError("Build information differs from the published manifest")
-    download_asset(github, release, directory, buildinfo, assets[buildinfo])
+    fetch(buildinfo)
     feed = document["build"]["feed"]
     if document["assets"][feed] != assets[feed]:
         raise ValueError("Canonical feed differs from the published manifest")
-    return tag, manifest, document, download_asset(github, release, directory, feed, assets[feed])
+    return tag, manifest, document, fetch(feed)
 
 
 def package_entries(apk, path):
@@ -539,6 +571,18 @@ def external_go_bootstrap(path):
             "tree_sha256": sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()}
 
 
+def package_download_cache(root):
+    cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads").resolve()
+    if cache.is_relative_to(root):
+        parts = cache.relative_to(root).parts
+        if not parts or parts[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or parts[0].startswith(("build.", "package.")):
+            raise ValueError("Shared downloads must stay outside disposable build workspaces")
+    cache.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
+        raise ValueError("Use a simple download-cache path owned by your account")
+    return cache
+
+
 def compile_package(args):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", args.package):
         raise ValueError("Select a valid OpenWrt package name")
@@ -586,9 +630,11 @@ def compile_package(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not getattr(args, "exact_base", False):
             cleanup(root, apply=True, automatic=True)
+        cache = package_download_cache(root)
         with package_workspace(root) as staging:
             tag, manifest, document, feed = resolve_release(
-                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(canonical_public).hexdigest())
+                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(canonical_public).hexdigest(),
+                asset_cache=cache / "release-assets")
             expected = identity(document)
             if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
                 raise ValueError("OUTPUT must name a new directory under an existing parent")
@@ -625,7 +671,6 @@ def compile_package(args):
                 raise ValueError("The release radio profiles have different package inventories")
             if getattr(args, "exact_base", False) and args.package in installed["dual-band"]:
                 raise ValueError("Exact-base qualification cannot replace an installed base package")
-            cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads").resolve()
             fingerprint, directory = native_cache_group(args, expected, bootstrap, cache)
             # Ordinary matching supplemental builds and isolated test builds
             # share native objects. Base-package upgrades remain disposable.
@@ -688,14 +733,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         feeds += [f"src-link {path.name} {path}" for path in sorted((recipes / "feeds").iterdir())]
         (source / "feeds.conf").write_text("\n".join(feeds) + "\n")
     root = build_root()
-    cache = Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or root / "downloads").resolve()
-    if cache.is_relative_to(root):
-        parts = cache.relative_to(root).parts
-        if parts and (parts[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or parts[0].startswith(("build.", "package."))):
-            raise ValueError("Shared downloads must stay outside disposable build workspaces")
-    cache.mkdir(parents=True, exist_ok=True)
-    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
-        raise ValueError("Use a simple download-cache path owned by your account")
+    cache = package_download_cache(root)
     if warm:
         if (source / "dl").resolve() != cache:
             raise ValueError("Cached SDK download path changed; rebuild the cache")

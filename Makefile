@@ -52,6 +52,7 @@ help:
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
 	  'make clean-local     Explicitly clean local target outputs; FULL=1 also removes tools/toolchain.' \
+	  'make prune-package-cache  Preview generated SDK caches; CACHE_GROUP=<id> APPLY=1 removes just that group.' \
 	  'make prune-sdk      Preview removal of retired Development SDKs; APPLY=1 confirms.' \
 	  'make storage-report  Report build storage. REMOTE=1 includes GitHub.' \
 	  'make cleanup         Preview cleanup. PRIMARY=1 includes the sealed release workspace. APPLY=1 removes listed workspaces.'
@@ -195,6 +196,11 @@ promote:
 
 cleanup:
 	@python3 -B scripts/release_storage.py cleanup $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(PRIMARY)),--primary)
+
+.PHONY: prune-package-cache
+prune-package-cache: export JIDU_CACHE_GROUP = $(CACHE_GROUP)
+prune-package-cache:
+	@python3 -B scripts/release_storage.py prune-package-cache --cache-group "$$JIDU_CACHE_GROUP" $(if $(filter 1,$(APPLY)),--apply)
 
 prune-sdk:
 	@python3 -B scripts/package_build.py prune-retired $(if $(filter 1,$(APPLY)),--apply)

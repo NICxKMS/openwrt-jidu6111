@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from package_build import check_sdk, compatible_entries, identity, verify_kernel
@@ -72,7 +73,8 @@ class PackageBuildTests(unittest.TestCase):
                     raise RuntimeError("fixture failure")
             self.assertFalse(cache.exists())
 
-    def test_native_cache_group_ignores_signing_and_adguard_profile_only(self):
+    @patch("package_build.command", return_value="fixture-tool-version")
+    def test_native_cache_group_ignores_signing_and_adguard_profile_only(self, command):
         from package_build import native_cache_group
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory:
@@ -362,6 +364,26 @@ class PackageBuildTests(unittest.TestCase):
         document["build"]["build_id"] = "old-build"
         with self.assertRaisesRegex(ValueError, "Invalid firmware build ID"):
             identity(document)
+
+    def test_verified_release_asset_reused_and_corruption_refetched(self):
+        from package_build import download_asset
+        from unittest.mock import Mock
+        payload = b"exact immutable release asset"
+        expected = {"size": len(payload), "sha256": sha256(payload).hexdigest()}
+        github = Mock()
+        github.download.side_effect = lambda release, directory, name: (directory / name).write_bytes(payload)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "cache"
+            for number in range(3):
+                target = root / str(number)
+                target.mkdir()
+                path = download_asset(github, {}, target, "feed.tar.gz", expected, cache=cache)
+                self.assertEqual(path.read_bytes(), payload)
+                self.assertEqual(github.download.call_count, 1 if number < 2 else 2)
+                if number == 1:
+                    (cache / expected["sha256"]).write_bytes(b"corrupt")
+            self.assertEqual((cache / expected["sha256"]).read_bytes(), payload)
 
     def test_unmanaged_stable_cannot_trigger_sdk_reconstruction(self):
         from unittest.mock import Mock
