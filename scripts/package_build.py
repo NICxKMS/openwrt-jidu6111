@@ -790,13 +790,13 @@ def package_download_cache(root):
     if cache == default_root / "downloads":
         default_root.mkdir(parents=True, mode=0o700, exist_ok=True)
         info = default_root.stat()
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise ValueError("Default build root must be private and owned by your account (chmod 700)")
     cache.mkdir(parents=True, mode=0o700, exist_ok=True)
     info = cache.stat()
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or info.st_uid != os.getuid():
         raise ValueError("Use a simple download-cache path owned by your account")
-    if info.st_mode & 0o077:
+    if stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError("Shared download cache must be private (chmod 700)")
     return cache
 

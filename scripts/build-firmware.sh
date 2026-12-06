@@ -203,10 +203,10 @@ mkdir -p -m 700 -- "$downloads"
 downloads=$(realpath -e -- "$downloads")
 [[ $downloads =~ ^/[A-Za-z0-9_./+-]+$ && -O $downloads ]] || fail 'Use a simple download-cache path owned by your account.'
 downloads_mode=$(stat -c %a -- "$downloads")
-(( (8#$downloads_mode & 8#077) == 0 )) || fail 'Shared download cache must be private (chmod 700).'
+[[ $downloads_mode == 700 ]] || fail 'Shared download cache must be private (chmod 700).'
 if [[ $downloads == "$default_build_root/downloads" ]]; then
     root_mode=$(stat -c %a -- "$default_build_root")
-    [[ -O $default_build_root ]] && (( (8#$root_mode & 8#077) == 0 )) || fail 'Default build root must be private and owned by your account (chmod 700).'
+    [[ -O $default_build_root ]] && [[ $root_mode == 700 ]] || fail 'Default build root must be private and owned by your account (chmod 700).'
 fi
 # OpenWrt download locks are per TMP_DIR, not per DL_DIR. Serialize writers sharing dl.
 exec {download_lock}<"$downloads"

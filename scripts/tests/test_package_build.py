@@ -108,16 +108,24 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual(expected.parent.stat().st_mode & 0o777, 0o700)
             with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom")}):
                 self.assertEqual(package_download_cache(root / "test-build"), root / "custom")
-                (root / "custom").chmod(0o755)
-                with self.assertRaisesRegex(ValueError, "Shared download cache must be private"):
-                    package_download_cache(root / "test-build")
-                self.assertEqual((root / "custom").stat().st_mode & 0o777, 0o755)
+                for mode in (0o755, 0o600, 0o000, 0o500):
+                    (root / "custom").chmod(mode)
+                    try:
+                        with self.assertRaisesRegex(ValueError, "Shared download cache must be private"):
+                            package_download_cache(root / "test-build")
+                        self.assertEqual((root / "custom").stat().st_mode & 0o777, mode)
+                    finally:
+                        (root / "custom").chmod(0o700)
             with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state"),
                                          "JIDU6111_DOWNLOAD_CACHE": ""}):
-                expected.parent.chmod(0o755)
-                with self.assertRaisesRegex(ValueError, "Default build root must be private"):
-                    package_download_cache(root / "test-build")
-                self.assertEqual(expected.parent.stat().st_mode & 0o777, 0o755)
+                for mode in (0o755, 0o600, 0o000, 0o500):
+                    expected.parent.chmod(mode)
+                    try:
+                        with self.assertRaisesRegex(ValueError, "Default build root must be private"):
+                            package_download_cache(root / "test-build")
+                        self.assertEqual(expected.parent.stat().st_mode & 0o777, mode)
+                    finally:
+                        expected.parent.chmod(0o700)
 
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_native_cache_group_ignores_signing_and_adguard_profile_only(self, command):
