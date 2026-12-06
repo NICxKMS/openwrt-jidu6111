@@ -109,6 +109,51 @@ netstat -lnp 2>/dev/null
             "bindings": bindings}
 
 
+def dns_records_complete(message, offset):
+    """Check bounded DNS resource-record framing, not upstream resolution."""
+    def name_end(start):
+        pos, end, expanded = start, None, 0
+        seen = set()
+        while pos < len(message) and pos not in seen:
+            seen.add(pos)
+            length = message[pos]
+            if length == 0:
+                return end if end is not None else pos + 1
+            if length & 0xC0 == 0xC0:
+                if pos + 1 >= len(message):
+                    break
+                pointer = ((length & 0x3F) << 8) | message[pos + 1]
+                if not 12 <= pointer < pos:
+                    break
+                if end is None:
+                    end = pos + 2
+                pos = pointer
+                continue
+            expanded += length + 1
+            if length > 63 or expanded >= 255 or pos + 1 + length >= len(message):
+                break
+            pos += length + 1
+        return None
+
+    counts = sum(int.from_bytes(message[i:i + 2], "big") for i in (6, 8, 10))
+    # Each resource record needs at least a root name and ten fixed bytes.
+    if counts > (len(message) - offset) // 11:
+        return False
+    for _ in range(counts):
+        end = name_end(offset)
+        if end is None or end + 10 > len(message):
+            return False
+        kind = int.from_bytes(message[end:end + 2], "big")
+        rrclass = int.from_bytes(message[end + 2:end + 4], "big")
+        size = int.from_bytes(message[end + 8:end + 10], "big")
+        if kind == 0 or (rrclass == 1 and kind in (1, 28) and size != {1: 4, 28: 16}[kind]):
+            return False
+        offset = end + 10 + size
+        if offset > len(message):
+            return False
+    return offset == len(message)
+
+
 def dns_probe(remote, binding, *, timeout):
     proto, addr, port = binding
     if addr == "0.0.0.0":
@@ -148,8 +193,7 @@ def dns_probe(remote, binding, *, timeout):
             and response[14:31] == b"\x07example\x03org\x00\x00\x01\x00\x01"):
         return False
     rcode = response[5] & 0x0F
-    answers = int.from_bytes(response[8:10], "big")
-    return rcode in (0, 3) and (answers == 0 or len(response) >= 47)
+    return rcode in (0, 3) and dns_records_complete(response[2:], 29)
 
 
 def adguard_health(remote, before):

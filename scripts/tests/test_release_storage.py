@@ -58,6 +58,20 @@ class ScratchCleanupTests(unittest.TestCase):
             self.assertTrue((group / "openwrt").is_dir())
             self.assertTrue((group / ".jidu6111-owned").is_file())
 
+    def test_prune_removes_cache_with_invalid_ready_directory(self):
+        from release_storage import prune_package_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "package-sdk-cache" / ("a" * 24)
+            group.mkdir(mode=0o700, parents=True)
+            group.parent.chmod(0o700)
+            (group / ".jidu6111-owned").touch()
+            (group / "ready.json").mkdir()
+            (group / "ready.json" / "invalid").touch()
+            self.assertEqual(prune_package_cache(root, group="a" * 24, apply=True),
+                             [("a" * 24, group)])
+            self.assertFalse(group.exists())
+
     def test_refuses_to_clean_a_shared_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

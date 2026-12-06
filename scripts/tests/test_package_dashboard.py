@@ -317,6 +317,30 @@ class PackageDashboardTests(unittest.TestCase):
             self.assertEqual(dns_probe(lambda *a, **k: subprocess.CompletedProcess(a, code, output, ""),
                                        ("udp", "127.0.0.1", 53), timeout=3), expected)
 
+    def test_dns_probe_rejects_malformed_resource_record_framing(self):
+        question = bytes.fromhex("076578616d706c65036f72670000010001")
+        answer = bytes.fromhex("c00c000100010000003c0004c0000201")
+        soa = bytes.fromhex("c00c000600010000003c0018c00cc00c" + "00000001" * 5)
+        cases = (
+            (0, 1, 0, answer, True),
+            (0, 1, 0, bytes(16), False),
+            (0, 1, 0, answer[:-1], False),
+            (0, 1, 0, answer + b"extra", False),
+            (0, 1, 0, bytes.fromhex("c01d") + answer[2:], False),
+            (0, 1, 0, bytes.fromhex("c00c000100010000003c0003c00002"), False),
+            (3, 0, 1, soa, True),
+            (3, 0, 1, soa[:-1], False),
+            (0, 65535, 0, answer, False),
+        )
+        for rcode, answers, authority, records, expected in cases:
+            with self.subTest(rcode=rcode, answers=answers, records=records.hex()):
+                message = (bytes.fromhex("123481") + bytes([0x80 | rcode]) +
+                           b"\x00\x01" + answers.to_bytes(2, "big") +
+                           authority.to_bytes(2, "big") + b"\x00\x00" + question + records)
+                frame = (len(message).to_bytes(2, "big") + message).hex()
+                self.assertEqual(dns_probe(lambda *a, **k: subprocess.CompletedProcess(a, 0, frame),
+                                           ("tcp", "127.0.0.1", 53), timeout=3), expected)
+
     def test_adguard_runtime_failure_is_not_package_success(self):
         old, new = "1.0.1x-r2", "1.0.1x-r3"
         self.installed["adguardhome"] = {"version": old}

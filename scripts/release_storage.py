@@ -159,7 +159,7 @@ def prune_package_cache(root, *, apply=False, group=""):
                                 # partially removed SDK eligible for warm reuse.
                                 try:
                                     os.unlink("ready.json", dir_fd=child)
-                                except FileNotFoundError:
+                                except (FileNotFoundError, IsADirectoryError):
                                     pass
                                 remove_workspace(fd, name, child)
                             candidates.append((identifier, parent / name))

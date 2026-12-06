@@ -175,7 +175,7 @@ specific inactive group with `make prune-package-cache CACHE_GROUP=<id> APPLY=1`
 
 For separately authorized signed builds, use the **same** qualified recipe
 snapshots (`/private/new-agh-qualification/recipe-optimized` and
-`recipe-experimental`). Verify their full tree digests, builder digest and
+`/private/new-agh-qualification/recipe-experimental`). Verify their full tree digests, builder digest and
 SDK identity against both qualification receipts before signing. Do not
 materialize different snapshots or reuse old qualification receipts after
 a build-input change. The native builder accepts

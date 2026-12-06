@@ -115,7 +115,7 @@ class LocalBuilderTests(unittest.TestCase):
             (tree / "Makefile").write_text("initial\n")
             def git(*args):
                 return subprocess.check_output(["git", "-C", tree, *args], stderr=subprocess.DEVNULL)
-            git("init", "-b", "main")
+            git("init")
             git("config", "user.name", "Fixture")
             git("config", "user.email", "fixture@example.invalid")
             git("add", ".")
