@@ -28,6 +28,7 @@ class LocalBuilderTests(unittest.TestCase):
             for name in ("bootstrap-source.sh", "prepare-feeds.sh"):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
             (scripts / "local-space.sh").write_text("exit 0\n")
+            (scripts / "go-cache.sh").write_text('#!/bin/sh\nmkdir -p "$2/go-build/fixture"\nprintf "%s\\n" "$2/go-build/fixture"\n')
             shutil.copyfile(SCRIPTS / "prebuilt.py", scripts / "prebuilt.py")
             (scripts / "build-space.py").write_text(
                 "import os, sys\nargs=sys.argv[sys.argv.index('--')+1:]\nos.execvp(args[0], args)\n")
@@ -58,6 +59,7 @@ class LocalBuilderTests(unittest.TestCase):
                 ".PHONY: all package/test/compile clean\n"
                 "all package/test/compile:\n"
                 "\t@test -d \"$(DL_DIR)\"\n"
+                "\t@test -d \"$(GO_BUILD_CACHE_DIR)\"\n"
                 "\t@! flock -n .. true\n"
                 "\t@! flock -n \"$(DL_DIR)\" true\n"
                 "\t@echo \"$@ $(JIDU6111_NO_ROOTFS_CACHE)\" >> ../calls\n"
@@ -78,6 +80,26 @@ class LocalBuilderTests(unittest.TestCase):
                              ["all 1", "all ", "package/test/compile ", "clean"])
             self.assertEqual((project / "verbosity").read_text().splitlines(),
                              ["w", "s", "w"])
+
+    def test_go_cache_matches_disposable_and_persistent_inputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            paths = []
+            for name in ("current", "disposable"):
+                tree = root / name / "openwrt"
+                tree.mkdir(parents=True)
+                (tree / ".config").write_text(f'CONFIG_TOOLCHAIN_ROOT="{tree}/staging_dir/compiler"\nCONFIG_USE_APK=y\n')
+                paths.append(tree)
+            def cache(tree, seal="1" * 64):
+                return subprocess.check_output(["bash", SCRIPTS / "go-cache.sh", tree, downloads, seal],
+                                               text=True).strip()
+            self.assertEqual(cache(paths[0]), cache(paths[1]))
+            self.assertNotEqual(cache(paths[0]), cache(paths[1], "2" * 64))
+            with (paths[1] / ".config").open("a") as stream:
+                stream.write("CONFIG_PACKAGE_foo=m\n")
+            self.assertNotEqual(cache(paths[0]), cache(paths[1]))
 
     def test_release_and_sdk_build_verbosity_is_opt_in(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -111,7 +111,7 @@ local-build: local-check
 	@bash scripts/local-space.sh openwrt
 	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
 	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json
-	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
+	+go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)"); test -n "$$go_cache" && $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" GO_BUILD_CACHE_DIR="$$go_cache" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
 ifdef CHANNEL
@@ -140,7 +140,8 @@ local-package: local-check
 	  fi; \
 	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
 	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json; \
-	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+	  go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)"); \
+	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" GO_BUILD_CACHE_DIR="$$go_cache" "$${recipe%/Makefile}/compile"
 endif
 
 package-index:

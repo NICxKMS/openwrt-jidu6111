@@ -93,11 +93,11 @@ identity=$(
         sha256sum | cut -d' ' -f1
 )
 case "$key" in
-    "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
+    "$scratch/package-sdk-cache"|"$scratch/package-sdk-cache/"*|"$scratch/adguard-sdk-cache"|"$scratch/adguard-sdk-cache/"*|"$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
         fail 'Signing keys must stay outside disposable build workspaces.' ;;
 esac
 case "$output" in
-    "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*)
+    "$scratch/package-sdk-cache"|"$scratch/package-sdk-cache/"*|"$scratch/adguard-sdk-cache"|"$scratch/adguard-sdk-cache/"*|"$scratch/current"|"$scratch/current/"*|"$scratch"/build.*)
         fail 'Release output must stay outside disposable build workspaces.' ;;
     "$scratch"/package.*)
         [[ -n $package_metadata && $output == "$scratch"/package.????????/reconstructed ]] ||
@@ -183,7 +183,7 @@ mkdir -p -- "$workspace/tmp" "$workspace/cache"
 downloads=${JIDU6111_DOWNLOAD_CACHE:-"$scratch/downloads"}
 downloads=$(realpath -m -- "$downloads")
 case "$downloads" in
-    "$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
+    "$scratch/package-sdk-cache"|"$scratch/package-sdk-cache/"*|"$scratch/adguard-sdk-cache"|"$scratch/adguard-sdk-cache/"*|"$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
         fail 'Shared downloads must stay outside disposable build workspaces.' ;;
 esac
 mkdir -p -- "$downloads"
@@ -301,20 +301,21 @@ for required in CONFIG_USE_APK=y CONFIG_SIGNED_PACKAGES=y CONFIG_SIGN_EACH_PACKA
     grep -Fqx -- "$required" "$openwrt/.config" || fail "Required APK setting missing: $required"
 done
 bash "$project/scripts/local-space.sh" "$openwrt" "$operation"
+go_cache=$(bash "$project/scripts/go-cache.sh" "$openwrt" "$downloads" "$(<"$workspace/prepared")")
 if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$openwrt/.config"; then
     "${guard[@]}" python3 -B "$source/scripts/prebuilt.py" "$openwrt" "$downloads" "$source/sources/prebuilt.json"
 fi
 if [[ -n $package_metadata ]]; then
     # prepare builds tools, the cross-toolchain and kernel objects, without assembling images.
-    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" prepare
-    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" package/system/apk/host/compile
-    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" package/kernel/linux/compile
+    "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" GO_BUILD_CACHE_DIR="$go_cache" prepare
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" GO_BUILD_CACHE_DIR="$go_cache" package/system/apk/host/compile
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" GO_BUILD_CACHE_DIR="$go_cache" package/kernel/linux/compile
     "${guard[@]}" python3 -B "$project/scripts/package_build.py" archive "$openwrt" "$package_metadata" "$artifacts"
 else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
-"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" JIDU6111_NO_ROOTFS_CACHE=1
+"${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" GO_BUILD_CACHE_DIR="$go_cache" JIDU6111_NO_ROOTFS_CACHE=1
 [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'
 

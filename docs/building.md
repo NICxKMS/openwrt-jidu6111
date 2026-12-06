@@ -59,7 +59,7 @@ Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI lay
 | Native logging | `V=w` (progress and warnings, no verbose compiler commands or per-package logs; explicitly use `V=s` for diagnostics) |
 | Local compiler cache | Enabled by `make configure` (`CCACHE=0` disables) |
 | Compiler cache policy | Content-based compiler identity, compression, 2 GB default limit |
-| Native intermediate retention | AUTOREMOVE enabled |
+| Native intermediate retention | AUTOREMOVE enabled for normal firmware builds; disabled for reusable supplemental SDK groups |
 | Extra rootfs cache | Disabled; `ROOTFS_CACHE=1` opts in |
 | Release compiler cache | Disabled |
 
@@ -69,12 +69,13 @@ Default paths (relative to `XDG_STATE_HOME`, or `~/.local/state`):
 jidu6111/
   ccache/             Persistent compiler cache
   builds/
-    downloads/        Source archives, official layers and Go modules
+    downloads/        Source archives, official layers, Go modules and Go action caches
     current/          Canonical release workspace
     sdk/              SDK archives by build ID
     recovery/         Verified release recovery assets
     build.*/          Disposable independent builds
-    package.*/        Disposable package workspaces
+    package-sdk-cache/ Reusable native supplemental SDK groups
+    package.*/        Disposable package output/verification workspaces
 ```
 
 The experimental checkout uses its own `openwrt/` tree. Override `JIDU6111_BUILD_ROOT` to choose a release workspace and `JIDU6111_DOWNLOAD_CACHE` for shared downloads. Override `JIDU6111_CCACHE_DIR` for the local compiler cache; use an account-owned simple absolute path outside the checkout and release build root. The cache survives local cleanup and workspace replacement. Download writers are serialized. `JIDU6111_OPENWRT_REFERENCE` can point to a complete OpenWrt checkout to reuse available Git objects when preparing sources.
@@ -92,6 +93,18 @@ The build-space guard checks free space and available inodes during compilation.
 ## Incremental compilation
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
+
+The local firmware/package entry points and the sealed firmware builder use
+persistent Go action caches keyed by the prepared source seal, normalized
+resolved configuration and host tool versions. Matching independent
+firmware workspaces therefore reuse compatible Go actions even when their
+output paths differ. Supplemental SDK builds use an exact SDK namespace
+(and isolate explicit dependency overrides). Native release firmware
+workspaces remain bound to their signing identity, because their trust
+key is embedded in the image; the full native tree is not interchangeable
+across firmware signing keys. Release C/C++ compiler-cache policy is
+unchanged. Use a common `JIDU6111_DOWNLOAD_CACHE` explicitly when using
+different build roots.
 
 Incremental reuse depends on the effective source, configuration and retained build state. Compare cold and warm builds separately; record cache state, jobs, wall time, aggregate memory and disk use. GNU time maximum RSS is not aggregate parallel-build memory.
 

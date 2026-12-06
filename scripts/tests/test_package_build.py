@@ -72,6 +72,52 @@ class PackageBuildTests(unittest.TestCase):
                     raise RuntimeError("fixture failure")
             self.assertFalse(cache.exists())
 
+    def test_native_cache_group_ignores_signing_and_adguard_profile_only(self):
+        from package_build import native_cache_group
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            recipe = root / "recipe"
+            recipe.mkdir()
+            (recipe / "Makefile").write_text("PKG_NAME:=adguardhome")
+            marker = recipe / "engine-profile"
+            marker.write_text("optimized\n")
+            args = SimpleNamespace(package="adguardhome", recipe=str(recipe), dependency_recipe=[],
+                                   builder_sha256="fixture", sdk_artifacts={"sdk": "fixture"},
+                                   key=root / "test-key", exact_base=True)
+            first = native_cache_group(args, self.dev, None, root / "downloads")
+            marker.write_text("experimental\n")
+            args.key = root / "release-key"
+            args.exact_base = False
+            self.assertEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            self.assertNotEqual(first, native_cache_group(args, self.stable, None, root / "downloads"))
+            (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
+            self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+
+    def test_signer_change_invalidates_only_native_signed_outputs(self):
+        from package_build import reset_signed_outputs
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "openwrt"
+            (source / "bin").mkdir(parents=True)
+            native_object = source / "compiled.o"
+            native_object.write_bytes(b"retained object")
+            public = []
+            for _ in range(2):
+                key = subprocess.check_output(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"])
+                public.append(subprocess.check_output(["openssl", "pkey", "-pubout"], input=key))
+            reset_signed_outputs(source, public[0])
+            apk = source / "bin/demo-1-r1.apk"
+            index = source / "bin/packages.adb"
+            apk.touch()
+            index.touch()
+            reset_signed_outputs(source, public[0])
+            self.assertTrue(apk.exists() and index.exists())
+            reset_signed_outputs(source, public[1])
+            self.assertFalse(apk.exists() or index.exists())
+            self.assertEqual(native_object.read_bytes(), b"retained object")
+
     def test_native_compile_eight_then_clean_and_four_only_after_failure(self):
         from package_build import build_supplement
         from types import SimpleNamespace

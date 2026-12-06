@@ -159,14 +159,24 @@ Go 1.27.4 root with `GOTOOLCHAIN=go1.27.4 go env GOROOT` on a Linux host;
 verify the downloaded toolchain and use its absolute root, not its bin/go.
 The native compiler is still built once on a cold SDK.
 
-One private `adguard-sdk-cache` under the configured build root retains
-compiled native host tools and dependencies between paired runs. SDK,
-builder, host or signing identity changes, interrupted builds and failed
-builds invalidate it. Go modules and Go compilation actions use the shared
-download cache. Only the AdGuard package is cleaned before switching
-profiles; the native SDK, dependency state and toolchain remain at the same
-path. To reclaim disk space, remove the owned cache directory when no
-package build is running. Do not delete the retained exact SDK archives.
+The native SDK cache under the build root's `package-sdk-cache/` is shared
+by paired and single-profile builds with matching SDK, host, recipe and
+bootstrap inputs. Both profile build directories are retained inside that
+SDK. Native content-based preparation stamps and the shared Go action
+cache avoid redoing unchanged compilation. Independent output directories
+and the canonical release public key remain separate from the requested
+APK signer. Switching from test-key qualification to an authorized
+release-key build keeps the compiled objects but removes the previous
+signed APKs and regenerates and verifies the new feed natively.
+
+Use the same `JIDU6111_BUILD_ROOT`, `JIDU6111_DOWNLOAD_CACHE` and
+bootstrap root for both invocations. Export `JIDU6111_GO_BOOTSTRAP` once
+if using a trusted precompiled Go installation; this works for both the
+paired helper and the normal package command. Changed SDK, native recipe,
+host or builder inputs use a different cache group. Failed or interrupted
+groups cannot be accepted as ready. Use `make storage-report` to inspect
+retained caches; remove only an inactive, owned cache group if disk space
+is needed. Preserve exact SDK archives and qualified output feeds.
 
 For separately authorized signed builds, the native builder accepts
 `--next-profile RECIPE OUTPUT` alongside the first `--recipe` and `--output`

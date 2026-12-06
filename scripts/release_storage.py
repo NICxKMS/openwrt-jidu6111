@@ -358,6 +358,8 @@ def report(root, remote):
                  Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "jidu6111/ccache"),
         ],
         "Legacy workspace compiler and Go build cache": [openwrt / ".ccache", openwrt / "tmp/go-build"],
+        "Reusable native supplemental SDKs": sorted((root / "package-sdk-cache").glob("*")),
+        "Legacy AdGuard native SDK cache": [root / "adguard-sdk-cache"],
         "Local SDK archives by build ID": sorted((root / "sdk").glob("*")),
         "Local release recovery copies": sorted((root / "recovery").glob("*")),
         "Abandoned disposable workspaces": cleanup(root, apply=False),
