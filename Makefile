@@ -3,8 +3,8 @@
 
 JOBS ?= 8
 CCACHE ?= 1
-# Release caching stays opt-in until full cached/uncached qualification.
-RELEASE_CCACHE ?= 0
+# Native release caching qualified against independent uncached and warm builds.
+RELEASE_CCACHE ?= 1
 # Show native warnings without retaining verbose per-package logs.
 V ?= w
 # Prefer native incremental compilation; avoid duplicating both root filesystems by default.

@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' 'Usage: scripts/build-firmware.sh --commit FULL_SHA --output NEW_DIR --signing-key FILE' \
-        '       [--jobs N] [--verbosity w|s] [--ccache 0|1] (default 0 for release qualification)' \
+        '       [--jobs N] [--verbosity w|s] [--ccache 0|1] (default 1; historical SDK reconstruction defaults to 0)' \
         'JIDU6111_BUILD_ROOT controls the persistent workspace. Choose an output on the same disk.' \
         'Use CLEAN=1 for an independent build. Failed persistent builds can be resumed with the same inputs.'
 }
@@ -15,7 +15,7 @@ PATH=$(printf '%s' "$PATH" | command -p awk -v RS=: '/^\// && !/[[:space:]]/ { p
 export PATH
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-commit= output= key= jobs=8 package_metadata= verbosity=w ccache=0
+commit= output= key= jobs=8 package_metadata= verbosity=w ccache=
 while (( $# )); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
@@ -27,7 +27,7 @@ while (( $# )); do
                 --signing-key) key=$2 ;;
                 --jobs) jobs=$2 ;;
                 --verbosity) verbosity=$2 ;;
-                --ccache) ccache=$2 ;;
+                --ccache) [[ $2 == 0 || $2 == 1 ]] || fail 'Release ccache must be 0 or 1.'; ccache=$2 ;;
                 --package-metadata) package_metadata=$(realpath -e -- "$2") ;;
             esac
             shift 2 ;;
@@ -38,6 +38,9 @@ done
 [[ $commit =~ ^[a-f0-9]{40}$ && -n $output && -n $key ]] || { usage >&2; exit 2; }
 [[ $jobs =~ ^[1-9][0-9]{0,2}$ ]] || fail 'Build jobs must be a positive integer up to 999.'
 [[ $verbosity == w || $verbosity == s ]] || fail 'Build verbosity must be w (warnings) or s (verbose diagnostics).'
+if [[ -z $ccache ]]; then
+    if [[ -n $package_metadata ]]; then ccache=0; else ccache=1; fi
+fi
 [[ $ccache == 0 || $ccache == 1 ]] || fail 'Release ccache must be 0 or 1.'
 [[ -z $package_metadata || $ccache == 0 ]] || fail 'Historical SDK reconstruction must use its original configuration.'
 export V="$verbosity"
@@ -230,7 +233,7 @@ if [[ $ccache == 1 ]]; then
     # and actual inputs; cross-directory hits may consequently be lower.
     cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR=)
     guard+=(--path "$cache")
-    printf 'Native release ccache: %s (opt-in; resolved config unchanged)\n' "$cache"
+    printf 'Native release ccache: %s (resolved config unchanged)\n' "$cache"
 fi
 guard+=(--)
 source="$workspace/source"
