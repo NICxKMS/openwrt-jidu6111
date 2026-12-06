@@ -96,10 +96,10 @@ index 1ef60b4..d7e411f 100644
  }
 diff --git a/internal/dnsforward/querylog_nonblocking_internal_test.go b/internal/dnsforward/querylog_nonblocking_internal_test.go
 new file mode 100644
-index 0000000..2d3c1d5
+index 0000000..ab06edb
 --- /dev/null
 +++ b/internal/dnsforward/querylog_nonblocking_internal_test.go
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,153 @@
 +package dnsforward
 +
 +import (
@@ -107,6 +107,8 @@ index 0000000..2d3c1d5
 +	"net"
 +	"net/http"
 +	"net/http/httptest"
++	"os"
++	"path/filepath"
 +	"sync"
 +	"testing"
 +	"time"
@@ -200,6 +202,54 @@ index 0000000..2d3c1d5
 +			case <-time.After(5 * time.Second):
 +				t.Fatal("historical search did not finish")
 +			}
++		})
++	}
++}
++
++func TestDNSStartsWithUnavailableCompressedHistory(t *testing.T) {
++	for _, mode := range []string{"lz4", "lz4hc"} {
++		t.Run(mode, func(t *testing.T) {
++			dir := t.TempDir()
++			blocks := filepath.Join(dir, "querylog.blocks")
++			require.NoError(t, os.Mkdir(blocks, 0700))
++			bad := filepath.Join(blocks, "00000000000000000001.qlb")
++			original := []byte("invalid committed history")
++			require.NoError(t, os.WriteFile(bad, original, 0600))
++			ctx := context.Background()
++			mux := http.NewServeMux()
++			reg := aghhttp.NewDefaultRegistrar(mux, func(_ string, h http.HandlerFunc) http.Handler { return h })
++			anon := aghnet.NewIPMut(nil)
++			ql, err := querylog.New(querylog.Config{
++				Logger: testLogger, Enabled: true, FileEnabled: true,
++				RotationIvl: timeutil.Day, MemSize: 128, BaseDir: dir,
++				StorageMode: mode, Anonymizer: anon, HTTPReg: reg,
++			})
++			require.NoError(t, err)
++			require.NoError(t, ql.Start(ctx))
++			t.Cleanup(func() { require.NoError(t, ql.Shutdown(ctx)) })
++			s := createTestServer(t, &filtering.Config{BlockingMode: filtering.BlockingModeDefault}, ServerConfig{
++				UDPListenAddrs: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1)}},
++				TCPListenAddrs: []*net.TCPAddr{{IP: net.IPv4(127, 0, 0, 1)}},
++				TLSConf:        &TLSConfig{}, UpstreamMode: proxy.UpstreamModeLoadBalance,
++				EDNSClientSubnet: &EDNSClientSubnet{Enabled: false},
++				ClientsContainer: EmptyClientsContainer{}, ServePlainDNS: true,
++			}, testTLSManager)
++			s.queryLog = ql
++			s.anonymizer = anon
++			s.conf.UpstreamConfig.Upstreams = []upstream.Upstream{newGoogleUpstream()}
++			startDeferStop(t, s)
++			for _, proto := range []proxy.Proto{proxy.ProtoUDP, proxy.ProtoTCP} {
++				c := &dns.Client{Net: string(proto), Timeout: time.Second}
++				reply, _, e := c.Exchange(createGoogleATestMessage(), s.dnsProxy.Addr(proto).String())
++				require.NoError(t, e)
++				assertGoogleAResponse(t, reply)
++			}
++			w := httptest.NewRecorder()
++			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/control/querylog", nil))
++			require.Equal(t, http.StatusServiceUnavailable, w.Code)
++			got, err := os.ReadFile(bad)
++			require.NoError(t, err)
++			require.Equal(t, original, got)
 +		})
 +	}
 +}
