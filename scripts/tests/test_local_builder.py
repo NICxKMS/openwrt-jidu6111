@@ -168,15 +168,18 @@ class LocalBuilderTests(unittest.TestCase):
                         cwd=root, env=env, capture_output=True, text=True, check=True)
                     self.assertIn(f'--verbosity "{value}"', result.stdout)
 
-    def test_release_ccache_is_opt_in_and_does_not_change_config(self):
+    def test_release_ccache_defaults_on_without_changing_config(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             shutil.copyfile(PROJECT / "Makefile", root / "Makefile")
-            for mode in ("0", "1"):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in {"RELEASE_CCACHE", "MAKEFLAGS", "MFLAGS"}}
+            for override, mode in (([], "1"), (["RELEASE_CCACHE=0"], "0"),
+                                   (["RELEASE_CCACHE=1"], "1")):
                 output = subprocess.check_output(
                     ["make", "-n", "build-firmware", "COMMIT=" + "1" * 40,
                      "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output",
-                     "RELEASE_CCACHE=" + mode], cwd=root, text=True)
+                     *override], cwd=root, env=env, text=True)
                 self.assertIn(f'--ccache "{mode}"', output)
             launcher = (SCRIPTS / "build-firmware.sh").read_text()
             self.assertIn('configure BUILD_RADIO=both CCACHE=0', launcher)
@@ -189,6 +192,17 @@ class LocalBuilderTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Release ccache must be 0 or 1", result.stderr)
+            # Reconstruction defaults to uncached and refuses explicit caching.
+            metadata = root / "metadata.json"
+            metadata.write_text("{}")
+            base = ["bash", SCRIPTS / "build-firmware.sh", "--commit", "1" * 40,
+                    "--output", str(root / "out"), "--signing-key", str(root / "key"),
+                    "--package-metadata", str(metadata)]
+            for flag in ([], ["--ccache", "0"]):
+                result = subprocess.run(base + flag, capture_output=True, text=True)
+                self.assertIn("Select an existing APK signing private key", result.stderr)
+            result = subprocess.run(base + ["--ccache", "1"], capture_output=True, text=True)
+            self.assertIn("Historical SDK reconstruction must use its original configuration", result.stderr)
 
     @unittest.skipUnless(shutil.which("ccache") and shutil.which("gcc"),
                          "native gcc and ccache required")

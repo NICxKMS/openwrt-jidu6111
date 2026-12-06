@@ -36,7 +36,7 @@ make release-dev COMMIT=SOURCE_SHA TAG=v1.1.0-dev.1 \
   OUTPUT=/linux/path/dev-assets NOTES=/path/dev-notes.md
 ```
 
-`COMMIT` defaults to HEAD; substitute the exact full SHA in the examples. The output directory must not exist for the build, its parent must exist and its filesystem must match the build root. The release builder uses eight jobs, pinned GCC, both radio profiles, native incremental state and an uncached reference build by default. For qualification, `RELEASE_CCACHE=1` uses native OpenWrt ccache without changing the resolved firmware configuration; historical SDK reconstruction remains uncached. See [building](building.md) for host prerequisites and storage.
+`COMMIT` defaults to HEAD; substitute the exact full SHA in the examples. The output directory must not exist for the build, its parent must exist and its filesystem must match the build root. The release builder uses eight jobs, pinned GCC, both radio profiles, native incremental state and qualified native OpenWrt ccache by default without changing the resolved firmware configuration. Set `RELEASE_CCACHE=0` for an uncached reference; historical SDK reconstruction remains uncached. See [building](building.md) for host prerequisites and storage.
 
 The seven canonical assets are:
 
