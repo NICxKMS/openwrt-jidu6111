@@ -180,7 +180,7 @@ class LocalBuilderTests(unittest.TestCase):
                 self.assertIn(f'--ccache "{mode}"', output)
             launcher = (SCRIPTS / "build-firmware.sh").read_text()
             self.assertIn('configure BUILD_RADIO=both CCACHE=0', launcher)
-            self.assertIn('cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache")', launcher)
+            self.assertIn('cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR=)', launcher)
             self.assertIn('guard+=(--path "$cache")', launcher)
             # Invalid mode fails before allocating work or reading signing keys.
             result = subprocess.run(["bash", SCRIPTS / "build-firmware.sh",
@@ -189,6 +189,31 @@ class LocalBuilderTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Release ccache must be 0 or 1", result.stderr)
+
+    @unittest.skipUnless(shutil.which("ccache") and shutil.which("gcc"),
+                         "native gcc and ccache required")
+    def test_release_ccache_preserves_compiler_header_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            include = root / "include"
+            include.mkdir()
+            work = root / "compile"
+            work.mkdir()
+            (include / "probe.h").write_text('static const char *path(void) { return __FILE__; }\n')
+            source = work / "probe.c"
+            source.write_text('#include "probe.h"\nconst char *probe(void) { return path(); }\n')
+            env = {k: v for k, v in os.environ.items() if not k.startswith("CCACHE_")}
+            env.update(CCACHE_DIR=str(root / "cache"), CCACHE_BASEDIR="",
+                       CCACHE_COMPILERCHECK="content", CCACHE_CONFIGPATH="/dev/null")
+            flags = ["gcc", "-O2", "-I" + str(include),
+                     f"-ffile-prefix-map={root}=.", "-c", str(source)]
+            for prefix, name in (([], "reference.o"), (["ccache"], "cold.o"),
+                                 (["ccache"], "warm.o")):
+                subprocess.run(prefix + flags + ["-o", name], cwd=work,
+                               env=env, check=True, capture_output=True)
+            self.assertIn(b"./include/probe.h", (work / "reference.o").read_bytes())
+            self.assertEqual((work / "reference.o").read_bytes(), (work / "cold.o").read_bytes())
+            self.assertEqual((work / "reference.o").read_bytes(), (work / "warm.o").read_bytes())
 
     def test_feed_conflicts_preserve_older_video_sdk_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:

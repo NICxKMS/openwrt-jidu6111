@@ -225,7 +225,10 @@ if [[ $ccache == 1 ]]; then
     (( (8#$mode & 8#022) == 0 )) || fail 'Compiler cache must not be writable by other accounts.'
     # The pinned native rules choose the compiler wrappers, content hashing
     # and cache settings. Do not mutate the resolved firmware Kconfig.
-    cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache")
+    # Native BASEDIR rewrites compiler arguments, including header paths
+    # used by __FILE__. Preserve the compiler's existing prefix mapping
+    # and actual inputs; cross-directory hits may consequently be lower.
+    cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR=)
     guard+=(--path "$cache")
     printf 'Native release ccache: %s (opt-in; resolved config unchanged)\n' "$cache"
 fi
