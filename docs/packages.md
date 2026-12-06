@@ -112,7 +112,7 @@ continue to use isolated workspaces.
 The Go module and compilation caches survive disposable workspaces. Immutable
 release manifests, build information and canonical feed archives are reused
 only after matching the current GitHub asset size and SHA-256 digest.
-Use the same build root, download cache and optional
+Use the same build root for retained native SDK objects; different build roots still share the default account-wide download cache. Use the same optional
 `JIDU6111_GO_BOOTSTRAP` for matching builds. See the
 [AdGuard Home build guide](../sources/supplements/adguardhome/README.md)
 for the paired build command. Inspect retained groups with
@@ -186,3 +186,28 @@ The canonical feed and supplemental receipts bind to the exact build. Kernel mod
 For independently signed feeds, authenticate the publisher's public PEM and exact fingerprint through a trusted channel before adding it to `/etc/apk/keys/`. APK trust grants the signing publisher system-wide package authority. Restrict repository selection and verify signatures. For key rotation, establish trust in the replacement key before distributing packages; keep the recovery feed and public key required for authorized recovery. If a key is compromised, remove its trust and recover from verified artifacts.
 
 References: [OpenWrt SDK](https://openwrt.org/docs/guide-developer/toolchain/start), [APK security model](https://github.com/alpinelinux/apk-tools/blob/master/SECURITY.md).
+
+
+### Native supplemental workspace reuse
+
+Keep the account-wide downloads and exact SDK archives. The native cache
+compatibility epoch is independent of the complete builder SHA-256 recorded
+in each receipt; advance the epoch when native preparation, compiler inputs
+or build semantics become incompatible. Existing exact SDK, host tools,
+bootstrap, recipe, download and provenance checks still apply.
+
+For the paired AdGuard profiles only, a verified application-patch or
+numeric APK release update may reuse the existing native workspace at its
+original absolute path. Native Make cleans both previous application
+profiles and builds the replacement; the unchanged dependency graph,
+toolchain, host Go compiler and native Go caches stay available. Changes
+to source pins, recipe build commands, dependencies, module patches or
+other inputs require an isolated group. Readiness is removed before
+transition and restored only after successful native verification. Keep
+signed rollback packages; do not preserve a full SDK extraction for every
+obsolete application revision.
+
+Eight jobs remain the default for paired builds. The explicit four-job
+fallback requires a failed native compile and an observed Linux OOM-kill
+counter increase. Lock, disk and ordinary deterministic errors are not
+automatically retried; rerun with four jobs explicitly if needed.

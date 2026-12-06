@@ -94,6 +94,20 @@ class PackageBuildTests(unittest.TestCase):
             self.assertFalse((failed / "ready.json").exists())
             self.assertFalse((failed / "openwrt/private-key.pem").is_symlink())
 
+    def test_independent_build_roots_share_account_download_cache(self):
+        from package_build import package_download_cache
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state"),
+                                         "JIDU6111_DOWNLOAD_CACHE": ""}):
+                expected = root / "state/jidu6111/builds/downloads"
+                self.assertEqual(package_download_cache(root / "test-build"), expected)
+                self.assertEqual(package_download_cache(root / "release-build"), expected)
+                self.assertTrue(expected.is_dir())
+            with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom")}):
+                self.assertEqual(package_download_cache(root / "test-build"), root / "custom")
+
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_native_cache_group_ignores_signing_and_adguard_profile_only(self, command):
         from package_build import native_cache_group
@@ -116,6 +130,64 @@ class PackageBuildTests(unittest.TestCase):
             self.assertNotEqual(first, native_cache_group(args, self.stable, None, root / "downloads"))
             (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
             self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+
+    @patch("package_build.command", return_value="fixture-tool-version")
+    def test_native_application_transition_keeps_original_sdk_path(self, command):
+        from package_build import (native_cache_group, select_native_cache,
+                                   reusable_profile_workspace, NATIVE_CACHE_CONTRACT)
+        from types import SimpleNamespace
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "old"
+            new = root / "new"
+            for path, release in ((old, 5), (new, 6)):
+                (path / "patches").mkdir(parents=True)
+                (path / "Makefile").write_text(f"PKG_NAME:=adguardhome\nPKG_RELEASE:={release}\nDEPENDS:=+libc\n")
+                (path / "engine-profile").write_text("optimized\n")
+                (path / "patches/app.patch").write_text(f"application-{release}")
+            args = SimpleNamespace(package="adguardhome", recipe=str(old), dependency_recipe=[],
+                                   builder_sha256="old-builder", sdk_artifacts={"sdk": "fixture"},
+                                   native_cache_contract=NATIVE_CACHE_CONTRACT)
+            previous, name = native_cache_group(args, self.dev, None, root / "downloads")
+            folder = root / name
+            folder.parent.mkdir(mode=0o700)
+            folder.mkdir(mode=0o700)
+            (folder / ".jidu6111-owned").touch()
+            (folder / "ready.json").write_text(previous)
+            (folder / "selected-package").write_text("adguardhome")
+            source = folder / "openwrt"
+            (source / "tmp").mkdir(parents=True)
+            (source / "package").mkdir()
+            (folder / "recipes").mkdir()
+            import shutil
+            shutil.copytree(old, source / "package/adguardhome")
+            (source / "tmp/.packageinfo").write_text(
+                "Source-Makefile: package/adguardhome/Makefile\nPackage: adguardhome\n")
+            object_file = source / "dependency.o"
+            object_file.touch()
+            # A wrapper-only builder revision must not change native identity.
+            args.builder_sha256 = "new-builder"
+            self.assertEqual((previous, name), native_cache_group(args, self.dev, None, root / "downloads"))
+            args.recipe = str(new)
+            wanted, new_name = native_cache_group(args, self.dev, None, root / "downloads")
+            self.assertNotEqual(name, new_name)
+            self.assertEqual(select_native_cache(root, wanted, new_name, args), (name, previous))
+            with reusable_profile_workspace(root, root, wanted, reuse=True, directory=name, previous=previous):
+                self.assertFalse((folder / "ready.json").exists())
+                self.assertTrue(object_file.exists())
+                shutil.rmtree(source / "package/adguardhome")
+                shutil.copytree(new, source / "package/adguardhome")
+            self.assertEqual(select_native_cache(root, wanted, new_name, args), (name, wanted))
+            # Dependency graph changes and SDK/host identity changes isolate.
+            (new / "Makefile").write_text("PKG_NAME:=adguardhome\nPKG_RELEASE:=7\nDEPENDS:=+other\n")
+            changed, other = native_cache_group(args, self.dev, None, root / "downloads")
+            self.assertEqual(select_native_cache(root, changed, other, args), (other, None))
+            args.recipe = str(old)
+            self.assertEqual(select_native_cache(root, *native_cache_group(args, self.stable, None, root / "downloads"), args)[1], None)
+            # A tampered retained recipe cannot serve as a compatibility witness.
+            (source / "package/adguardhome/patches/app.patch").write_text("unrecorded edit")
+            self.assertEqual(select_native_cache(root, previous, name, args), (name, None))
 
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_pinned_packages_share_native_cache_but_external_graphs_do_not(self, command):
@@ -171,17 +243,20 @@ class PackageBuildTests(unittest.TestCase):
             self.assertFalse(apk.exists() or index.exists())
             self.assertEqual(native_object.read_bytes(), b"retained object")
 
-    def test_native_compile_eight_then_clean_and_four_only_after_failure(self):
+    def test_native_compile_eight_then_clean_and_four_only_after_oom(self):
         from package_build import build_supplement
         from types import SimpleNamespace
         from unittest.mock import patch
         import os
         import subprocess
-        for failures, success, expected in (
-                ([0], True, ["8"]),
-                ([1, 0], True, ["8", "clean", "4"]),
-                ([1, 1], False, ["8", "clean", "4"]),
-                ([-15], False, ["8"])):
+        for failures, oom, success, expected in (
+                ([0], [0], True, ["8"]),
+                ([2, 0], [0, 1], True, ["8", "clean", "4"]),
+                ([2, 2], [0, 1], False, ["8", "clean", "4"]),
+                ([2], [0, 0], False, ["8"]),
+                ([1], [0, 1], False, ["8"]),
+                ([2], [None, None], False, ["8"]),
+                ([-15], [0, 1], False, ["8"])):
             with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 native = root / "native"
@@ -213,6 +288,7 @@ class PackageBuildTests(unittest.TestCase):
                      patch("package_build.build_root", return_value=root), \
                      patch("package_build.package_recipe", return_value="package/adguardhome"), \
                      patch("package_build.extract_feed"), patch("package_build.verify_builder_digest"), \
+                     patch("package_build.oom_kill_count", side_effect=oom), \
                      patch("package_build.subprocess.run", side_effect=run), \
                      patch("package_build.build_feed") as publish:
                     def build():

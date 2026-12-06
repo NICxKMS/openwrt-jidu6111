@@ -61,7 +61,7 @@ Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI lay
 | Compiler cache policy | Content-based compiler identity, compression, 2 GB default limit |
 | Native intermediate retention | AUTOREMOVE enabled for normal firmware builds; disabled for reusable supplemental SDK groups |
 | Extra rootfs cache | Disabled; `ROOTFS_CACHE=1` opts in |
-| Release compiler cache | Disabled |
+| Release compiler cache | Disabled by default; `RELEASE_CCACHE=1` opts into native caching for qualification |
 
 Default paths (relative to `XDG_STATE_HOME`, or `~/.local/state`):
 
@@ -80,7 +80,7 @@ jidu6111/
 
 Local native feed preparation requires `umask 022`; the sealed firmware launcher sets it automatically after validating its private build root. Conflicting feed recipe links must actually be absent before a prepared source tree can be sealed.
 
-The experimental checkout uses its own `openwrt/` tree. Override `JIDU6111_BUILD_ROOT` to choose a release workspace and `JIDU6111_DOWNLOAD_CACHE` for shared downloads. Override `JIDU6111_CCACHE_DIR` for the local compiler cache; use an account-owned simple absolute path outside the checkout and release build root. The cache survives local cleanup and workspace replacement. Download writers are serialized. `JIDU6111_OPENWRT_REFERENCE` can point to a complete OpenWrt checkout to reuse available Git objects when preparing sources.
+The experimental checkout uses its own `openwrt/` tree. Override `JIDU6111_BUILD_ROOT` to choose a release workspace. The shared download cache defaults to the account-wide `${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds/downloads`, independently of the build root. Override `JIDU6111_DOWNLOAD_CACHE` to retain a previously populated custom cache or choose another shared location. No existing cache is moved automatically. Override `JIDU6111_CCACHE_DIR` for the shared native compiler cache; use an account-owned simple absolute path outside the checkout and release build root. The cache survives local cleanup and workspace replacement. Download writers are serialized. `JIDU6111_OPENWRT_REFERENCE` can point to a complete OpenWrt checkout to reuse available Git objects when preparing sources.
 
 Example:
 
@@ -94,7 +94,18 @@ The build-space guard checks free space and available inodes during compilation.
 
 ## Incremental compilation
 
-Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
+Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run.
+
+The managed release builder accepts `RELEASE_CCACHE=1` (or `--ccache 1` on
+the launcher). This is an opt-in qualification setting, not a new firmware
+configuration: the native OpenWrt compilation invocation selects its
+existing compiler wrappers and the shared cache, while the resolved
+Kconfig, Go cache namespace, SDK reconstruction and firmware identity
+checks remain unchanged. The disk guard also monitors the cache filesystem.
+Keep the uncached default until controlled complete firmware comparisons
+pass. Do not bypass native input seals or cleanup checks to force reuse of
+an older launcher workspace; use a separate root if compatibility is not
+established. Re-run `make configure` after a source refresh.
 
 The local firmware/package entry points and the sealed firmware builder use
 persistent Go action caches keyed by the prepared source seal, normalized
@@ -105,8 +116,7 @@ output paths differ. Supplemental SDK builds use an exact SDK namespace
 workspaces remain bound to their signing identity, because their trust
 key is embedded in the image; the full native tree is not interchangeable
 across firmware signing keys. Release C/C++ compiler-cache policy is
-unchanged. Use a common `JIDU6111_DOWNLOAD_CACHE` explicitly when using
-different build roots.
+unchanged. Different build roots use the same account-wide download cache by default; if overriding it, use the same explicit path for matching builds.
 
 Incremental reuse depends on the effective source, configuration and retained build state. Compare cold and warm builds separately; record cache state, jobs, wall time, aggregate memory and disk use. GNU time maximum RSS is not aggregate parallel-build memory.
 

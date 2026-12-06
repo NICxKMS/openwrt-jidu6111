@@ -19,6 +19,25 @@ class LocalBuilderTests(unittest.TestCase):
         clean_env.start()
         self.addCleanup(clean_env.stop)
 
+    def test_shared_download_default_matches_across_make_build_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = dict(os.environ, XDG_STATE_HOME=str(root / "state"))
+            env.pop("JIDU6111_DOWNLOAD_CACHE", None)
+            expected = str(root / "state/jidu6111/builds/downloads")
+            target = "show-cache:\n\t@printf '%s\\n' \"$(JIDU6111_DOWNLOAD_CACHE)\"\n"
+            for name in ("test", "release"):
+                env["JIDU6111_BUILD_ROOT"] = str(root / name)
+                for override in (None, "", str(root / "custom")):
+                    if override is None:
+                        env.pop("JIDU6111_DOWNLOAD_CACHE", None)
+                    else:
+                        env["JIDU6111_DOWNLOAD_CACHE"] = override
+                    result = subprocess.check_output(
+                        ["make", "-s", "-f", str(PROJECT / "Makefile"), "-f", "-", "show-cache"],
+                        input=target, text=True, env=env, cwd=PROJECT).strip()
+                    self.assertEqual(result, override or expected)
+
     def test_local_build_and_package_hold_both_locks(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)
@@ -148,6 +167,28 @@ class LocalBuilderTests(unittest.TestCase):
                          "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output", *override],
                         cwd=root, env=env, capture_output=True, text=True, check=True)
                     self.assertIn(f'--verbosity "{value}"', result.stdout)
+
+    def test_release_ccache_is_opt_in_and_does_not_change_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copyfile(PROJECT / "Makefile", root / "Makefile")
+            for mode in ("0", "1"):
+                output = subprocess.check_output(
+                    ["make", "-n", "build-firmware", "COMMIT=" + "1" * 40,
+                     "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output",
+                     "RELEASE_CCACHE=" + mode], cwd=root, text=True)
+                self.assertIn(f'--ccache "{mode}"', output)
+            launcher = (SCRIPTS / "build-firmware.sh").read_text()
+            self.assertIn('configure BUILD_RADIO=both CCACHE=0', launcher)
+            self.assertIn('cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache")', launcher)
+            self.assertIn('guard+=(--path "$cache")', launcher)
+            # Invalid mode fails before allocating work or reading signing keys.
+            result = subprocess.run(["bash", SCRIPTS / "build-firmware.sh",
+                                     "--commit", "1" * 40, "--output", str(root / "out"),
+                                     "--signing-key", str(root / "key"), "--ccache", "2"],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Release ccache must be 0 or 1", result.stderr)
 
     def test_feed_conflicts_preserve_older_video_sdk_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:
