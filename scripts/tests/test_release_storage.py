@@ -38,6 +38,26 @@ class ScratchCleanupTests(unittest.TestCase):
             self.assertTrue(second.exists() and foreign.exists() and archives.exists())
             self.assertTrue((namespace / ("d" * 24)).is_symlink())
 
+    def test_interrupted_native_cache_prune_invalidates_ready_record(self):
+        from release_storage import prune_package_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "package-sdk-cache" / ("a" * 24)
+            group.mkdir(mode=0o700, parents=True)
+            group.parent.chmod(0o700)
+            (group / ".jidu6111-owned").touch()
+            ready = group / "ready.json"
+            ready.write_text("fingerprint")
+            (group / "openwrt").mkdir()
+            self.assertEqual(prune_package_cache(root), [("a" * 24, group)])
+            self.assertTrue(ready.is_file())
+            with patch("release_storage.remove_workspace", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    prune_package_cache(root, group="a" * 24, apply=True)
+            self.assertFalse(ready.exists())
+            self.assertTrue((group / "openwrt").is_dir())
+            self.assertTrue((group / ".jidu6111-owned").is_file())
+
     def test_refuses_to_clean_a_shared_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

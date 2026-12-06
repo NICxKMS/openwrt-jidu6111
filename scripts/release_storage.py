@@ -155,6 +155,12 @@ def prune_package_cache(root, *, apply=False, group=""):
                                 continue
                             fcntl.flock(child, fcntl.LOCK_EX | fcntl.LOCK_NB)
                             if apply:
+                                # An interrupted deletion must not leave a
+                                # partially removed SDK eligible for warm reuse.
+                                try:
+                                    os.unlink("ready.json", dir_fd=child)
+                                except FileNotFoundError:
+                                    pass
                                 remove_workspace(fd, name, child)
                             candidates.append((identifier, parent / name))
                         except (FileNotFoundError, BlockingIOError):

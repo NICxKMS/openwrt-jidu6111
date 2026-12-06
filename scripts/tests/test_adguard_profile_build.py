@@ -34,6 +34,7 @@ class ProfileBuildTests(unittest.TestCase):
                 return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
             self.assertEqual(inventory(first), inventory(second))
             self.assertFalse((first / "README.md").exists())
+            self.assertEqual((first / "Makefile").read_text(), "PKG_NAME:=adguardhome")
             self.assertEqual((first / "files/README.md").read_text(), "native fixture payload")
             self.assertEqual((first / "engine-profile").read_text(), "optimized\n")
 

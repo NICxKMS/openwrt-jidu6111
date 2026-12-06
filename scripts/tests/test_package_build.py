@@ -73,6 +73,26 @@ class PackageBuildTests(unittest.TestCase):
                     raise RuntimeError("fixture failure")
             self.assertFalse(cache.exists())
 
+    def test_failed_native_cache_retains_diagnostics_only_on_request(self):
+        from package_build import reusable_profile_workspace
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            with patch.dict(os.environ, {"KEEP_FAILED": "1"}):
+                with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                    with reusable_profile_workspace(root, staging, "fingerprint", reuse=True) as native:
+                        (native / "openwrt").mkdir()
+                        (native / "openwrt/private-key.pem").symlink_to(root / "external.pem")
+                        (native / "compiled.o").write_text("diagnostic")
+                        raise RuntimeError("fixture failure")
+            self.assertFalse(native.exists())
+            failed = staging / "failed-native"
+            self.assertTrue((failed / "compiled.o").is_file())
+            self.assertFalse((failed / "ready.json").exists())
+            self.assertFalse((failed / "openwrt/private-key.pem").is_symlink())
+
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_native_cache_group_ignores_signing_and_adguard_profile_only(self, command):
         from package_build import native_cache_group

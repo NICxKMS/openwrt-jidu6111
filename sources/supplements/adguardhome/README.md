@@ -133,13 +133,8 @@ and fresh qualification.
 
 ### Build both profiles
 
-From the firmware repository, create separate recipe snapshots in a private
-directory using the same pinned firmware SDK:
-
-```sh
-python3 -B scripts/materialize-adguardhome.py optimized /private/agh-optimized
-python3 -B scripts/materialize-adguardhome.py experimental /private/agh-experimental
-```
+From the firmware repository, qualify and materialize both engine recipes
+together in a new private output directory using the matching SDK.
 
 For test-only qualification, build both profiles together:
 
@@ -178,7 +173,12 @@ groups cannot be accepted as ready. Use `make storage-report` to inspect
 retained caches. Preview with `make prune-package-cache` and remove a
 specific inactive group with `make prune-package-cache CACHE_GROUP=<id> APPLY=1`. Preserve exact SDK archives and qualified output feeds.
 
-For separately authorized signed builds, the native builder accepts
+For separately authorized signed builds, use the **same** qualified recipe
+snapshots (`/private/new-agh-qualification/recipe-optimized` and
+`recipe-experimental`). Verify their full tree digests, builder digest and
+SDK identity against both qualification receipts before signing. Do not
+materialize different snapshots or reuse old qualification receipts after
+a build-input change. The native builder accepts
 `--next-profile RECIPE OUTPUT` alongside the first `--recipe` and `--output`
 and optional `--go-bootstrap`, retaining the same independent feed verification.
 Use the existing team build lock when other agents are active.
@@ -259,3 +259,8 @@ cache). Native policy and query logging remain unaffected.
 Qualification is distinct from deployment: use test keys for isolated
 build qualification, existing signatures for read-only recovery checks,
 and a separately authorized trusted signing and live migration step.
+
+The post-upgrade installer checks each retained TCP/UDP DNS binding. A matching
+negative NXDOMAIN response (including an intentional filtering rule) counts
+as a responding resolver; transport errors and SERVFAIL do not. This is a
+liveness check, not a proof of unrestricted upstream resolution.

@@ -494,7 +494,15 @@ def reusable_profile_workspace(root, staging, fingerprint, *, reuse, directory="
     try:
         yield folder
     except BaseException:
-        shutil.rmtree(folder)
+        if os.environ.get("KEEP_FAILED") == "1":
+            key_link = folder / "openwrt/private-key.pem"
+            if key_link.is_symlink():
+                key_link.unlink()
+            # Move failed state out of the reusable cache namespace. The
+            # outer package workspace retains it for explicit diagnostics.
+            folder.rename(staging / "failed-native")
+        else:
+            shutil.rmtree(folder)
         raise
     else:
         key_link = folder / "openwrt/private-key.pem"

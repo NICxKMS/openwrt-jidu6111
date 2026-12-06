@@ -119,11 +119,19 @@ def dns_probe(remote, binding, *, timeout):
         server = f"[{addr}]:{port}" if ":" in addr else f"{addr}:{port}"
         result = remote(["nslookup", "-type=a", "example.org", server], capture=True,
                         check=False, timeout=timeout)
-        return result.returncode == 0
+        if result.returncode == 0:
+            return True
+        # BusyBox reports a valid NXDOMAIN as exit status 1. A filtering
+        # resolver may deliberately return it; do not confuse that with
+        # transport failure, timeout or SERVFAIL.
+        output = (result.stdout or "") + "\n" + (result.stderr or "")
+        return result.returncode == 1 and bool(re.search(
+            r"^\*\* server can't find example\.org: NXDOMAIN\s*$", output, re.MULTILINE))
 
     # One ordinary TCP DNS A query, using the router's existing BusyBox nc
     # and hexdump. Bound the response; check the complete framed DNS reply,
-    # matching ID, response bit, success code and non-empty answer.
+    # matching ID, response bit and question. Positive and intentional
+    # negative answers both establish that the resolver is responding.
     script = r"""printf '\000\035\022\064\001\000\000\001\000\000\000\000\000\000\007example\003org\000\000\001\000\001' |
         timeout 3 nc "$1" "$2" | head -c 4098 | hexdump -v -e '1/1 "%02x"'"""
     result = remote(["sh", "-c", script, "dns-probe", addr, str(port)],
@@ -134,11 +142,14 @@ def dns_probe(remote, binding, *, timeout):
         response = bytes.fromhex(result.stdout)
     except ValueError:
         return False
-    return (len(response) >= 47 and int.from_bytes(response[:2], "big") == len(response) - 2
+    if not (len(response) >= 31 and int.from_bytes(response[:2], "big") == len(response) - 2
             and response[2:4] == b"\x12\x34" and response[4] & 0xFA == 0x80
-            and response[5] & 0x0F == 0 and response[6:8] == b"\x00\x01"
-            and int.from_bytes(response[8:10], "big") > 0
-            and response[14:31] == b"\x07example\x03org\x00\x00\x01\x00\x01")
+            and response[6:8] == b"\x00\x01"
+            and response[14:31] == b"\x07example\x03org\x00\x00\x01\x00\x01"):
+        return False
+    rcode = response[5] & 0x0F
+    answers = int.from_bytes(response[8:10], "big")
+    return rcode in (0, 3) and (answers == 0 or len(response) >= 47)
 
 
 def adguard_health(remote, before):

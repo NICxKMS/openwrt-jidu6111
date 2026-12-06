@@ -101,6 +101,39 @@ class LocalBuilderTests(unittest.TestCase):
                 stream.write("CONFIG_PACKAGE_foo=m\n")
             self.assertNotEqual(cache(paths[0]), cache(paths[1]))
 
+    def test_local_go_cache_allows_saved_stash_without_relaxing_release_seal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = root / "openwrt"
+            tree.mkdir()
+            downloads = root / "downloads"
+            downloads.mkdir()
+            (tree / "package/feeds").mkdir(parents=True)
+            (tree / "feeds.conf").touch()
+            (tree / ".config").write_text("CONFIG_USE_APK=y\n")
+            (tree / ".gitignore").write_text("/.config\n")
+            (tree / "Makefile").write_text("initial\n")
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tree, *args], stderr=subprocess.DEVNULL)
+            git("init", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("add", ".")
+            git("commit", "-m", "native fixture")
+            def cache():
+                return subprocess.check_output(["bash", SCRIPTS / "go-cache.sh", tree, downloads], text=True).strip()
+            initial = cache()
+            (tree / "Makefile").write_text("stashed change\n")
+            git("stash", "push", "-m", "preserve fixture")
+            self.assertEqual(cache(), initial)
+            strict = subprocess.run(["bash", SCRIPTS / "prepare-feeds.sh", "--snapshot", tree],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(strict.returncode, 0)
+            self.assertIn("Preserve stashed changes", strict.stderr)
+            self.assertIn(b"preserve fixture", git("stash", "list"))
+            (tree / "Makefile").write_text("active edit\n")
+            self.assertNotEqual(cache(), initial)
+
     def test_release_and_sdk_build_verbosity_is_opt_in(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

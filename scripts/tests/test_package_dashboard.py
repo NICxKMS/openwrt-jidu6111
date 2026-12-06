@@ -302,6 +302,21 @@ class PackageDashboardTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, "")
         self.assertTrue(dns_probe(udp, ("udp", "::1", 5353), timeout=3))
 
+    def test_dns_probe_accepts_matching_negative_answers_but_not_failures(self):
+        question = "076578616d706c65036f72670000010001"
+        for flags, expected in (("8183", True), ("8180", True), ("8182", False), ("8185", False)):
+            response = "001d1234" + flags + "0001000000000000" + question
+            self.assertEqual(dns_probe(lambda *a, **k: subprocess.CompletedProcess(a, 0, response),
+                                       ("tcp", "127.0.0.1", 53), timeout=3), expected)
+        for output, code, expected in (
+                ("** server can't find example.org: NXDOMAIN", 1, True),
+                ("** server can't find example.org: SERVFAIL", 1, False),
+                ("** server can't find another.example: NXDOMAIN", 1, False),
+                ("connection timed out", 1, False),
+                ("** server can't find example.org: NXDOMAIN", 124, False)):
+            self.assertEqual(dns_probe(lambda *a, **k: subprocess.CompletedProcess(a, code, output, ""),
+                                       ("udp", "127.0.0.1", 53), timeout=3), expected)
+
     def test_adguard_runtime_failure_is_not_package_success(self):
         old, new = "1.0.1x-r2", "1.0.1x-r3"
         self.installed["adguardhome"] = {"version": old}

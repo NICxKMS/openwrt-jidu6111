@@ -9,7 +9,7 @@ downloads=$(realpath -e -- "${2:?Download cache required}")
 # checkouts compute the same seal, including any actual downstream edits.
 prepared=${3:-}
 if [[ -z $prepared ]]; then
-    prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot "$tree")
+    prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot-local "$tree")
 fi
 [[ $prepared =~ ^[a-f0-9]{64}$ ]] || {
     echo 'Cannot identify the native Go cache source inputs.' >&2

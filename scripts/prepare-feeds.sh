@@ -2,14 +2,15 @@
 set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-if [[ ${1:-} == --snapshot ]]; then
+if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
+    snapshot_mode=$1
     # Ignore generated files but capture downstream patches, recipe edits and untracked source.
     cd "${2:?Select a prepared OpenWrt tree}"
     shopt -s nullglob
     {
         for tree in . feeds/*/.git; do
             tree=${tree%/.git}
-            if git -C "$tree" show-ref --verify --quiet refs/stash; then
+            if [[ $snapshot_mode == --snapshot ]] && git -C "$tree" show-ref --verify --quiet refs/stash; then
                 echo "Preserve stashed changes in $tree before sealing the workspace." >&2
                 exit 1
             fi
