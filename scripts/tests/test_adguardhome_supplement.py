@@ -27,7 +27,8 @@ class AdGuardServiceTests(unittest.TestCase):
     def run_init(self, workdir, memlimit=512, cache=''):
         # Override the OpenWrt service API and the privileged path/ownership
         # probes in a private shell. No actual jail, chown, or procd calls.
-        script = f'. {shlex.quote(str(self.init))}\n' + r'''
+        script = f'extra_command() {{ :; }}\n. {shlex.quote(str(self.init))}\n' + r'''
+logger() { :; }
 config_load() { :; }
 uci_validate_section() {
     config_file="$FIXTURE_CONFIG/adguardhome.yaml"
@@ -101,6 +102,112 @@ start_service
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f'append env GOMEMLIMIT={value}MiB\n', result.stdout)
 
+    def test_real_directory_validation_and_narrow_mode_repair(self):
+        # Exercise real mkdir/stat/chmod on private filesystem fixtures.
+        # Only parent identity and filesystem type are simulated.
+        parent = self.root / 'lib'
+        parent.mkdir()
+        leaf = parent / 'adguardhome'
+        target = self.root / 'unrelated'
+        target.mkdir(mode=0o755)
+        target.chmod(0o755)
+        script = self.root / 'mode-init'
+        script.write_text(self.init.read_text().replace('/tmp/lib/adguardhome', str(leaf)))
+        runner = r"""
+extra_command() { :; }
+logger() { :; }
+. "$FIXTURE_SCRIPT"
+stat() {
+    if [ "$1" = -f ]; then printf 'tmpfs\n'; return; fi
+    if [ "$3" = "$FIXTURE_PARENT" ]; then
+        case "$2" in '%u:%g:%a') printf '0:0:755\n';; '%u:%a') printf '0:755\n';; esac
+        return
+    fi
+    command stat "$@"
+}
+chown() { [ "$1" = "$(id -u):$(id -g)" ]; }
+safe_owned_dir "$FIXTURE_LEAF" "$(id -u)" "$(id -g)" "$FIXTURE_REPAIR"
+"""
+        def check(repair, path=leaf):
+            return subprocess.run(['sh', '-c', runner], capture_output=True, text=True,
+                                  env={**os.environ, 'FIXTURE_SCRIPT': str(script),
+                                       'FIXTURE_PARENT': str(parent), 'FIXTURE_LEAF': str(path),
+                                       'FIXTURE_REPAIR': repair}, timeout=5)
+        self.assertEqual(check('default-ram').returncode, 0)
+        self.assertEqual(leaf.stat().st_mode & 0o777, 0o700)
+        leaf.chmod(0o755)
+        self.assertNotEqual(check('').returncode, 0)
+        self.assertEqual(leaf.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(check('default-ram').returncode, 0)
+        self.assertEqual(leaf.stat().st_mode & 0o777, 0o700)
+        leaf.chmod(0o777)
+        result = check('default-ram')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(leaf), result.stderr)
+        self.assertEqual(leaf.stat().st_mode & 0o777, 0o777)
+        self.assertNotEqual(check('default-ram', target).returncode, 0)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+        leaf.rmdir()
+        leaf.symlink_to(target, target_is_directory=True)
+        self.assertNotEqual(check('default-ram').returncode, 0)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+
+    def test_preparation_failure_is_not_successful_registration(self):
+        result = subprocess.run(['sh', '-c',
+            'extra_command() { :; }; logger() { :; }; . "$1"; '
+            'prepare_service() { return 7; }; start_service; service_started',
+            'fixture', str(self.init)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 7)
+        self.assertIn('Service preparation failed', result.stderr)
+
+    def test_status_checks_daemon_not_helper(self):
+        result = subprocess.run(['sh', '-c',
+            'extra_command() { :; }; . "$1"; '
+            '_procd_status() { printf "%s %s\\n" "$1" "$2"; return 4; }; status_service',
+            'fixture', str(self.init)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 4)
+        self.assertEqual(result.stdout.strip(), 'adguardhome adguardhome')
+
+    def test_recovery_events_never_restart_healthy_or_stopped_service(self):
+        script = r"""
+extra_command() { :; }
+. "$FIXTURE_INIT"
+procd_lock() { printf 'locked\n'; }
+uci_validate_section() {
+    [ "$*" = 'adguardhome adguardhome config enabled:bool:0' ] || return 1
+    case "$FIXTURE_ENABLED" in
+        1|true|on|yes|enabled) enabled=1 ;;
+        0|false|off|no|disabled|'') enabled=0 ;;
+        *) return 1 ;;
+    esac
+}
+enabled() { [ "$FIXTURE_BOOT" = 1 ]; }
+status_service() { return "$FIXTURE_STATUS"; }
+stop() { printf 'stop\n'; }
+start() { printf 'start\n'; }
+recover
+"""
+        for status, enabled, boot, expected in (
+            (0, '1', '1', 'locked'),
+            (3, '1', '1', 'locked'),
+            (4, '1', '1', 'locked\nstop\nstart'),
+            (5, '1', '1', 'locked\nstop\nstart'),
+            (4, 'true', '1', 'locked\nstop\nstart'),
+            (4, 'on', '1', 'locked\nstop\nstart'),
+            (4, 'yes', '1', 'locked\nstop\nstart'),
+            (4, 'enabled', '1', 'locked\nstop\nstart'),
+            (4, 'false', '1', 'locked'),
+            (4, 'invalid', '1', 'locked'),
+            (4, '0', '1', 'locked'),
+            (4, '1', '0', 'locked'),
+        ):
+            result = subprocess.run(['sh', '-c', script], capture_output=True, text=True,
+                                    env={**os.environ, 'FIXTURE_INIT': str(self.init),
+                                         'FIXTURE_ENABLED': enabled, 'FIXTURE_BOOT': boot,
+                                         'FIXTURE_STATUS': str(status)}, timeout=5)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.strip(), expected)
+
     def test_snapshot_producer_refuses_symlink_directory(self):
         target = self.root / 'target'
         target.mkdir()
@@ -163,7 +270,7 @@ sleep() { return 1; }
         for mounts, accepted in candidates:
             with self.subTest(mounts=mounts):
                 mountinfo.write_text(root + mounts)
-                result = subprocess.run(['sh', '-c', '. "$1"; external_cache_mounted /mnt/cache/adguardhome-filters',
+                result = subprocess.run(['sh', '-c', 'extra_command() { :; }; . "$1"; external_cache_mounted /mnt/cache/adguardhome-filters',
                                          'fixture', str(copy)], capture_output=True, timeout=5)
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 

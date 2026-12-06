@@ -72,6 +72,8 @@ make package PACKAGE=luci-app-adguardhome CHANNEL=development \
   SIGNING_KEY=/private/firmware.pem OUTPUT=/linux/path/adguard-apks
 ```
 
+The example above builds the stock feed LuCI app. For the maintained AdGuard Home settings app, use the pinned recipe materialization and exact-base instructions in [supplements.md](supplements.md).
+
 Use `CHANNEL=stable` for the production build or `CHANNEL=development` for the candidate. Optionally specify `TAG` alongside the required `CHANNEL` to select an exact managed release. `RECIPE=/absolute/path/to/package` supplies a trusted new or updated OpenWrt recipe. Assign changed installable package bytes a new version or release; custom LuCI recipes need an explicit package version. Isolated test-key qualification is not an installable artifact. Prepare required supplements before installing the target firmware.
 
 If a trusted external package also needs a recipe absent from the pinned feeds, use the same SDK builder directly with repeatable `--dependency-recipe NAME=PATH`. Both recipes are copied into the private disposable workspace, and only the requested package and its required new APKs are emitted. Entirely new local recipes use native package metadata regeneration without a redundant feed refresh. Replacing a previously indexed recipe still refreshes the feed indexes. For example, after reviewing and pinning an upstream controller and its companion recipe:
@@ -95,6 +97,28 @@ Install a supplemental feed alongside the canonical feed:
 python3 scripts/install-packages.py --router 192.168.50.1 \
   --supplement /linux/path/adguard-apks
 ```
+
+Matching supplemental builds use reusable native SDK groups, including
+test-key qualification and the authorized release-key build. A signer
+change invalidates packaged outputs, not compiled objects; native Make
+recreates the signed APKs and the usual feed checks run again. The two
+AdGuard Home profiles share one SDK, with separate retained build trees.
+Packages using the same pinned SDK recipe graph share its native workspace.
+Switching the selected package discards its previous packaged outputs, not
+compiled state. Different external recipe/dependency graphs stay isolated.
+Base-package upgrades
+continue to use isolated workspaces.
+
+The Go module and compilation caches survive disposable workspaces. Immutable
+release manifests, build information and canonical feed archives are reused
+only after matching the current GitHub asset size and SHA-256 digest.
+Use the same build root for retained native SDK objects; different build roots still share the default account-wide download cache. Use the same optional
+`JIDU6111_GO_BOOTSTRAP` for matching builds. See the
+[AdGuard Home build guide](../sources/supplements/adguardhome/README.md)
+for the paired build command. Inspect retained groups with
+`make storage-report`. Use `make prune-package-cache` for a size and ID
+preview, then `make prune-package-cache CACHE_GROUP=<id> APPLY=1` to remove
+one inactive group. This leaves exact SDK archives, feeds and downloads intact.
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
@@ -162,3 +186,34 @@ The canonical feed and supplemental receipts bind to the exact build. Kernel mod
 For independently signed feeds, authenticate the publisher's public PEM and exact fingerprint through a trusted channel before adding it to `/etc/apk/keys/`. APK trust grants the signing publisher system-wide package authority. Restrict repository selection and verify signatures. For key rotation, establish trust in the replacement key before distributing packages; keep the recovery feed and public key required for authorized recovery. If a key is compromised, remove its trust and recover from verified artifacts.
 
 References: [OpenWrt SDK](https://openwrt.org/docs/guide-developer/toolchain/start), [APK security model](https://github.com/alpinelinux/apk-tools/blob/master/SECURITY.md).
+
+
+### Native supplemental workspace reuse
+
+Keep the account-wide downloads and exact SDK archives. The native cache
+compatibility epoch is independent of the complete builder SHA-256 recorded
+in each receipt; advance the epoch when native preparation, compiler inputs
+or build semantics become incompatible. Existing exact SDK, host tools,
+bootstrap, recipe, download and provenance checks still apply.
+
+For the paired AdGuard profiles only, a verified application-patch or
+numeric APK release update may reuse the existing native workspace at its
+original absolute path. Native Make cleans both previous application
+profiles and builds the replacement; the unchanged dependency graph,
+toolchain, host Go compiler and native Go caches stay available. Changes
+to source pins, recipe build commands, dependencies, module patches or
+other inputs require an isolated group. Readiness is removed before
+transition and restored only after successful native verification. Keep
+signed rollback packages; do not preserve a full SDK extraction for every
+obsolete application revision. After a verified, normally signed newer
+single-application override succeeds, the builder retires older generated
+cache groups for that same package, exact SDK and host inputs. Both AdGuard
+profiles must have succeeded before retirement. Equal/newer revisions,
+other SDKs, other dependency override graphs, qualification builds, active
+or unrecognized groups and signed feeds are preserved. Set
+`KEEP_SUPERSEDED=1` to retain older generated groups for investigation.
+
+Eight jobs remain the default for paired builds. The explicit four-job
+fallback requires a failed native compile and an observed Linux OOM-kill
+counter increase. Lock, disk and ordinary deterministic errors are not
+automatically retried; rerun with four jobs explicitly if needed.

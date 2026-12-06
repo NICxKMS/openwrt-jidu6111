@@ -11,3 +11,4 @@ sources/openwrt/package/kernel/mac80211/patches/ath11k/959-wifi-ath11k-spread-th
 # Supplemental unified-diff context is not source indentation.
 sources/supplements/adguardhome/patches/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
 sources/supplements/adguardhome/dependency-patches/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
+sources/supplements/luci-adguardhome/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof

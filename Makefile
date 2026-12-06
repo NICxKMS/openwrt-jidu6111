@@ -3,6 +3,9 @@
 
 JOBS ?= 8
 CCACHE ?= 1
+OPTIONAL_PACKAGES ?= 1
+# Native release caching qualified against independent uncached and warm builds.
+RELEASE_CCACHE ?= 1
 # Show native warnings without retaining verbose per-package logs.
 V ?= w
 # Prefer native incremental compilation; avoid duplicating both root filesystems by default.
@@ -11,8 +14,8 @@ STATE_DIR := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)
 JIDU6111_CCACHE_DIR ?= $(STATE_DIR)/jidu6111/ccache
 export JIDU6111_CCACHE_DIR
 JIDU6111_BUILD_ROOT ?= $(STATE_DIR)/jidu6111/builds
-JIDU6111_DOWNLOAD_CACHE ?= $(JIDU6111_BUILD_ROOT)/downloads
-override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(JIDU6111_DOWNLOAD_CACHE))')
+JIDU6111_DOWNLOAD_CACHE ?= $(STATE_DIR)/jidu6111/builds/downloads
+override JIDU6111_DOWNLOAD_CACHE := $(shell realpath -m -- '$(subst ','"'"',$(or $(JIDU6111_DOWNLOAD_CACHE),$(STATE_DIR)/jidu6111/builds/downloads))')
 ifneq ($(.SHELLSTATUS),0)
 $(error Cannot resolve the download cache path)
 endif
@@ -20,12 +23,15 @@ export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
 # Mutating operations on the local checkout serialize on its directory inode.
 LOCAL_LOCK := flock -n .
 DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
+# Refuse an existing permissive cache instead of silently changing its mode.
+PREPARE_DOWNLOAD_CACHE = (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)" && test "$$(stat -c %u -- "$(JIDU6111_DOWNLOAD_CACHE)")" = "$$(id -u)" && test "$$(stat -c %a -- "$(JIDU6111_DOWNLOAD_CACHE)")" = 700) || { echo 'Shared download cache must be private and owned by your account (chmod 700).' >&2; exit 1; }
 SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --
 
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
 COMMIT ?= $(shell git rev-parse HEAD)
 export JIDU6111_RADIO := $(BUILD_RADIO)
 configure local-configure: export JIDU6111_CCACHE := $(CCACHE)
+configure local-configure: export JIDU6111_OPTIONAL_PACKAGES := $(OPTIONAL_PACKAGES)
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
@@ -36,6 +42,7 @@ help:
 	  'make host-deps       Install Ubuntu/Debian build dependencies' \
 	  'make source feeds    Prepare pinned OpenWrt and package sources' \
 	  'make configure       Configure both radio variants. BUILD_RADIO=dual-band or wcss-off selects one.' \
+	  '                     OPTIONAL_PACKAGES=0 skips explicit feed-only selections for local firmware checks.' \
 	  '                     Local ccache is enabled by default; use CCACHE=0 to disable it.' \
 	  '                     Builds show warnings by default; add V=s only for verbose diagnostics.' \
 	  'make menuconfig      Customize this local build' \
@@ -52,6 +59,7 @@ help:
 	  'make test-release    Run firmware and release tests' \
 	  'make patch-report    Verify pins and report downstream patches' \
 	  'make clean-local     Explicitly clean local target outputs; FULL=1 also removes tools/toolchain.' \
+	  'make prune-package-cache  Preview generated SDK caches; CACHE_GROUP=<id> APPLY=1 removes just that group.' \
 	  'make prune-sdk      Preview removal of retired Development SDKs; APPLY=1 confirms.' \
 	  'make storage-report  Report build storage. REMOTE=1 includes GitHub.' \
 	  'make cleanup         Preview cleanup. PRIMARY=1 includes the sealed release workspace. APPLY=1 removes listed workspaces.'
@@ -101,7 +109,7 @@ download:
 	+$(LOCAL_LOCK) $(MAKE) --no-print-directory local-download
 
 local-download: local-check
-	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	@$(PREPARE_DOWNLOAD_CACHE)
 	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" download
 
 build:
@@ -109,9 +117,9 @@ build:
 
 local-build: local-check
 	@bash scripts/local-space.sh openwrt
-	@umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"
+	@$(PREPARE_DOWNLOAD_CACHE)
 	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json
-	+$(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
+	+go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)"); test -n "$$go_cache" && $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" GO_BUILD_CACHE_DIR="$$go_cache" JIDU6111_NO_ROOTFS_CACHE=$(if $(filter 1,$(ROOTFS_CACHE)),,1)
 
 package: export OPENWRT_PACKAGE_NAME = $(PACKAGE)
 ifdef CHANNEL
@@ -138,9 +146,11 @@ local-package: local-check
 	  if ! printf '%s\n' "$$recipe" | grep -Eq '^package/([A-Za-z0-9_.+-]+/)+Makefile$$' || [ ! -f "openwrt/$$recipe" ]; then \
 	    printf 'No unique recipe for %s. Refresh the package metadata with make menuconfig.\n' "$$name" >&2; exit 2; \
 	  fi; \
-	  (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)"); \
+	  $(PREPARE_DOWNLOAD_CACHE); \
 	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) python3 -B scripts/prebuilt.py openwrt "$(JIDU6111_DOWNLOAD_CACHE)" sources/prebuilt.json; \
-	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" "$${recipe%/Makefile}/compile"
+	  go_cache=$$(bash scripts/go-cache.sh openwrt "$(JIDU6111_DOWNLOAD_CACHE)") || exit 1; \
+	  test -n "$$go_cache" || exit 1; \
+	  $(DOWNLOAD_LOCK) $(SPACE_GUARD) $(MAKE) -C openwrt -j$(JOBS) V="$(V)" DL_DIR="$(JIDU6111_DOWNLOAD_CACHE)" GO_BUILD_CACHE_DIR="$$go_cache" "$${recipe%/Makefile}/compile"
 endif
 
 package-index:
@@ -172,7 +182,7 @@ export JIDU_OP_NOTES := $(NOTES)
 
 build-firmware:
 	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
-	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)"
+	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)"
 
 .PHONY: install-packages
 ADGUARD_PROFILE ?= auto
@@ -194,6 +204,11 @@ promote:
 
 cleanup:
 	@python3 -B scripts/release_storage.py cleanup $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(PRIMARY)),--primary)
+
+.PHONY: prune-package-cache
+prune-package-cache: export JIDU_CACHE_GROUP = $(CACHE_GROUP)
+prune-package-cache:
+	@python3 -B scripts/release_storage.py prune-package-cache --cache-group "$$JIDU_CACHE_GROUP" $(if $(filter 1,$(APPLY)),--apply)
 
 prune-sdk:
 	@python3 -B scripts/package_build.py prune-retired $(if $(filter 1,$(APPLY)),--apply)

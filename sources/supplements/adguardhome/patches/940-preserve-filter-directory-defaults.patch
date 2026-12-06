@@ -1,6 +1,8 @@
+diff --git a/internal/filtering/filter.go b/internal/filtering/filter.go
+index 9c7ff38..436f657 100644
 --- a/internal/filtering/filter.go
 +++ b/internal/filtering/filter.go
-@@ -52,8 +52,16 @@
+@@ -52,8 +52,43 @@ func (w *boundedFilterWriter) Write(b []byte) (n int, err error) {
  // prepareFilterDirectory creates only a missing link as the unprivileged
  // service user. The init script validates and mounts the opt-in cache.
  func prepareFilterDirectory(dataDir, cache string) (err error) {
@@ -16,12 +18,41 @@
 +		if err = os.MkdirAll(dataDir, aghos.DefaultPermDir); err != nil {
 +			return err
 +		}
++		// Only the dedicated data leaf of a real work directory is
++		// eligible for legacy permission repair.  Run as the service
++		// user, never recursively or as root through the init script.
++		if filepath.IsAbs(dataDir) && filepath.Base(dataDir) == "data" {
++			info, statErr := os.Lstat(dataDir)
++			if statErr != nil || !info.IsDir() {
++				return fmt.Errorf("invalid filter data directory: %s", dataDir)
++			}
++			switch info.Mode().Perm() {
++			case aghos.DefaultPermDir:
++			case 0755, 0750:
++				dir, openErr := os.Open(dataDir)
++				if openErr != nil {
++					return openErr
++				}
++				defer func() { err = errors.WithDeferred(err, dir.Close()) }()
++				actual, statErr := dir.Stat()
++				if statErr != nil || !os.SameFile(info, actual) {
++					return fmt.Errorf("filter data directory changed: %s", dataDir)
++				}
++				if err = dir.Chmod(aghos.DefaultPermDir); err != nil {
++					return err
++				}
++			default:
++				return fmt.Errorf("unexpected filter data directory mode: %s", dataDir)
++			}
++		}
  	}
  	dest := filepath.Join(dataDir, filterDir)
  	info, err := os.Lstat(dest)
+diff --git a/internal/filtering/filter_staging_internal_test.go b/internal/filtering/filter_staging_internal_test.go
+index 8b852b1..a33bd7f 100644
 --- a/internal/filtering/filter_staging_internal_test.go
 +++ b/internal/filtering/filter_staging_internal_test.go
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ package filtering
  
  import (
  	"bytes"
@@ -29,7 +60,7 @@
  	"github.com/stretchr/testify/require"
  	"net/http"
  	"net/http/httptest"
-@@ -128,6 +129,15 @@
+@@ -168,6 +169,15 @@ func TestFilterStage_RejectsBusyAndUnexpectedObjects(t *testing.T) {
  }
  
  func TestDNSFilter_StageCleanupFailure(t *testing.T) {
@@ -45,7 +76,7 @@
  	d := newDNSFilter(t)
  	body := "||example.org^\n"
  	blockCleanup := false
-@@ -157,7 +167,9 @@
+@@ -197,7 +207,9 @@ func TestDNSFilter_StageCleanupFailure(t *testing.T) {
  	dest := flt.Path(d.conf.DataDir)
  	original, err := os.ReadFile(dest)
  	require.NoError(t, err)
@@ -56,12 +87,10 @@
  	blockCleanup = true
  	changed, err = d.update(flt)
  	require.Error(t, err)
-@@ -166,6 +178,19 @@
- 	got, err := os.ReadFile(dest)
- 	require.NoError(t, err)
+@@ -208,6 +220,35 @@ func TestDNSFilter_StageCleanupFailure(t *testing.T) {
  	require.Equal(t, original, got)
-+}
-+
+ }
+ 
 +func TestPrepareFilterDirectory_EmptyDataDir(t *testing.T) {
 +	t.Chdir(t.TempDir())
 +	cache := t.TempDir()
@@ -73,6 +102,24 @@
 +	info, err := os.Lstat(filterDir)
 +	require.NoError(t, err)
 +	require.True(t, info.IsDir())
- }
- 
++}
++
++func TestPrepareFilterDirectory_LegacyDataMode(t *testing.T) {
++	work := filepath.Join(t.TempDir(), "data")
++	require.NoError(t, os.Mkdir(work, 0755))
++	require.NoError(t, os.Chmod(work, 0755))
++	require.NoError(t, prepareFilterDirectory(work, ""))
++	info, err := os.Stat(work)
++	require.NoError(t, err)
++	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
++	target := t.TempDir()
++	link := filepath.Join(t.TempDir(), "data")
++	require.NoError(t, os.Symlink(target, link))
++	require.Error(t, prepareFilterDirectory(link, ""))
++	require.NoError(t, os.Chmod(work, 0777))
++	require.Error(t, prepareFilterDirectory(work, ""))
++}
++
  func TestPrepareFilterDirectory(t *testing.T) {
+ 	work := filepath.Join(t.TempDir(), "data")
+ 	cache := t.TempDir()

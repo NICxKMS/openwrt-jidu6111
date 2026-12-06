@@ -163,6 +163,7 @@ This applies to the maintained supplemental recipe, not every upstream AdGuard H
 ```sh
 uci set adguardhome.config.enabled='1'
 uci commit adguardhome
+/etc/init.d/adguardhome enable
 /etc/init.d/adguardhome start
 ```
 

@@ -9,10 +9,10 @@ PKG_VERSION:=1.0.1
 AGH_ENGINE_PROFILE:=$(strip $(shell cat "$(AGH_RECIPE_DIR)/engine-profile"))
 ifeq ($(AGH_ENGINE_PROFILE),optimized)
   AGH_VERSION_SUFFIX:=o
-  PKG_RELEASE:=2
+  PKG_RELEASE:=6
 else ifeq ($(AGH_ENGINE_PROFILE),experimental)
   AGH_VERSION_SUFFIX:=x
-  PKG_RELEASE:=2
+  PKG_RELEASE:=6
 else
   $(error Invalid AdGuard Home engine-profile)
 endif
@@ -23,7 +23,7 @@ AGH_PACKAGE_VERSION:=$(PKG_VERSION)$(AGH_VERSION_SUFFIX)-r$(PKG_RELEASE)
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/AdguardTeam/AdGuardHome/tar.gz/v$(PKG_VERSION)?
 PKG_HASH:=4ebc7855bef72880b2aeb0fd0334dc9453160315e2703d218a2f9734986013aa
-PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-$(PKG_VERSION)
+PKG_BUILD_DIR:=$(BUILD_DIR)/adguardhome-$(AGH_ENGINE_PROFILE)/AdGuardHome-$(PKG_VERSION)
 
 FRONTEND_DEST:=$(PKG_NAME)-frontend-$(PKG_VERSION).tar.gz
 FRONTEND_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)/
@@ -52,6 +52,14 @@ GO_PKG_LDFLAGS_X:=$(AGH_VERSION_PKG).channel=release \
 
 include $(INCLUDE_DIR)/package.mk
 include ../../lang/golang/golang-package.mk
+
+# Sealed reusable SDKs validate recipe contents before each invocation.
+# Use OpenWrt's own content hash there so switching the profile marker
+# back to its previous value selects its existing prepared build tree.
+# Editable local builds retain native timestamp-based autorebuild.
+ifeq ($(CONFIG_AUTOREBUILD)$(CONFIG_AUTOREMOVE),)
+  PKG_FILES_MD5 = $(eval PKG_FILES_MD5:=$(shell $(call find_md5_reproducible,${CURDIR} $(PKG_FILE_DEPENDS),)))$(PKG_FILES_MD5)
+endif
 
 define Package/adguardhome
   VERSION:=$(AGH_PACKAGE_VERSION)

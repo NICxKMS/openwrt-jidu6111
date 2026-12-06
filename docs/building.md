@@ -45,9 +45,12 @@ The single [canonical configuration](../config/jidu6111.diffconfig) selects both
 | `make configure` | Resolve the canonical configuration for both variants |
 | `make configure BUILD_RADIO=dual-band` | Select dual-band only |
 | `make configure BUILD_RADIO=wcss-off` | Select memory-optimized 5 GHz-only firmware |
+| `make configure OPTIONAL_PACKAGES=0` | Local firmware check without explicitly selected feed-only APKs |
 | `make menuconfig` | Customize the local experimental configuration |
 | `make download` | Prefetch source archives |
 | `make build` | Compile the configured tree |
+
+For a local firmware compilation check, use `make configure OPTIONAL_PACKAGES=0` then `make build`. This removes explicit modular feed selections from the configuration seed; native Kconfig still resolves necessary dependencies. It does not change the tracked canonical configuration. Use a suitable existing experimental checkout, not the sealed release workspace. Changing an existing configuration can require native cleanup; do not switch a compatible warm build back and forth solely for testing. Return to the normal configuration with `make configure`. The release builder always uses the canonical package selection and produces its required signed feed. AdGuard and Router Monitor APKs remain independent, on-demand builds.
 
 Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI layers without a container runtime. The importer checks SHA-256, byte size, toolchain source identity and compiler version. Native Make validates preparation stamps. If a pin cannot be verified or the compiler recipes are incompatible, stop and review the pins rather than substituting another compiler.
 
@@ -59,9 +62,9 @@ Host tools and GCC 15.3.0/musl are imported from pinned official OpenWrt OCI lay
 | Native logging | `V=w` (progress and warnings, no verbose compiler commands or per-package logs; explicitly use `V=s` for diagnostics) |
 | Local compiler cache | Enabled by `make configure` (`CCACHE=0` disables) |
 | Compiler cache policy | Content-based compiler identity, compression, 2 GB default limit |
-| Native intermediate retention | AUTOREMOVE enabled |
+| Native intermediate retention | AUTOREMOVE enabled for normal firmware builds; disabled for reusable supplemental SDK groups |
 | Extra rootfs cache | Disabled; `ROOTFS_CACHE=1` opts in |
-| Release compiler cache | Disabled |
+| Release compiler cache | Enabled by default; `RELEASE_CCACHE=0` selects an uncached reference build |
 
 Default paths (relative to `XDG_STATE_HOME`, or `~/.local/state`):
 
@@ -69,15 +72,18 @@ Default paths (relative to `XDG_STATE_HOME`, or `~/.local/state`):
 jidu6111/
   ccache/             Persistent compiler cache
   builds/
-    downloads/        Source archives, official layers and Go modules
+    downloads/        Source archives, official layers, Go modules/actions, verified release assets
     current/          Canonical release workspace
     sdk/              SDK archives by build ID
     recovery/         Verified release recovery assets
     build.*/          Disposable independent builds
-    package.*/        Disposable package workspaces
+    package-sdk-cache/ Reusable native supplemental SDK groups
+    package.*/        Disposable package output/verification workspaces
 ```
 
-The experimental checkout uses its own `openwrt/` tree. Override `JIDU6111_BUILD_ROOT` to choose a release workspace and `JIDU6111_DOWNLOAD_CACHE` for shared downloads. Override `JIDU6111_CCACHE_DIR` for the local compiler cache; use an account-owned simple absolute path outside the checkout and release build root. The cache survives local cleanup and workspace replacement. Download writers are serialized. `JIDU6111_OPENWRT_REFERENCE` can point to a complete OpenWrt checkout to reuse available Git objects when preparing sources.
+Local native feed preparation requires `umask 022`; the sealed firmware launcher sets it automatically after validating its private build root. Conflicting feed recipe links must actually be absent before a prepared source tree can be sealed.
+
+The experimental checkout uses its own `openwrt/` tree. Override `JIDU6111_BUILD_ROOT` to choose a release workspace. The shared download cache defaults to the account-wide `${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds/downloads`, independently of the build root. Override `JIDU6111_DOWNLOAD_CACHE` to retain a previously populated custom cache or choose another shared location. No existing cache is moved automatically. Existing shared download directories must be private and account-owned (mode 0700); inspect and repair legacy permissions explicitly before using them. The builders do not silently change existing directory permissions. Override `JIDU6111_CCACHE_DIR` for the shared native compiler cache; use an account-owned simple absolute path outside the checkout and release build root. The cache survives local cleanup and workspace replacement. Download writers are serialized. `JIDU6111_OPENWRT_REFERENCE` can point to a complete OpenWrt checkout to reuse available Git objects when preparing sources.
 
 Example:
 
@@ -91,7 +97,32 @@ The build-space guard checks free space and available inodes during compilation.
 
 ## Incremental compilation
 
-Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run. Re-run `make configure` after a source refresh.
+Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run.
+
+The managed release builder enables native compiler caching by default.
+Use `RELEASE_CCACHE=0` (or `--ccache 0` on the launcher) for an uncached
+reference. This is a host build setting, not a new firmware configuration: the native OpenWrt compilation invocation selects its
+existing compiler wrappers and the shared cache, while the resolved
+Kconfig, Go cache namespace, SDK reconstruction and firmware identity
+checks remain unchanged. The disk guard also monitors the cache filesystem. Release qualification disables ccache BASEDIR path rewriting: the compiler retains its existing prefix maps, including header paths used by __FILE__. This trades some cross-workspace cache hits for reproducibility. Local development caching remains unchanged.
+Controlled uncached, cold-cache and warm-cache builds at the same absolute
+path matched all 256 APK payloads and both normal kernels. Both radio
+filesystem and recovery comparisons matched except the unique build marker
+and corresponding recovery GNU build ID. A cold cache costs time to populate;
+warm compatible builds benefit from reuse. Historical exact SDK reconstruction
+remains uncached. Do not bypass native input seals or cleanup checks to force reuse of
+an older launcher workspace; use a separate root if compatibility is not
+established. Re-run `make configure` after a source refresh.
+
+The local firmware/package entry points and the sealed firmware builder use
+persistent Go action caches keyed by the prepared source seal, normalized
+resolved configuration and host tool versions. Matching independent
+firmware workspaces therefore reuse compatible Go actions even when their
+output paths differ. Supplemental SDK builds use an exact SDK namespace
+(and isolate explicit dependency overrides). Native release firmware
+workspaces remain bound to their signing identity, because their trust
+key is embedded in the image; the full native tree is not interchangeable
+across firmware signing keys. Release C/C++ compiler caching is enabled by default. Different build roots use the same account-wide download cache by default; if overriding it, use the same explicit path for matching builds.
 
 Incremental reuse depends on the effective source, configuration and retained build state. Compare cold and warm builds separately; record cache state, jobs, wall time, aggregate memory and disk use. GNU time maximum RSS is not aggregate parallel-build memory.
 
@@ -136,6 +167,7 @@ Keep the configuration, source commit, compiler identity, complete error context
 
 | Command | Action |
 | --- | --- |
+| `make prune-package-cache` | Preview generated SDK groups; specify `CACHE_GROUP=<id> APPLY=1` to remove one |
 | `make storage-report` | Show workspaces, downloads, compiler cache and SDKs |
 | `make clean-local` | Remove experimental target outputs; retain source, host tools and compiler cache |
 | `make clean-local FULL=1` | Also remove native host/toolchain build state; retain external compiler cache |
@@ -143,6 +175,8 @@ Keep the configuration, source commit, compiler identity, complete error context
 | `make cleanup APPLY=1` | Remove eligible listed workspaces |
 | `make cleanup PRIMARY=1` | Include canonical workspace in preview |
 | `make prune-sdk` | Preview eligible retired-release SDK removal |
+
+Firmware updates use the existing native source/configuration transition: incompatible target objects are removed using native clean levels, unchanged host tools and compatible inputs are retained, and successful disposable builds remove their generated workspace. Marked abandoned scratch is reaped automatically. Retired SDK archives and recovery copies are not blindly deleted by a successful firmware build: the installed router, Stable, Development and unpublished candidates can require different exact SDK identities. Use the existing retirement and cleanup previews for those cases.
 
 Export needed images and APKs before cleaning. Use `PRIMARY=1 APPLY=1` only after inspecting the preview and preserving needed release assets. Cleanup checks ownership and locks; shared downloads, persistent compiler cache, SDKs and recovery assets are not ordinary scratch. Keep irreplaceable keys and recovery files backed up outside WSL.
 

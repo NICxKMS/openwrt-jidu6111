@@ -19,6 +19,25 @@ class LocalBuilderTests(unittest.TestCase):
         clean_env.start()
         self.addCleanup(clean_env.stop)
 
+    def test_shared_download_default_matches_across_make_build_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = dict(os.environ, XDG_STATE_HOME=str(root / "state"))
+            env.pop("JIDU6111_DOWNLOAD_CACHE", None)
+            expected = str(root / "state/jidu6111/builds/downloads")
+            target = "show-cache:\n\t@printf '%s\\n' \"$(JIDU6111_DOWNLOAD_CACHE)\"\n"
+            for name in ("test", "release"):
+                env["JIDU6111_BUILD_ROOT"] = str(root / name)
+                for override in (None, "", str(root / "custom")):
+                    if override is None:
+                        env.pop("JIDU6111_DOWNLOAD_CACHE", None)
+                    else:
+                        env["JIDU6111_DOWNLOAD_CACHE"] = override
+                    result = subprocess.check_output(
+                        ["make", "-s", "-f", str(PROJECT / "Makefile"), "-f", "-", "show-cache"],
+                        input=target, text=True, env=env, cwd=PROJECT).strip()
+                    self.assertEqual(result, override or expected)
+
     def test_local_build_and_package_hold_both_locks(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)
@@ -28,6 +47,7 @@ class LocalBuilderTests(unittest.TestCase):
             for name in ("bootstrap-source.sh", "prepare-feeds.sh"):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
             (scripts / "local-space.sh").write_text("exit 0\n")
+            (scripts / "go-cache.sh").write_text('#!/bin/sh\nmkdir -p "$2/go-build/fixture"\nprintf "%s\\n" "$2/go-build/fixture"\n')
             shutil.copyfile(SCRIPTS / "prebuilt.py", scripts / "prebuilt.py")
             (scripts / "build-space.py").write_text(
                 "import os, sys\nargs=sys.argv[sys.argv.index('--')+1:]\nos.execvp(args[0], args)\n")
@@ -58,6 +78,7 @@ class LocalBuilderTests(unittest.TestCase):
                 ".PHONY: all package/test/compile clean\n"
                 "all package/test/compile:\n"
                 "\t@test -d \"$(DL_DIR)\"\n"
+                "\t@test -d \"$(GO_BUILD_CACHE_DIR)\"\n"
                 "\t@! flock -n .. true\n"
                 "\t@! flock -n \"$(DL_DIR)\" true\n"
                 "\t@echo \"$@ $(JIDU6111_NO_ROOTFS_CACHE)\" >> ../calls\n"
@@ -78,6 +99,70 @@ class LocalBuilderTests(unittest.TestCase):
                              ["all 1", "all ", "package/test/compile ", "clean"])
             self.assertEqual((project / "verbosity").read_text().splitlines(),
                              ["w", "s", "w"])
+            for mode in (0o755, 0o600, 0o000, 0o500):
+                cache.chmod(mode)
+                try:
+                    for args in (["build"], ["package", "PACKAGE=demo"], ["download"]):
+                        result = subprocess.run(["make", *args], cwd=project, env=env,
+                                                text=True, capture_output=True)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("Shared download cache must be private", result.stderr)
+                        self.assertEqual(cache.stat().st_mode & 0o777, mode)
+                finally:
+                    cache.chmod(0o700)
+
+    def test_go_cache_matches_disposable_and_persistent_inputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            paths = []
+            for name in ("current", "disposable"):
+                tree = root / name / "openwrt"
+                tree.mkdir(parents=True)
+                (tree / ".config").write_text(f'CONFIG_TOOLCHAIN_ROOT="{tree}/staging_dir/compiler"\nCONFIG_USE_APK=y\n')
+                paths.append(tree)
+            def cache(tree, seal="1" * 64):
+                return subprocess.check_output(["bash", SCRIPTS / "go-cache.sh", tree, downloads, seal],
+                                               text=True).strip()
+            self.assertEqual(cache(paths[0]), cache(paths[1]))
+            self.assertNotEqual(cache(paths[0]), cache(paths[1], "2" * 64))
+            with (paths[1] / ".config").open("a") as stream:
+                stream.write("CONFIG_PACKAGE_foo=m\n")
+            self.assertNotEqual(cache(paths[0]), cache(paths[1]))
+
+    def test_local_go_cache_allows_saved_stash_without_relaxing_release_seal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = root / "openwrt"
+            tree.mkdir()
+            downloads = root / "downloads"
+            downloads.mkdir()
+            (tree / "package/feeds").mkdir(parents=True)
+            (tree / "feeds.conf").touch()
+            (tree / ".config").write_text("CONFIG_USE_APK=y\n")
+            (tree / ".gitignore").write_text("/.config\n")
+            (tree / "Makefile").write_text("initial\n")
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tree, *args], stderr=subprocess.DEVNULL)
+            git("init")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("add", ".")
+            git("commit", "-m", "native fixture")
+            def cache():
+                return subprocess.check_output(["bash", SCRIPTS / "go-cache.sh", tree, downloads], text=True).strip()
+            initial = cache()
+            (tree / "Makefile").write_text("stashed change\n")
+            git("stash", "push", "-m", "preserve fixture")
+            self.assertEqual(cache(), initial)
+            strict = subprocess.run(["bash", SCRIPTS / "prepare-feeds.sh", "--snapshot", tree],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(strict.returncode, 0)
+            self.assertIn("Preserve stashed changes", strict.stderr)
+            self.assertIn(b"preserve fixture", git("stash", "list"))
+            (tree / "Makefile").write_text("active edit\n")
+            self.assertNotEqual(cache(), initial)
 
     def test_release_and_sdk_build_verbosity_is_opt_in(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -93,6 +178,67 @@ class LocalBuilderTests(unittest.TestCase):
                          "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output", *override],
                         cwd=root, env=env, capture_output=True, text=True, check=True)
                     self.assertIn(f'--verbosity "{value}"', result.stdout)
+
+    def test_release_ccache_defaults_on_without_changing_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copyfile(PROJECT / "Makefile", root / "Makefile")
+            env = {k: v for k, v in os.environ.items()
+                   if k not in {"RELEASE_CCACHE", "MAKEFLAGS", "MFLAGS"}}
+            for override, mode in (([], "1"), (["RELEASE_CCACHE=0"], "0"),
+                                   (["RELEASE_CCACHE=1"], "1")):
+                output = subprocess.check_output(
+                    ["make", "-n", "build-firmware", "COMMIT=" + "1" * 40,
+                     "SIGNING_KEY=/tmp/test-key", "OUTPUT=/tmp/test-output",
+                     *override], cwd=root, env=env, text=True)
+                self.assertIn(f'--ccache "{mode}"', output)
+            launcher = (SCRIPTS / "build-firmware.sh").read_text()
+            self.assertIn('configure BUILD_RADIO=both CCACHE=0', launcher)
+            self.assertIn('cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR=)', launcher)
+            self.assertIn('guard+=(--path "$cache")', launcher)
+            # Invalid mode fails before allocating work or reading signing keys.
+            result = subprocess.run(["bash", SCRIPTS / "build-firmware.sh",
+                                     "--commit", "1" * 40, "--output", str(root / "out"),
+                                     "--signing-key", str(root / "key"), "--ccache", "2"],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Release ccache must be 0 or 1", result.stderr)
+            # Reconstruction defaults to uncached and refuses explicit caching.
+            metadata = root / "metadata.json"
+            metadata.write_text("{}")
+            base = ["bash", SCRIPTS / "build-firmware.sh", "--commit", "1" * 40,
+                    "--output", str(root / "out"), "--signing-key", str(root / "key"),
+                    "--package-metadata", str(metadata)]
+            for flag in ([], ["--ccache", "0"]):
+                result = subprocess.run(base + flag, capture_output=True, text=True)
+                self.assertIn("Select an existing APK signing private key", result.stderr)
+            result = subprocess.run(base + ["--ccache", "1"], capture_output=True, text=True)
+            self.assertIn("Historical SDK reconstruction must use its original configuration", result.stderr)
+
+    @unittest.skipUnless(shutil.which("ccache") and shutil.which("gcc"),
+                         "native gcc and ccache required")
+    def test_release_ccache_preserves_compiler_header_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            include = root / "include"
+            include.mkdir()
+            work = root / "compile"
+            work.mkdir()
+            (include / "probe.h").write_text('static const char *path(void) { return __FILE__; }\n')
+            source = work / "probe.c"
+            source.write_text('#include "probe.h"\nconst char *probe(void) { return path(); }\n')
+            env = {k: v for k, v in os.environ.items() if not k.startswith("CCACHE_")}
+            env.update(CCACHE_DIR=str(root / "cache"), CCACHE_BASEDIR="",
+                       CCACHE_COMPILERCHECK="content", CCACHE_CONFIGPATH="/dev/null")
+            flags = ["gcc", "-O2", "-I" + str(include),
+                     f"-ffile-prefix-map={root}=.", "-c", str(source)]
+            for prefix, name in (([], "reference.o"), (["ccache"], "cold.o"),
+                                 (["ccache"], "warm.o")):
+                subprocess.run(prefix + flags + ["-o", name], cwd=work,
+                               env=env, check=True, capture_output=True)
+            self.assertIn(b"./include/probe.h", (work / "reference.o").read_bytes())
+            self.assertEqual((work / "reference.o").read_bytes(), (work / "cold.o").read_bytes())
+            self.assertEqual((work / "reference.o").read_bytes(), (work / "warm.o").read_bytes())
 
     def test_feed_conflicts_preserve_older_video_sdk_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -135,7 +281,8 @@ class LocalBuilderTests(unittest.TestCase):
                 "scripts/config/conf prepare-tmpinfo dirclean:\n\t@true\n")
             (project / "config").mkdir()
             (project / "config/jidu6111.diffconfig").write_text(
-                "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n")
+                "# CONFIG_CCACHE is not set\n# CONFIG_USE_LTO is not set\n"
+                "CONFIG_PACKAGE_base=y\nCONFIG_PACKAGE_optional=m\n")
             env = dict(os.environ, XDG_STATE_HOME=str(root / "state"),
                        JIDU6111_BUILD_ROOT=str(root / "builds"),
                        JIDU6111_DOWNLOAD_CACHE=str(root / "downloads"))
@@ -151,6 +298,15 @@ class LocalBuilderTests(unittest.TestCase):
             self.assertIn("CONFIG_CCACHE=y", (tree / ".config").read_text())
             self.assertIn(f'CONFIG_CCACHE_DIR="{cache}"', (tree / ".config").read_text())
             self.assertTrue(cache.is_dir())
+            self.assertIn("CONFIG_PACKAGE_optional=m", (tree / ".config").read_text())
+            result = run("configure", "OPTIONAL_PACKAGES=0")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("CONFIG_PACKAGE_base=y", (tree / ".config").read_text())
+            self.assertNotIn("CONFIG_PACKAGE_optional=m", (tree / ".config").read_text())
+            result = run("configure", "OPTIONAL_PACKAGES=invalid")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(run("configure").returncode, 0)
+            self.assertIn("CONFIG_PACKAGE_optional=m", (tree / ".config").read_text())
             # Both historical recipe locations and dangling links must fail.
             for parent in (tree / "package", tree / "package/feeds/nicx_monitor"):
                 parent.mkdir(parents=True, exist_ok=True)
@@ -355,6 +511,41 @@ class LocalBuilderTests(unittest.TestCase):
             commit(project)
             self.assertNotEqual(run().returncode, 0)
             self.assertEqual((tree / overlay).read_text(), "developer edit\n")
+
+    def test_feed_exclusion_requires_links_actually_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            fake = tree / "scripts/feeds"
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o755)
+            link = tree / "package/feeds/packages/fwknop"
+            link.parent.mkdir(parents=True)
+            link.symlink_to("../../../feeds/packages/net/fwknop")
+            result = subprocess.run(["bash", SCRIPTS / "prepare-feeds.sh", "--exclude-conflicts", tree],
+                                    capture_output=True, text=True, umask=0o022)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Conflicting feed recipe remains", result.stderr)
+            self.assertTrue(link.is_symlink())
+            fake.write_text("#!/bin/sh\nrm -f package/feeds/packages/fwknop\n")
+            result = subprocess.run(["bash", SCRIPTS / "prepare-feeds.sh", "--exclude-conflicts", tree],
+                                    capture_output=True, text=True, umask=0o022)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(link.is_symlink())
+
+    def test_feed_preparation_rejects_wrong_umask_before_mutation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / "scripts").mkdir()
+            shutil.copyfile(SCRIPTS / "prepare-feeds.sh", project / "scripts/prepare-feeds.sh")
+            (project / "openwrt").mkdir()
+            (project / "sources").mkdir()
+            (project / "sources/feeds.conf").touch()
+            result = subprocess.run(["bash", project / "scripts/prepare-feeds.sh"],
+                                    capture_output=True, text=True, umask=0o077)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires umask 022", result.stderr)
+            self.assertFalse((project / "openwrt/feeds.conf").exists())
 
     def test_feed_setup_reuses_exact_local_pin_without_working_tree_edits(self):
         with tempfile.TemporaryDirectory() as temp:
