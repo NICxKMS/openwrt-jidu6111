@@ -53,6 +53,7 @@ class PackageBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differ only"):
                 profile_variants(args)
 
+    @patch.dict("os.environ", {"KEEP_FAILED": "0"})
     def test_shared_native_cache_reused_invalidated_and_discarded(self):
         from package_build import reusable_profile_workspace
         with tempfile.TemporaryDirectory() as directory:
