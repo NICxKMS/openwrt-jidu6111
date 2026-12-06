@@ -195,7 +195,11 @@ case "$downloads" in
     "$scratch/package-sdk-cache"|"$scratch/package-sdk-cache/"*|"$scratch/adguard-sdk-cache"|"$scratch/adguard-sdk-cache/"*|"$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
         fail 'Shared downloads must stay outside disposable build workspaces.' ;;
 esac
-mkdir -p -- "$downloads"
+default_build_root=$(realpath -m -- "${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds")
+if [[ $downloads == "$default_build_root/downloads" ]]; then
+    mkdir -p -m 700 -- "$default_build_root"
+fi
+mkdir -p -m 700 -- "$downloads"
 downloads=$(realpath -e -- "$downloads")
 [[ $downloads =~ ^/[A-Za-z0-9_./+-]+$ && -O $downloads ]] || fail 'Use a simple download-cache path owned by your account.'
 # OpenWrt download locks are per TMP_DIR, not per DL_DIR. Serialize writers sharing dl.

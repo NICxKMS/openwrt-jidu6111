@@ -580,7 +580,7 @@ def native_cache_group(args, expected, bootstrap, cache):
     return fingerprint, f"package-sdk-cache/{group}"
 
 
-def select_native_cache(root, fingerprint, directory, args):
+def select_native_cache(root, fingerprint, directory, args, *, paired=False):
     """Find an exact or narrowly compatible AdGuard group without moving it.
 
     Native tools embed absolute workspace paths. Keep the original directory
@@ -591,7 +591,7 @@ def select_native_cache(root, fingerprint, directory, args):
     if not parent.is_dir() or parent.is_symlink():
         return directory, None
     wanted = json.loads(fingerprint)
-    application = (args.package == "adguardhome" and args.recipe
+    application = (paired and args.package == "adguardhome" and args.recipe
                    and set(wanted["recipes"]) == {"adguardhome"})
     exact = []
     compatible = []
@@ -670,14 +670,7 @@ def retire_superseded_package_groups(root, native, fingerprint, args, variants, 
         return
     if args.package == "adguardhome" and len(variants) != 2:
         return
-    versions = []
-    for variant in variants:
-        receipt = json.loads((variant.output / "firmware.json").read_text())
-        prefix = args.package + "-"
-        names = [name for name in receipt["assets"] if name.startswith(prefix) and name.endswith(".apk")]
-        if len(names) != 1:
-            raise ValueError("Cannot identify the verified replacement APK version")
-        versions.append(names[0][len(prefix):-4])
+    versions = [variant.verified_version for variant in variants]
     for folder in sorted((root / "package-sdk-cache").iterdir()):
         if (folder == native or folder.is_symlink() or not folder.is_dir()
                 or not re.fullmatch(r"[a-f0-9]{24}", folder.name)
@@ -704,18 +697,29 @@ def retire_superseded_package_groups(root, native, fingerprint, args, variants, 
                       and (existing / "engine-profile").is_file() else recipe_tree_digest(existing))
             if actual != old["recipes"][args.package]:
                 continue
-            old_version = selected_native_version(source, args.package)
-            if args.package == "adguardhome":
-                match = re.fullmatch(r".+([ox])-r[0-9]+", old_version)
-                if not match:
-                    continue
-                targets = [v for v in versions if re.fullmatch(r".+" + match[1] + r"-r[0-9]+", v)]
-            else:
-                targets = versions
-            if len(targets) != 1:
-                continue
             apk = native / "openwrt/staging_dir/host/bin/apk"
-            if command(apk, "version", "-t", old_version, targets[0], text=True).strip() != "<":
+            if args.package == "adguardhome":
+                # A single selected native version cannot describe both retained
+                # engine trees. Unknown or incomplete paired state stays intact.
+                record = folder / "verified-profiles.json"
+                if record.is_symlink() or not record.is_file():
+                    continue
+                old_versions = json.loads(record.read_text())
+                if not isinstance(old_versions, dict) or set(old_versions) != {"o", "x"}:
+                    continue
+                pairs = []
+                for engine in ("o", "x"):
+                    old_version = old_versions[engine]
+                    targets = [v for v in versions if re.fullmatch(r".+" + engine + r"-r[0-9]+", v)]
+                    if not isinstance(old_version, str) or not re.fullmatch(r".+" + engine + r"-r[0-9]+", old_version) or len(targets) != 1:
+                        break
+                    pairs.append((old_version, targets[0]))
+                if len(pairs) != 2:
+                    continue
+            else:
+                pairs = [(selected_native_version(source, args.package), versions[0])]
+            if any(command(apk, "version", "-t", before, after, text=True).strip() != "<"
+                   for before, after in pairs):
                 continue
             prune_package_cache(root, apply=True, group=folder.name, held_lock=lock_fd,
                                 expected_ready=previous)
@@ -781,10 +785,24 @@ def package_download_cache(root):
         parts = cache.relative_to(root).parts
         if not parts or parts[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or parts[0].startswith(("build.", "package.")):
             raise ValueError("Shared downloads must stay outside disposable build workspaces")
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    default_root = (state / "jidu6111/builds").resolve()
+    if cache == default_root / "downloads":
+        default_root.mkdir(parents=True, mode=0o700, exist_ok=True)
     cache.mkdir(parents=True, mode=0o700, exist_ok=True)
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or cache.stat().st_uid != os.getuid():
         raise ValueError("Use a simple download-cache path owned by your account")
     return cache
+
+
+@contextmanager
+def locked_downloads(cache):
+    fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def compile_package(args):
@@ -882,11 +900,19 @@ def compile_package(args):
             reuse = args.package not in installed["dual-band"]
             previous = None
             if reuse:
-                directory, previous = select_native_cache(root, fingerprint, directory, args)
-            with reusable_profile_workspace(root, staging, fingerprint, reuse=reuse, directory=directory, previous=previous) as native:
+                directory, previous = select_native_cache(root, fingerprint, directory, args, paired=len(variants) == 2)
+            with locked_downloads(cache) as download_fd, reusable_profile_workspace(
+                    root, staging, fingerprint, reuse=reuse, directory=directory, previous=previous) as native:
                 build_supplement(args, sdk, staging, tag, expected, feed, key, public,
                                  installed=installed["dual-band"], variants=variants, native=native,
-                                 shared=reuse)
+                                 shared=reuse, download_fd=download_fd)
+                if reuse and args.package == "adguardhome":
+                    record = native / "verified-profiles.json"
+                    record.unlink(missing_ok=True)
+                    if len(variants) == 2:
+                        record.write_text(json.dumps({
+                            re.fullmatch(r".+([ox])-r[0-9]+", v.verified_version)[1]: v.verified_version
+                            for v in variants}, sort_keys=True))
             if reuse:
                 # The ready marker and verified output feeds now exist. Cleanup
                 # cannot affect a failed build or an isolated qualification.
@@ -941,7 +967,7 @@ def normalize_sdk_origins(source):
     path.write_text(text.replace(original, replacement))
 
 
-def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False):
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None):
     variants = variants or [args]
     native = native or staging
     source, recipes = native / "openwrt", native / "recipes"
@@ -988,7 +1014,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     env = native_environment()
 
     def run(*arguments):
-        subprocess.run(arguments, cwd=source, env=env, umask=0o022, check=True)
+        subprocess.run(arguments, cwd=source, env=env, umask=0o022, check=True,
+                       pass_fds=() if download_fd is None else (download_fd,))
 
     def prepare_feeds():
         run("./scripts/feeds", "update", "-a")
@@ -1098,7 +1125,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
             package_recipe(source, name)
         recipe = package_recipe(source, variant.package)
         def compile_jobs(jobs):
-            run("flock", "-n", cache, "python3", "-B", Path(__file__).with_name("build-space.py"),
+            run("python3", "-B", Path(__file__).with_name("build-space.py"),
                 "--path", source, "--path", cache, "--", "make", cache_arg,
                 f"-j{jobs}", f"V={variant.verbosity}", f"{recipe}/compile")
         oom_before = oom_kill_count()
@@ -1127,7 +1154,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
             raise ValueError("External Go bootstrap changed during compilation")
         result_staging = staging / f"profile-{i}"
         result_staging.mkdir()
-        build_feed(variant, source, result_staging, tag, expected, feed, key, public, files,
+        variant.verified_version = build_feed(variant, source, result_staging, tag, expected, feed, key, public, files,
                    installed=installed, canonical=canonical)
         if shared:
             (native / "selected-package").write_text(variant.package)
@@ -1409,6 +1436,7 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
         print(f"Test-key qualification only at {args.output}; NOT installable on the release trust.")
     else:
         print(f"Signed {tag} supplemental feed at {args.output}. Installation is a separate operation.")
+    return selected[0]["version"]
 
 
 

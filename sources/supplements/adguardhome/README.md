@@ -270,6 +270,11 @@ liveness check, not a proof of unrestricted upstream resolution.
 The future r6 profiles populate missing query-log storage settings on startup using the native YAML loader and configuration writer. Existing explicit settings are retained; a missing mode defaults to fast LZ4 and a missing budget to 16 MiB.
 Query history is disposable; changing formats or recovering corrupt storage
 may discard it. DNS availability takes precedence over optional log storage.
+**First r6 startup:** an existing YAML file without `storage_mode` automatically
+selects LZ4 and removes the previous JSON query-log files. If history matters,
+back up those files with the daemon stopped or explicitly set
+`storage_mode: json` before the first r6 start. Existing explicit modes are not
+overwritten.
 
 In the existing `querylog:` section of AdGuardHome.yaml, the supported
 `storage_mode` values are `json` (explicit), `lz4` (recommended fast
@@ -283,14 +288,52 @@ ring has a separate 2 MiB admission estimate and 2048-entry cap.
 Stop the daemon before changing modes. LZ4 and LZ4 HC share a storage
 format; new records use the selected encoder after restart. Switching
 between JSON and compressed storage discards incompatible history.
-No offline migration is required. The optional offline migration tool
-remains available for operators who choose to preserve their history.
+No offline migration is required. The optional migration utility is a
+developer tool, not installed by the router APK. From a fully patched and
+prepared AdGuard source tree on a compatible Linux host, build it with the
+same Go toolchain and dependency preparation as the daemon:
+`go build -o /private/querylog-migrate ./cmd/querylog-migrate`. Work only on
+frozen copies of stopped-service history. For example (use actual paths
+and omit the rotated file if absent):
 
-When compressed history cannot be opened, startup attempts one safe reset
+```sh
+/private/querylog-migrate -mode import -budget-mib 16 \
+  -dest /private/new-blocks /private/querylog.json.1 /private/querylog.json \
+  > /private/import-receipt.json
+/private/querylog-migrate -mode export -budget-mib 16 \
+  -dest /private/roundtrip.json /private/new-blocks \
+  > /private/export-receipt.json
+```
+
+Both destinations must be new. Verify that the receipts have matching record
+counts, raw byte counts and SHA-256, and compare the exported bytes with the
+original files concatenated in the same order. Import rejects malformed or
+oversized records and insufficient budget rather than silently losing data.
+Activation is a separate manual operation: keep the service stopped, back up
+the YAML and both original history formats outside the work directory, place
+the verified private staged directory at the daemon's `querylog.blocks`
+path with the correct service ownership and mode 0700, set the matching mode
+and budget, then start and verify DNS and log reads. If activation fails,
+stop, restore the original YAML and history from the backups, and restart.
+Do not overwrite an existing store or activate a partial conversion.
+
+Compressed HTTP searches admit one request at a time. They cap
+`offset + limit` at 2000 and retained decoded entry admission estimates at
+16 MiB (not a process RSS limit). An oversized request returns HTTP 400; retry
+with a smaller limit and/or an older time window. This is an intentional
+difference from upstream JSON offset pagination for an embedded device.
+`older_than` remains a strict timestamp filter: records exactly equal to
+the boundary are excluded. Use offset pagination within the same window
+and count/byte limits for equal-timestamp records; arbitrary deep offsets or
+complete enumeration of ties beyond that limit require JSON mode or offline
+export. No new opaque cursor API is introduced.
+
+On confirmed compressed-block corruption, startup attempts one safe reset
 of recognized regular log files in the private block directory and opens a
 new store. Unknown entries, symlinks and unsafe directory types are not
-recursively removed. If reset fails, logging is suspended while DNS remains
-available; restart after correcting storage access. Invalid configuration
+recursively removed. Permission and ordinary I/O failures preserve compatible
+history and suspend logging while DNS remains available. If reset fails,
+logging is likewise suspended; restart after correcting storage access. Invalid configuration
 remains an error. Retention is best-effort. Logs in the default tmpfs work
 directory do not survive router reboot. Mode fields are configured in YAML;
 hardware restart, latency and memory qualification remain necessary.

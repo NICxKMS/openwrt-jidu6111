@@ -105,6 +105,7 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual(package_download_cache(root / "test-build"), expected)
                 self.assertEqual(package_download_cache(root / "release-build"), expected)
                 self.assertTrue(expected.is_dir())
+                self.assertEqual(expected.parent.stat().st_mode & 0o777, 0o700)
             with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom")}):
                 self.assertEqual(package_download_cache(root / "test-build"), root / "custom")
 
@@ -172,7 +173,8 @@ class PackageBuildTests(unittest.TestCase):
             args.recipe = str(new)
             wanted, new_name = native_cache_group(args, self.dev, None, root / "downloads")
             self.assertNotEqual(name, new_name)
-            self.assertEqual(select_native_cache(root, wanted, new_name, args), (name, previous))
+            self.assertEqual(select_native_cache(root, wanted, new_name, args), (new_name, None))
+            self.assertEqual(select_native_cache(root, wanted, new_name, args, paired=True), (name, previous))
             with reusable_profile_workspace(root, root, wanted, reuse=True, directory=name, previous=previous):
                 self.assertFalse((folder / "ready.json").exists())
                 self.assertTrue(object_file.exists())
@@ -226,13 +228,13 @@ class PackageBuildTests(unittest.TestCase):
             busy = group("0", "1")
             output = root / "signed-feed"
             output.mkdir()
-            (output / "firmware.json").write_text(json.dumps({"assets": {"demo-2.apk": "fixture"}}))
+            (output / "firmware.json").write_text(json.dumps({"assets": {"demo-2.apk": "fixture", "demo-tools-2.apk": "fixture"}}))
             (output / "demo-2.apk").touch()
             sdk = root / "sdk"
             sdk.mkdir()
             downloads = root / "downloads"
             downloads.mkdir()
-            args = SimpleNamespace(package=package, recipe="explicit", output=output)
+            args = SimpleNamespace(package=package, recipe="explicit", output=output, verified_version="2")
             def compare(*argv, **kwargs):
                 a, b = map(int, argv[-2:])
                 return "<" if a < b else ">" if a > b else "="
@@ -252,6 +254,68 @@ class PackageBuildTests(unittest.TestCase):
             self.assertFalse(old.exists())
             for path in (current, newer, other_sdk, other_package, modified, busy, output, sdk, downloads):
                 self.assertTrue(path.exists(), path)
+
+    def test_download_lock_precedes_workspace_invalidation(self):
+        import fcntl
+        import os
+        from package_build import locked_downloads, reusable_profile_workspace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "downloads"
+            cache.mkdir()
+            with reusable_profile_workspace(root, root, "ready", reuse=True) as native:
+                (native / "compiled.o").touch()
+            fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    with locked_downloads(cache), reusable_profile_workspace(root, root, "ready", reuse=True):
+                        self.fail("busy download lock admitted workspace")
+                self.assertEqual((native / "ready.json").read_text(), "ready")
+                self.assertTrue((native / "compiled.o").exists())
+            finally:
+                os.close(fd)
+
+    def test_adguard_retirement_requires_both_verified_older_profiles(self):
+        import fcntl
+        from types import SimpleNamespace
+        from package_build import adguard_common_digest, retire_superseded_package_groups
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent = root / "package-sdk-cache"
+            parent.mkdir(mode=0o700)
+            def group(letter, profiles):
+                folder = parent / (letter * 24)
+                folder.mkdir(mode=0o700)
+                (folder / ".jidu6111-owned").touch()
+                (folder / "selected-package").write_text("adguardhome")
+                recipe = folder / "openwrt/package/adguardhome"
+                recipe.mkdir(parents=True)
+                (recipe / "Makefile").write_text("PKG_RELEASE:=5")
+                (recipe / "engine-profile").write_text("experimental")
+                (folder / "openwrt/tmp").mkdir()
+                (folder / "openwrt/tmp/.packageinfo").write_text(
+                    "Source-Makefile: package/adguardhome/Makefile\nPackage: adguardhome\nVersion: 1.0.1x-r5\n")
+                fp = json.dumps({"sdk": self.dev, "recipes": {"adguardhome": adguard_common_digest(recipe)}})
+                (folder / "ready.json").write_text(fp)
+                if profiles is not None:
+                    (folder / "verified-profiles.json").write_text(json.dumps(profiles))
+                return folder, fp
+            current, fingerprint = group("a", {"o": "1.0.1o-r7", "x": "1.0.1x-r6"})
+            older, _ = group("b", {"o": "1.0.1o-r5", "x": "1.0.1x-r5"})
+            mixed, _ = group("c", {"o": "1.0.1o-r8", "x": "1.0.1x-r5"})
+            unknown, _ = group("d", None)
+            args = SimpleNamespace(package="adguardhome", recipe="explicit", verified_version="1.0.1o-r7")
+            other = SimpleNamespace(verified_version="1.0.1x-r6")
+            def compare(*argv, **kwargs):
+                a, b = (int(v.rsplit("-r", 1)[1]) for v in argv[-2:])
+                return "<" if a < b else ">" if a > b else "="
+            with (root / "package.lock").open("a") as lock, patch("package_build.command", side_effect=compare):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                retire_superseded_package_groups(root, current, fingerprint, args, [args, other], lock.fileno())
+            self.assertFalse(older.exists())
+            for folder in (current, mixed, unknown):
+                self.assertTrue(folder.exists())
 
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_pinned_packages_share_native_cache_but_external_graphs_do_not(self, command):
@@ -339,7 +403,7 @@ class PackageBuildTests(unittest.TestCase):
                 events = []
                 codes = iter(failures)
                 def run(argv, **kwargs):
-                    if argv[0] == "flock":
+                    if argv[0] == "python3" and any(str(x).endswith("build-space.py") for x in argv):
                         events.append(next(x[2:] for x in argv if isinstance(x, str) and x.startswith("-j")))
                         rc = next(codes)
                         if rc:

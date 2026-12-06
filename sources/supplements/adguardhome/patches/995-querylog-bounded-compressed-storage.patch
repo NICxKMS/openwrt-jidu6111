@@ -357,10 +357,10 @@ index 08fb565c43f85809b6527a129a13f37023e3748c..5b26fbbfc62f476f7c70d9c86cb0abde
  		MemSize:           config.QueryLog.MemSize,
 diff --git a/internal/querylog/blockintegration_internal_test.go b/internal/querylog/blockintegration_internal_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..ccd488e696ead1fa0e3bc41b42048768d4a946c2
+index 0000000000000000000000000000000000000000..9c60f557976deb2ff5f9006ef311c978dc88a62b
 --- /dev/null
 +++ b/internal/querylog/blockintegration_internal_test.go
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,353 @@
 +package querylog
 +
 +import (
@@ -376,6 +376,7 @@ index 0000000000000000000000000000000000000000..ccd488e696ead1fa0e3bc41b42048768
 +	"testing"
 +	"time"
 +
++	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
 +	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
 +	"github.com/AdguardTeam/golibs/timeutil"
 +	"github.com/stretchr/testify/require"
@@ -642,6 +643,77 @@ index 0000000000000000000000000000000000000000..ccd488e696ead1fa0e3bc41b42048768
 +		})
 +	}
 +}
++
++func TestCompressedSearchPageMemoryBudget(t *testing.T) {
++	l, err := newQueryLog(Config{Anonymizer: aghnet.NewIPMut(nil), Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4"})
++	require.NoError(t, err)
++	now := time.Now().UTC()
++	for i := 0; i < 200; i++ {
++		row := &logEntry{Time: now.Add(time.Duration(i) * time.Nanosecond), QHost: "large.invalid", Result: filtering.Result{Rules: []*filtering.ResultRule{{Text: strings.Repeat("a", 100<<10)}}}}
++		var raw bytes.Buffer
++		require.NoError(t, json.NewEncoder(&raw).Encode(row))
++		require.NoError(t, l.blocks.appendBlock(raw.Bytes()))
++	}
++	w := httptest.NewRecorder()
++	l.handleQueryLog(w, httptest.NewRequest(http.MethodGet, "/control/querylog?limit=200", nil))
++	require.Equal(t, http.StatusBadRequest, w.Code)
++	require.Contains(t, w.Body.String(), "memory budget")
++	w = httptest.NewRecorder()
++	l.handleQueryLog(w, httptest.NewRequest(http.MethodGet, "/control/querylog?limit=2", nil))
++	require.Equal(t, http.StatusOK, w.Code)
++}
++
++func TestCompressedAccessFailurePreservesHistory(t *testing.T) {
++	if os.Geteuid() == 0 {
++		t.Skip("permission denial requires an unprivileged user")
++	}
++	c := Config{Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4"}
++	l, err := newQueryLog(c)
++	require.NoError(t, err)
++	raw := blockFixture(t, 10, time.Now().UTC())
++	require.NoError(t, l.blocks.appendBlock(raw))
++	path := filepath.Join(l.blocks.dir, blockName(l.blocks.snapshot()[0].id))
++	require.NoError(t, os.Chmod(path, 0000))
++	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
++	l, err = newQueryLog(c)
++	require.NoError(t, err)
++	require.ErrorIs(t, l.storageInitErr, os.ErrPermission)
++	require.Nil(t, l.blocks)
++	require.NoError(t, os.Chmod(path, 0600))
++	l, err = newQueryLog(c)
++	require.NoError(t, err)
++	require.NoError(t, l.storageInitErr)
++	require.Len(t, l.blocks.snapshot(), 1)
++	got, err := l.blocks.readBlock(l.blocks.snapshot()[0].id, nil)
++	require.NoError(t, err)
++	require.Equal(t, raw, got)
++}
++
++func TestCompressedTimestampTiesUseOffsetWithinWindow(t *testing.T) {
++	l, err := newQueryLog(Config{Anonymizer: aghnet.NewIPMut(nil), Logger: testLogger, Enabled: true, FileEnabled: true, RotationIvl: timeutil.Day, MemSize: 100, BaseDir: t.TempDir(), StorageMode: "lz4"})
++	require.NoError(t, err)
++	now := time.Now().UTC()
++	for _, host := range []string{"first.invalid", "second.invalid"} {
++		var raw bytes.Buffer
++		require.NoError(t, json.NewEncoder(&raw).Encode(&logEntry{Time: now, QHost: host}))
++		require.NoError(t, l.blocks.appendBlock(raw.Bytes()))
++	}
++	p := newSearchParams()
++	p.limit = 1
++	p.olderThan = now.Add(time.Nanosecond)
++	first, _ := l.search(context.Background(), p)
++	require.Len(t, first, 1)
++	p.offset = 1
++	second, _ := l.search(context.Background(), p)
++	require.Len(t, second, 1)
++	require.NotEqual(t, first[0].QHost, second[0].QHost)
++	p.offset, p.olderThan = 0, now
++	entries, _ := l.search(context.Background(), p)
++	require.Empty(t, entries)
++	w := httptest.NewRecorder()
++	l.handleQueryLog(w, httptest.NewRequest(http.MethodGet, "/control/querylog?offset=2000&limit=1", nil))
++	require.Equal(t, http.StatusBadRequest, w.Code)
++}
 diff --git a/internal/querylog/blockreader.go b/internal/querylog/blockreader.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..6e9c219f5bc49945e30769348fb3c55ea5f1ecc3
@@ -725,10 +797,10 @@ index 0000000000000000000000000000000000000000..6e9c219f5bc49945e30769348fb3c55e
 +}
 diff --git a/internal/querylog/blocksearch.go b/internal/querylog/blocksearch.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c374efa57e9a1a823d723d87c9113b754c9f9cd
+index 0000000000000000000000000000000000000000..3a4b797bc1806e3e37ee92e4ad85a7c600a906d3
 --- /dev/null
 +++ b/internal/querylog/blocksearch.go
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,156 @@
 +package querylog
 +
 +import (
@@ -743,6 +815,7 @@ index 0000000000000000000000000000000000000000..3c374efa57e9a1a823d723d87c9113b7
 +// a time.  Full-history rare-term searches are cancellable.  The legacy API's
 +// partial-scan cursor is not used: append order is not timestamp order.
 +const maxCompressedPage = 2000
++const maxCompressedPageBytes = 16 << 20
 +
 +type rankedLogEntry struct {
 +	entry *logEntry
@@ -797,18 +870,45 @@ index 0000000000000000000000000000000000000000..3c374efa57e9a1a823d723d87c9113b7
 +	})
 +	h := make(logEntryHeap, 0, min(total, defaultLimit))
 +	var rank uint64
-+	add := func(e *logEntry) {
++	var charged int
++	add := func(e *logEntry) bool {
 +		rank++
++		if len(h) == total && !e.Time.After(h[0].entry.Time) {
++			return true
++		}
++		// Use the existing live admission estimator on a detached copy. Disk
++		// records may expand far beyond their compressed storage charge.
++		e = e.shallowClone()
++		if !ownPendingEntry(e) {
++			return false
++		}
++		next := charged + e.pendingCharge
++		if len(h) == total {
++			next -= h[0].entry.pendingCharge
++		}
++		if next > maxCompressedPageBytes {
++			return false
++		}
++		charged = next
 +		v := rankedLogEntry{e, rank}
 +		if len(h) < total {
 +			heap.Push(&h, v)
-+		} else if e.Time.After(h[0].entry.Time) {
++		} else {
 +			h[0] = v
 +			heap.Fix(&h, 0)
 +		}
++		return true
++	}
++	tooLarge := func() {
++		if p.pageTooLarge != nil {
++			*p.pageTooLarge = true
++		}
 +	}
 +	for _, e := range memory {
-+		add(e)
++		if !add(e) {
++			tooLarge()
++			return nil, time.Time{}
++		}
 +	}
 +	r := &blockLineReader{ctx: ctx, store: l.blocks, olderThan: p.olderThan}
 +	defer r.Close()
@@ -837,8 +937,9 @@ index 0000000000000000000000000000000000000000..3c374efa57e9a1a823d723d87c9113b7
 +				l.logger.ErrorContext(ctx, "reading compressed query log block", "block_id", m.id, "error", err)
 +				break
 +			}
-+			if e != nil {
-+				add(e)
++			if e != nil && !add(e) {
++				tooLarge()
++				return nil, time.Time{}
 +			}
 +		}
 +	}
@@ -858,10 +959,10 @@ index 0000000000000000000000000000000000000000..3c374efa57e9a1a823d723d87c9113b7
 +}
 diff --git a/internal/querylog/blockstore.go b/internal/querylog/blockstore.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845b702cce2
+index 0000000000000000000000000000000000000000..76a3ee3376608306de3247e8d7f1ebe972b75506
 --- /dev/null
 +++ b/internal/querylog/blockstore.go
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,504 @@
 +// Package querylog's compressed block storage is a downstream embedded feature.
 +package querylog
 +
@@ -893,6 +994,8 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +	blockDefaultBudget = 16 << 20
 +	blockMagic         = "AGQL"
 +)
++
++var errBlockCorrupt = errors.New("corrupt or incompatible query log block")
 +
 +var errBlockEvicted = errors.New("query log block evicted")
 +
@@ -949,7 +1052,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +func parseBlockHeader(h []byte) (m blockMeta, err error) {
 +	if len(h) != blockHeader || string(h[:4]) != blockMagic || h[4] != blockVersion ||
 +		h[5] > 1 || h[6] != 0 || h[7] != 0 || binary.LittleEndian.Uint32(h[40:]) != crc32.ChecksumIEEE(h[:40]) {
-+		return m, errors.New("invalid query log block header")
++		return m, fmt.Errorf("%w: invalid query log block header", errBlockCorrupt)
 +	}
 +	m.flags = h[5]
 +	m.raw = binary.LittleEndian.Uint32(h[8:])
@@ -961,7 +1064,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +	if m.raw == 0 || m.raw > blockMaxRaw || m.stored == 0 || m.stored > m.raw ||
 +		m.count == 0 || m.count > m.raw || m.min > m.max ||
 +		(m.flags == 0 && m.stored != m.raw) || (m.flags == 1 && m.stored >= m.raw) {
-+		return m, errors.New("invalid query log block bounds")
++		return m, fmt.Errorf("%w: invalid query log block bounds", errBlockCorrupt)
 +	}
 +	return m, nil
 +}
@@ -1020,6 +1123,15 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +		}
 +	}
 +	return os.Remove(dir)
++}
++
++// Only a confirmed short read is an integrity failure. Permission and I/O
++// errors must leave compatible history available for a later restart.
++func blockReadError(err error) error {
++	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
++		return fmt.Errorf("%w: %v", errBlockCorrupt, err)
++	}
++	return err
 +}
 +
 +func openBlockStore(dir string, budget int64, hc bool) (s *blockStore, err error) {
@@ -1081,7 +1193,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +		_, e = io.ReadFull(fd, h[:])
 +		ce := fd.Close()
 +		if e != nil {
-+			return nil, e
++			return nil, blockReadError(e)
 +		}
 +		if ce != nil {
 +			return nil, ce
@@ -1095,7 +1207,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +			return nil, e
 +		}
 +		if fi.Size() != blockHeader+int64(m.stored) {
-+			return nil, errors.New("truncated or oversized query log block")
++			return nil, fmt.Errorf("%w: truncated or oversized query log block", errBlockCorrupt)
 +		}
 +		m.id = id
 +		s.blocks = append(s.blocks, m)
@@ -1117,7 +1229,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +			}
 +			min, max, count, e := blockBounds(raw)
 +			if e != nil || min != m.min || max != m.max || count != m.count {
-+				return nil, errors.New("query log block content differs from metadata")
++				return nil, fmt.Errorf("%w: query log block content differs from metadata", errBlockCorrupt)
 +			}
 +		}
 +	}
@@ -1216,7 +1328,15 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +		return errors.New("lossless import exceeds storage budget")
 +	}
 +	if s.charged+m.charge() > s.budget {
-+		return errors.New("query log staging reserve unavailable")
++		// A previous committed append may have failed its retention cleanup.
++		// Recover the reserve before another write; strict offline imports
++		// already rejected this condition above and must never evict.
++		if err = s.evictLocked(blockCharge(blockMaxRaw + blockHeader)); err != nil {
++			return err
++		}
++		if s.charged+m.charge() > s.budget {
++			return errors.New("query log staging reserve unavailable")
++		}
 +	}
 +	tmp := filepath.Join(s.dir, ".pending")
 +	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -1270,7 +1390,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +	defer f.Close()
 +	var h [blockHeader]byte
 +	if _, err = io.ReadFull(f, h[:]); err != nil {
-+		return nil, err
++		return nil, blockReadError(err)
 +	}
 +	got, err := parseBlockHeader(h[:])
 +	if err != nil {
@@ -1278,7 +1398,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +	}
 +	got.id = id
 +	if got != m {
-+		return nil, errors.New("query log block metadata changed")
++		return nil, fmt.Errorf("%w: query log block metadata changed", errBlockCorrupt)
 +	}
 +	if cap(dst) < int(m.raw) {
 +		dst = make([]byte, m.raw)
@@ -1287,7 +1407,7 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +	}
 +	if m.flags == 0 {
 +		if _, err = io.ReadFull(f, dst); err != nil {
-+			return nil, err
++			return nil, blockReadError(err)
 +		}
 +	} else {
 +		if cap(s.scratch) < int(m.stored) {
@@ -1295,19 +1415,21 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +		}
 +		c := s.scratch[:m.stored]
 +		if _, err = io.ReadFull(f, c); err != nil {
-+			return nil, err
++			return nil, blockReadError(err)
 +		}
 +		n, e := lz4.UncompressBlock(c, dst)
 +		if e != nil || n != len(dst) {
-+			return nil, errors.New("invalid compressed query log block")
++			return nil, fmt.Errorf("%w: invalid compressed query log block", errBlockCorrupt)
 +		}
 +	}
 +	var extra [1]byte
-+	if n, e := f.Read(extra[:]); n != 0 || e != io.EOF {
-+		return nil, errors.New("unexpected trailing block data")
++	if n, e := f.Read(extra[:]); n != 0 {
++		return nil, fmt.Errorf("%w: unexpected trailing block data", errBlockCorrupt)
++	} else if e != io.EOF {
++		return nil, e
 +	}
 +	if crc32.ChecksumIEEE(dst) != m.crc {
-+		return nil, errors.New("query log block checksum mismatch")
++		return nil, fmt.Errorf("%w: query log block checksum mismatch", errBlockCorrupt)
 +	}
 +	return dst, nil
 +}
@@ -1347,10 +1469,10 @@ index 0000000000000000000000000000000000000000..52645fcb5a5aa3279467ea80e5ff6845
 +}
 diff --git a/internal/querylog/blockstore_internal_test.go b/internal/querylog/blockstore_internal_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..48ef3888a52a41035d3f539cf2d5721ca2b6b672
+index 0000000000000000000000000000000000000000..f63154c4377ceb90363aa9b1ed1252ec448adbfb
 --- /dev/null
 +++ b/internal/querylog/blockstore_internal_test.go
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,282 @@
 +package querylog
 +
 +import (
@@ -1359,6 +1481,7 @@ index 0000000000000000000000000000000000000000..48ef3888a52a41035d3f539cf2d5721c
 +	"encoding/base64"
 +	"encoding/json"
 +	"errors"
++	"io"
 +	"os"
 +	"path/filepath"
 +	"sync"
@@ -1580,6 +1703,58 @@ index 0000000000000000000000000000000000000000..48ef3888a52a41035d3f539cf2d5721c
 +	}
 +	wg.Wait()
 +}
++
++func TestBlockStoreRecoversStagingReserve(t *testing.T) {
++	s, err := openBlockStore(filepath.Join(t.TempDir(), "blocks"), 3<<20, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	raw := blockFixture(t, 1, time.Now().UTC())
++	if err = s.appendBlock(raw); err != nil {
++		t.Fatal(err)
++	}
++	// Simulate a committed block inventory left above its retention target
++	// after an eviction failure, then restore filesystem access.
++	s.budget = s.charged
++	if err = s.appendBlock(raw); err == nil {
++		t.Fatal("invalid budget accepted")
++	}
++	s.budget = 3 << 20
++	for i := 0; i < 767; i++ {
++		// Use valid tiny blocks to fill the budget with post-commit debt.
++		s.noEvict = false
++		m := s.blocks[0]
++		m.id = s.next
++		data, e := os.ReadFile(filepath.Join(s.dir, blockName(s.blocks[0].id)))
++		if e != nil {
++			t.Fatal(e)
++		}
++		if e = os.WriteFile(filepath.Join(s.dir, blockName(m.id)), data, 0600); e != nil {
++			t.Fatal(e)
++		}
++		s.blocks = append(s.blocks, m)
++		s.next++
++		s.charged += m.charge()
++		if s.charged >= s.budget {
++			break
++		}
++	}
++	if err = s.appendBlock(raw); err != nil {
++		t.Fatal(err)
++	}
++	if s.charged+blockCharge(blockMaxRaw+blockHeader) > s.budget {
++		t.Fatal("reserve not restored")
++	}
++}
++
++func TestBlockReadErrorClassification(t *testing.T) {
++	if !errors.Is(blockReadError(io.ErrUnexpectedEOF), errBlockCorrupt) {
++		t.Fatal("short read not classified")
++	}
++	if errors.Is(blockReadError(os.ErrPermission), errBlockCorrupt) {
++		t.Fatal("permission failure classified as corruption")
++	}
++}
 diff --git a/internal/querylog/blockwriter.go b/internal/querylog/blockwriter.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..53c278d161b1ad5f400dfde03c4ae64c11037538
@@ -1666,6 +1841,44 @@ index 0000000000000000000000000000000000000000..53c278d161b1ad5f400dfde03c4ae64c
 +	}
 +	return err
 +}
+diff --git a/internal/querylog/decode.go b/internal/querylog/decode.go
+index 977e67654ed1a1e106da34f5615f83937db08d3a..da07641c62a8444d3f2b7dcf40963ceaa78da4e9 100644
+--- a/internal/querylog/decode.go
++++ b/internal/querylog/decode.go
+@@ -240,7 +240,8 @@ func (l *queryLog) decodeVTokenAndAddRule(
+ 		return newRules, nil
+ 	}
+ 
+-	if len(rules) < i+1 {
++	// Earlier empty or unknown-field rules may not have allocated a slot.
++	for len(newRules) < i+1 {
+ 		newRules = append(newRules, &filtering.ResultRule{})
+ 	}
+ 
+diff --git a/internal/querylog/decode_internal_test.go b/internal/querylog/decode_internal_test.go
+index 13bf97770e1e62738aa1c6576b795edd3caeea01..20a768e79c16f520adbaf55f74d248f62f7c62d1 100644
+--- a/internal/querylog/decode_internal_test.go
++++ b/internal/querylog/decode_internal_test.go
+@@ -2,6 +2,7 @@ package querylog
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/base64"
+ 	"log/slog"
+ 	"net"
+@@ -369,3 +370,11 @@ func BenchmarkAnonymizeIP(b *testing.B) {
+ 	//	BenchmarkAnonymizeIP/invalid-12         	316385232	         3.941 ns/op	       0 B/op	       0 allocs/op
+ 	//	BenchmarkAnonymizeIP/invalid_slow-12    	456531592	         2.760 ns/op	       0 B/op	       0 allocs/op
+ }
++
++func TestDecodeRuleAfterEmptyRule(t *testing.T) {
++	l := &queryLog{logger: testLogger}
++	e := &logEntry{}
++	l.decodeLogEntry(context.Background(), e, `{"Result":{"Rules":[{},{"Text":"example.invalid"}]}}`)
++	require.Len(t, e.Result.Rules, 2)
++	require.Equal(t, "example.invalid", e.Result.Rules[1].Text)
++}
 diff --git a/internal/querylog/entry.go b/internal/querylog/entry.go
 index 67272bbaa18f3f78852dfce8be35f323038ec3c0..6a6e6b6e57548ac1e1847de459e1ab6742873a41 100644
 --- a/internal/querylog/entry.go
@@ -1680,7 +1893,7 @@ index 67272bbaa18f3f78852dfce8be35f323038ec3c0..6a6e6b6e57548ac1e1847de459e1ab67
  	client *Client
  
 diff --git a/internal/querylog/http.go b/internal/querylog/http.go
-index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..11d9cdb3228e8f80d7a675b558ff3fc6aa69dfdf 100644
+index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..81b325eba1aa45e6ac0e3e1a3cbf24f576381174 100644
 --- a/internal/querylog/http.go
 +++ b/internal/querylog/http.go
 @@ -23,6 +23,11 @@ import (
@@ -1716,7 +1929,7 @@ index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..11d9cdb3228e8f80d7a675b558ff3fc6
  	params, err := l.parseSearchParams(ctx, r)
  	if err != nil {
  		aghhttp.ErrorAndLog(ctx, l.logger, r, w, http.StatusBadRequest, "parsing params: %s", err)
-@@ -65,14 +84,7 @@ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
+@@ -65,14 +84,13 @@ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  
@@ -1728,11 +1941,17 @@ index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..11d9cdb3228e8f80d7a675b558ff3fc6
 -
 -		entries, oldest = l.search(ctx, params)
 -	}()
++	var pageTooLarge bool
++	params.pageTooLarge = &pageTooLarge
 +	entries, oldest := l.search(ctx, params)
++	if pageTooLarge {
++		http.Error(w, "compressed query log page exceeds memory budget; use a smaller page", http.StatusBadRequest)
++		return
++	}
  
  	resp := l.entriesToJSON(ctx, entries, oldest, l.anonymizer.Load())
  
-@@ -81,8 +93,15 @@ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
+@@ -81,8 +99,15 @@ func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
  
  // handleQueryLogClear is the handler for the POST /control/querylog/clear HTTP
  // API.
@@ -1750,7 +1969,7 @@ index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..11d9cdb3228e8f80d7a675b558ff3fc6
  }
  
  // handleGetQueryLogConfig is the handler for the GET /control/querylog/config
-@@ -94,11 +113,16 @@ func (l *queryLog) handleGetQueryLogConfig(w http.ResponseWriter, r *http.Reques
+@@ -94,11 +119,16 @@ func (l *queryLog) handleGetQueryLogConfig(w http.ResponseWriter, r *http.Reques
  		defer l.confMu.RUnlock()
  
  		resp = &getConfigResp{
@@ -1772,7 +1991,7 @@ index fdd052337d41e0e13b6b4b7883b3931c019f5e3d..11d9cdb3228e8f80d7a675b558ff3fc6
  		}
  	}()
  
-@@ -365,6 +389,9 @@ func (l *queryLog) parseSearchParams(
+@@ -365,6 +395,9 @@ func (l *queryLog) parseSearchParams(
  		p.maxFileScanEntries = 0
  	}
  
@@ -2049,10 +2268,10 @@ index 0000000000000000000000000000000000000000..1ca76da5c833c13e66d3177abe001fae
 +}
 diff --git a/internal/querylog/offline.go b/internal/querylog/offline.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..a70c43b5c07b5a23f8b297adf6951ddd445bf5b7
+index 0000000000000000000000000000000000000000..9e0373332cb8638b4078b108842c2d759e2e3e3e
 --- /dev/null
 +++ b/internal/querylog/offline.go
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,239 @@
 +package querylog
 +
 +import (
@@ -2061,6 +2280,7 @@ index 0000000000000000000000000000000000000000..a70c43b5c07b5a23f8b297adf6951ddd
 +	"context"
 +	"crypto/sha256"
 +	"encoding/hex"
++	"encoding/json"
 +	"errors"
 +	"fmt"
 +	"io"
@@ -2186,6 +2406,13 @@ index 0000000000000000000000000000000000000000..a70c43b5c07b5a23f8b297adf6951ddd
 +	}
 +	for _, source := range sources {
 +		if err = readOfflineLines(ctx, source, func(line []byte) error {
++			var record logEntry
++			if len(line) > pendingRecordMax {
++				return errors.New("offline record exceeds live admission size")
++			}
++			if e := json.Unmarshal(line, &record); e != nil || record.Time.IsZero() {
++				return errors.New("invalid offline query log record")
++			}
 +			if block.Len() > 0 && block.Len()+len(line) > blockTarget {
 +				if e := flush(); e != nil {
 +					return e
@@ -2286,10 +2513,10 @@ index 0000000000000000000000000000000000000000..a70c43b5c07b5a23f8b297adf6951ddd
 +}
 diff --git a/internal/querylog/offline_internal_test.go b/internal/querylog/offline_internal_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..9744acf1953b0f62094a46a498b3ae2cea5760ec
+index 0000000000000000000000000000000000000000..687415b5e85a15807298a890831043d359cd7a3a
 --- /dev/null
 +++ b/internal/querylog/offline_internal_test.go
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,107 @@
 +package querylog
 +
 +import (
@@ -2376,6 +2603,26 @@ index 0000000000000000000000000000000000000000..9744acf1953b0f62094a46a498b3ae2c
 +	require.Error(t, err)
 +	_, err = os.Stat(stage)
 +	require.ErrorIs(t, err, os.ErrNotExist)
++}
++
++func TestOfflineRejectsMalformedAndOversizeRecords(t *testing.T) {
++	for _, row := range []map[string]any{
++		{"T": time.Now().UTC(), "QH": 123},
++		{"T": time.Now().UTC(), "Result": map[string]any{"Rules": []map[string]any{{"Text": string(bytes.Repeat([]byte("a"), pendingRecordMax))}}}},
++	} {
++		root := t.TempDir()
++		src, stage := filepath.Join(root, "source"), filepath.Join(root, "stage")
++		raw, err := json.Marshal(row)
++		require.NoError(t, err)
++		raw = append(raw, '\n')
++		require.NoError(t, os.WriteFile(src, raw, 0600))
++		_, err = StageOfflineImport(context.Background(), []string{src}, stage, 16<<20, false)
++		require.Error(t, err)
++		require.NoFileExists(t, stage)
++		got, err := os.ReadFile(src)
++		require.NoError(t, err)
++		require.Equal(t, raw, got)
++	}
 +}
 diff --git a/internal/querylog/pending.go b/internal/querylog/pending.go
 new file mode 100644
@@ -3002,7 +3249,7 @@ index 24a42bc7b25b086479ef267646b3e1b68c938658..7da838e8b414c62eb7cec79a0ac35915
 +	return true
  }
 diff --git a/internal/querylog/querylog.go b/internal/querylog/querylog.go
-index 3161880e0b2b406a5b5bbf92015487b2498608bd..9242280b423c5e4e09f65ddce67bcc5550e22f57 100644
+index 3161880e0b2b406a5b5bbf92015487b2498608bd..380db25113f6eee25510a4c3b07421410f599b0a 100644
 --- a/internal/querylog/querylog.go
 +++ b/internal/querylog/querylog.go
 @@ -13,7 +13,6 @@ import (
@@ -3041,7 +3288,7 @@ index 3161880e0b2b406a5b5bbf92015487b2498608bd..9242280b423c5e4e09f65ddce67bcc55
  
  		conf:    &Config{},
  		confMu:  &sync.RWMutex{},
-@@ -177,5 +184,52 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
+@@ -177,5 +184,55 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
  		return nil, fmt.Errorf("unsupported interval: %w", err)
  	}
  
@@ -3068,7 +3315,10 @@ index 3161880e0b2b406a5b5bbf92015487b2498608bd..9242280b423c5e4e09f65ddce67bcc55
 +		}
 +		l.blocks, err = openBlockStore(blockDir, budget, conf.StorageMode == "lz4hc")
 +		if err != nil {
-+			l.logger.Warn("resetting unavailable compressed query log history", "error", err)
++			if !errors.Is(err, errBlockCorrupt) {
++				return l.degradeStorage(err)
++			}
++			l.logger.Warn("resetting corrupt compressed query log history", "error", err)
 +			if err = discardBlockHistory(blockDir); err != nil {
 +				return l.degradeStorage(err)
 +			}
@@ -3400,16 +3650,44 @@ index 5f15d5c3d3441bbbc03cc3452e8deaaefe737330..cf8ff4e87018e8ff422b6176cd8f1342
  	}
  
 diff --git a/internal/querylog/searchparams.go b/internal/querylog/searchparams.go
-index db31bc785373644ae86b5d6e5cc9b4eb8c058404..9b6937e2b67a52f540ff3d136c6bc0d5698a91f6 100644
+index db31bc785373644ae86b5d6e5cc9b4eb8c058404..bddb24c08bd6ab2ca57c851e88b3e5082bb674af 100644
 --- a/internal/querylog/searchparams.go
 +++ b/internal/querylog/searchparams.go
-@@ -17,6 +17,9 @@ const (
+@@ -17,6 +17,11 @@ const (
  
  // searchParams represent the search query sent by the client.
  type searchParams struct {
 +	// conf is an immutable snapshot captured at the start of each search.
 +	conf *Config
++	// pageTooLarge is shared with the HTTP caller across the search snapshot.
++	pageTooLarge *bool
 +
  	// olderThen represents a parameter for entries that are older than this
  	// parameter value.  If not set, disregard it and return any value.
  	olderThan time.Time
+diff --git a/openapi/openapi.yaml b/openapi/openapi.yaml
+index 6c477bfc8cae83486eadcee59c81ba6304b06be7..d601af864eba93d6b103e5d063b3ac9fe0d9d995 100644
+--- a/openapi/openapi.yaml
++++ b/openapi/openapi.yaml
+@@ -197,7 +197,7 @@
+       'parameters':
+       - 'name': 'older_than'
+         'in': 'query'
+-        'description': 'Filter by older than'
++        'description': 'Strictly older than the timestamp; equal timestamps are excluded. Use offset within a fixed window for ties.'
+         'schema':
+           'type': 'string'
+       - 'name': 'offset'
+@@ -207,7 +207,11 @@
+           it is possible to use "offset" and "older_than", we recommend choosing
+           one of them and sticking to it.  The sum of offset and limit should
+           not exceed 2147483647.  If the given offset is invalid, the default
+-          value will be used instead.
++          value will be used instead.  In downstream compressed storage modes,
++          offset plus limit must not exceed 2000 and the retained decoded page
++          must fit its 16 MiB admission estimate, otherwise HTTP 400 is returned.
++          Use smaller pages or a narrower time window; JSON mode retains the
++          upstream pagination contract.
+         'schema':
+           'type': 'integer'
+           'minimum': 0
