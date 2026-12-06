@@ -430,10 +430,14 @@ def report(root, remote):
             *openwrt.glob("staging_dir/toolchain-*"), *openwrt.glob("staging_dir/host*"),
         ],
         "Target intermediates (within the primary workspace)": list(openwrt.glob("build_dir/target-*")),
-        "Shared downloads (includes the Go module cache)": [
-            download_cache_path(),
+        "Shared downloads (total; includes the subdivisions below)": [download_cache_path()],
+        "Shared Go compilation and module caches": [
+            download_cache_path() / "go-build", download_cache_path() / "go-mod-cache",
         ],
-        "Persistent local compiler cache": [
+        "Shared verified prebuilt layers and release assets": [
+            download_cache_path() / ".jidu6111-prebuilt", download_cache_path() / "release-assets",
+        ],
+        "Persistent shared compiler cache": [
             Path(os.environ.get("JIDU6111_CCACHE_DIR") or
                  Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "jidu6111/ccache"),
         ],

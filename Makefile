@@ -3,6 +3,8 @@
 
 JOBS ?= 8
 CCACHE ?= 1
+# Release caching stays opt-in until full cached/uncached qualification.
+RELEASE_CCACHE ?= 0
 # Show native warnings without retaining verbose per-package logs.
 V ?= w
 # Prefer native incremental compilation; avoid duplicating both root filesystems by default.
@@ -175,7 +177,7 @@ export JIDU_OP_NOTES := $(NOTES)
 
 build-firmware:
 	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
-	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)"
+	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)"
 
 .PHONY: install-packages
 ADGUARD_PROFILE ?= auto
