@@ -173,7 +173,14 @@ safe_owned_dir "$FIXTURE_LEAF" "$(id -u)" "$(id -g)" "$FIXTURE_REPAIR"
 extra_command() { :; }
 . "$FIXTURE_INIT"
 procd_lock() { printf 'locked\n'; }
-uci() { printf '%s\n' "$FIXTURE_ENABLED"; }
+uci_validate_section() {
+    [ "$*" = 'adguardhome adguardhome config enabled:bool:0' ] || return 1
+    case "$FIXTURE_ENABLED" in
+        1|true|on|yes|enabled) enabled=1 ;;
+        0|false|off|no|disabled|'') enabled=0 ;;
+        *) return 1 ;;
+    esac
+}
 enabled() { [ "$FIXTURE_BOOT" = 1 ]; }
 status_service() { return "$FIXTURE_STATUS"; }
 stop() { printf 'stop\n'; }
@@ -185,6 +192,12 @@ recover
             (3, '1', '1', 'locked'),
             (4, '1', '1', 'locked\nstop\nstart'),
             (5, '1', '1', 'locked\nstop\nstart'),
+            (4, 'true', '1', 'locked\nstop\nstart'),
+            (4, 'on', '1', 'locked\nstop\nstart'),
+            (4, 'yes', '1', 'locked\nstop\nstart'),
+            (4, 'enabled', '1', 'locked\nstop\nstart'),
+            (4, 'false', '1', 'locked'),
+            (4, 'invalid', '1', 'locked'),
             (4, '0', '1', 'locked'),
             (4, '1', '0', 'locked'),
         ):

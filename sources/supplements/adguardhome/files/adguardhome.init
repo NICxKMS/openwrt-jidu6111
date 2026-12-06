@@ -105,7 +105,9 @@ recover() {
 	# Serialize queued events with explicit stop/restart. Recheck after
 	# acquiring the standard OpenWrt service lock.
 	procd_lock
-	[ "$(uci -q get adguardhome.config.enabled)" = 1 ] || return 0
+	local enabled
+	uci_validate_section 'adguardhome' 'adguardhome' 'config' 'enabled:bool:0' || return 0
+	[ "$enabled" = 1 ] || return 0
 	enabled || return 0
 	local state=0
 	status_service >/dev/null 2>&1 || state=$?

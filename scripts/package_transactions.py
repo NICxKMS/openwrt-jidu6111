@@ -55,7 +55,9 @@ def reviewed_changes(output, names, available, *, upgrade=False, engine_switch=N
 
 def adguard_state(remote, *, timeout=15):
     """Read service state and actual DNS bindings without changing the router."""
-    script = """enabled=$(uci -q get adguardhome.config.enabled || :)
+    script = """. /lib/functions.sh
+. /lib/functions/procd.sh
+uci_validate_section adguardhome adguardhome config 'enabled:bool:0' >/dev/null 2>&1 || exit 1
 printf 'uci=%s\\n' "$enabled"
 if /etc/init.d/adguardhome enabled >/dev/null 2>&1; then echo boot=1; else echo boot=0; fi
 if /etc/init.d/adguardhome status adguardhome >/dev/null 2>&1; then echo running=1; else echo running=0; fi
