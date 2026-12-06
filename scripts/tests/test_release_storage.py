@@ -38,6 +38,29 @@ class ScratchCleanupTests(unittest.TestCase):
             self.assertTrue(second.exists() and foreign.exists() and archives.exists())
             self.assertTrue((namespace / ("d" * 24)).is_symlink())
 
+    def test_automatic_prune_rechecks_ready_under_existing_package_lock(self):
+        from release_storage import prune_package_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "package-sdk-cache" / ("a" * 24)
+            group.parent.mkdir(mode=0o700)
+            group.mkdir(mode=0o700)
+            (group / ".jidu6111-owned").touch()
+            (group / "ready.json").write_text("current")
+            with (root / "package.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(ValueError, "missing, unowned or busy"):
+                    prune_package_cache(root, apply=True, group=group.name,
+                                        held_lock=lock.fileno(), expected_ready="stale")
+                self.assertTrue(group.exists())
+                prune_package_cache(root, apply=True, group=group.name,
+                                    held_lock=lock.fileno(), expected_ready="current")
+                self.assertFalse(group.exists())
+                # The duplicated descriptor must not release the caller's lock.
+                with (root / "package.lock").open("a") as other:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_interrupted_native_cache_prune_invalidates_ready_record(self):
         from release_storage import prune_package_cache
         with tempfile.TemporaryDirectory() as directory:

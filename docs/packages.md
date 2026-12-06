@@ -205,7 +205,13 @@ to source pins, recipe build commands, dependencies, module patches or
 other inputs require an isolated group. Readiness is removed before
 transition and restored only after successful native verification. Keep
 signed rollback packages; do not preserve a full SDK extraction for every
-obsolete application revision.
+obsolete application revision. After a verified, normally signed newer
+single-application override succeeds, the builder retires older generated
+cache groups for that same package, exact SDK and host inputs. Both AdGuard
+profiles must have succeeded before retirement. Equal/newer revisions,
+other SDKs, other dependency override graphs, qualification builds, active
+or unrecognized groups and signed feeds are preserved. Set
+`KEEP_SUPERSEDED=1` to retain older generated groups for investigation.
 
 Eight jobs remain the default for paired builds. The explicit four-job
 fallback requires a failed native compile and an observed Linux OOM-kill

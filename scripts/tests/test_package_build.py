@@ -189,6 +189,70 @@ class PackageBuildTests(unittest.TestCase):
             (source / "package/adguardhome/patches/app.patch").write_text("unrecorded edit")
             self.assertEqual(select_native_cache(root, previous, name, args), (name, None))
 
+    def test_retire_only_older_matching_verified_application_groups(self):
+        import fcntl
+        import os
+        from types import SimpleNamespace
+        from package_build import retire_superseded_package_groups, recipe_tree_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent = root / "package-sdk-cache"
+            parent.mkdir(mode=0o700)
+            package = "demo"
+            base = {"sdk": self.dev, "archives": {"sdk": "fixture"},
+                    "host": ["Linux", "x86_64"], "builder": "fixture"}
+            def group(letter, version, *, identity=base, name=package, tamper=False):
+                folder = parent / (letter * 24)
+                folder.mkdir(mode=0o700)
+                (folder / ".jidu6111-owned").touch()
+                (folder / "selected-package").write_text(name)
+                recipe = folder / "openwrt/package/demo"
+                recipe.mkdir(parents=True)
+                (recipe / "Makefile").write_text(f"PKG_VERSION:={version}\n")
+                old = {**identity, "recipes": {name: recipe_tree_digest(recipe)}}
+                (folder / "ready.json").write_text(json.dumps(old))
+                (folder / "openwrt/tmp").mkdir()
+                (folder / "openwrt/tmp/.packageinfo").write_text(
+                    f"Source-Makefile: package/demo/Makefile\nPackage: {name}\nVersion: {version}\n")
+                if tamper:
+                    (recipe / "Makefile").write_text("unexpected edit")
+                return folder
+            old = group("a", "1")
+            current = group("b", "2")
+            newer = group("c", "3")
+            other_sdk = group("d", "1", identity={**base, "sdk": self.stable})
+            other_package = group("e", "1", name="other")
+            modified = group("f", "1", tamper=True)
+            busy = group("0", "1")
+            output = root / "signed-feed"
+            output.mkdir()
+            (output / "firmware.json").write_text(json.dumps({"assets": {"demo-2.apk": "fixture"}}))
+            (output / "demo-2.apk").touch()
+            sdk = root / "sdk"
+            sdk.mkdir()
+            downloads = root / "downloads"
+            downloads.mkdir()
+            args = SimpleNamespace(package=package, recipe="explicit", output=output)
+            def compare(*argv, **kwargs):
+                a, b = map(int, argv[-2:])
+                return "<" if a < b else ">" if a > b else "="
+            fingerprint = (current / "ready.json").read_text()
+            fd = os.open(busy, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                with (root / "package.lock").open("a") as lock, patch("package_build.command", side_effect=compare):
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    args.qualification_public_key = "test-only"
+                    retire_superseded_package_groups(root, current, fingerprint, args, [args], lock.fileno())
+                    self.assertTrue(old.exists())
+                    args.qualification_public_key = None
+                    retire_superseded_package_groups(root, current, fingerprint, args, [args], lock.fileno())
+            finally:
+                os.close(fd)
+            self.assertFalse(old.exists())
+            for path in (current, newer, other_sdk, other_package, modified, busy, output, sdk, downloads):
+                self.assertTrue(path.exists(), path)
+
     @patch("package_build.command", return_value="fixture-tool-version")
     def test_pinned_packages_share_native_cache_but_external_graphs_do_not(self, command):
         from package_build import native_cache_group, native_selection_changed, clear_packaged_outputs

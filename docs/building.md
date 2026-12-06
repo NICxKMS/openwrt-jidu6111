@@ -170,6 +170,8 @@ Keep the configuration, source commit, compiler identity, complete error context
 | `make cleanup PRIMARY=1` | Include canonical workspace in preview |
 | `make prune-sdk` | Preview eligible retired-release SDK removal |
 
+Firmware updates use the existing native source/configuration transition: incompatible target objects are removed using native clean levels, unchanged host tools and compatible inputs are retained, and successful disposable builds remove their generated workspace. Marked abandoned scratch is reaped automatically. Retired SDK archives and recovery copies are not blindly deleted by a successful firmware build: the installed router, Stable, Development and unpublished candidates can require different exact SDK identities. Use the existing retirement and cleanup previews for those cases.
+
 Export needed images and APKs before cleaning. Use `PRIMARY=1 APPLY=1` only after inspecting the preview and preserving needed release assets. Cleanup checks ownership and locks; shared downloads, persistent compiler cache, SDKs and recovery assets are not ordinary scratch. Keep irreplaceable keys and recovery files backed up outside WSL.
 
 The build and package commands automatically clean eligible unlocked disposable scratch. `KEEP_FAILED=1` retains failed disposable builds for diagnosis. Use the [release guide](release-operations.md) for canonical release workspaces and [package guide](packages.md) for SDKs.

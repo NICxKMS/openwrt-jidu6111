@@ -18,7 +18,7 @@ import tempfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
-from release_storage import build_root, cleanup, download_cache_path
+from release_storage import build_root, cleanup, download_cache_path, prune_package_cache
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
                               channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
@@ -641,6 +641,90 @@ def select_native_cache(root, fingerprint, directory, args):
     return directory, None
 
 
+def selected_native_version(source, name):
+    """Read the selected package's version from native OpenWrt metadata."""
+    text = (source / "tmp/.packageinfo").read_text()
+    versions = []
+    active = False
+    for line in text.splitlines():
+        if line.startswith(("Source-Makefile: ", "Package: ")):
+            active = line == f"Package: {name}"
+        elif active and line.startswith("Version: "):
+            versions.append(line.removeprefix("Version: "))
+    if len(versions) != 1:
+        raise ValueError("Ambiguous native package version")
+    return versions[0]
+
+
+def retire_superseded_package_groups(root, native, fingerprint, args, variants, lock_fd):
+    """Retire older generated groups only after a verified replacement feed.
+
+    Scope this to one explicitly overridden application on the same exact
+    SDK and host graph. Qualification, downgrades, other packages, different
+    firmware bases and signed output feeds are not cleanup candidates.
+    """
+    if getattr(args, "qualification_public_key", None) or os.environ.get("KEEP_SUPERSEDED") == "1":
+        return
+    wanted = json.loads(fingerprint)
+    if set(wanted["recipes"]) != {args.package} or not args.recipe:
+        return
+    if args.package == "adguardhome" and len(variants) != 2:
+        return
+    versions = []
+    for variant in variants:
+        receipt = json.loads((variant.output / "firmware.json").read_text())
+        prefix = args.package + "-"
+        names = [name for name in receipt["assets"] if name.startswith(prefix) and name.endswith(".apk")]
+        if len(names) != 1:
+            raise ValueError("Cannot identify the verified replacement APK version")
+        versions.append(names[0][len(prefix):-4])
+    for folder in sorted((root / "package-sdk-cache").iterdir()):
+        if (folder == native or folder.is_symlink() or not folder.is_dir()
+                or not re.fullmatch(r"[a-f0-9]{24}", folder.name)
+                or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077):
+            continue
+        try:
+            ready = folder / "ready.json"
+            marker = folder / "selected-package"
+            if any(p.is_symlink() or not p.is_file() for p in (ready, marker, folder / ".jidu6111-owned")):
+                continue
+            previous = ready.read_text()
+            old = json.loads(previous)
+            if (not isinstance(old, dict) or set(old.get("recipes", {})) != {args.package}
+                    or {k: v for k, v in old.items() if k != "recipes"}
+                    != {k: v for k, v in wanted.items() if k != "recipes"}
+                    or marker.read_text() != args.package):
+                continue
+            source = folder / "openwrt"
+            existing = (source / package_recipe(source, args.package)).resolve(strict=True)
+            if not (existing.is_relative_to((folder / "recipes").resolve())
+                    or existing.is_relative_to((source / "package").resolve())):
+                continue
+            actual = (adguard_common_digest(existing) if args.package == "adguardhome"
+                      and (existing / "engine-profile").is_file() else recipe_tree_digest(existing))
+            if actual != old["recipes"][args.package]:
+                continue
+            old_version = selected_native_version(source, args.package)
+            if args.package == "adguardhome":
+                match = re.fullmatch(r".+([ox])-r[0-9]+", old_version)
+                if not match:
+                    continue
+                targets = [v for v in versions if re.fullmatch(r".+" + match[1] + r"-r[0-9]+", v)]
+            else:
+                targets = versions
+            if len(targets) != 1:
+                continue
+            apk = native / "openwrt/staging_dir/host/bin/apk"
+            if command(apk, "version", "-t", old_version, targets[0], text=True).strip() != "<":
+                continue
+            prune_package_cache(root, apply=True, group=folder.name, held_lock=lock_fd,
+                                expected_ready=previous)
+            print(f"Retired superseded native {args.package} cache: {folder.name}", flush=True)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+            print(f"Keeping native cache {folder.name}: {error}", file=sys.stderr)
+
+
+
 def clear_packaged_outputs(source):
     for pattern in ("*.apk", "packages.adb"):
         for path in (source / "bin").rglob(pattern):
@@ -803,6 +887,13 @@ def compile_package(args):
                 build_supplement(args, sdk, staging, tag, expected, feed, key, public,
                                  installed=installed["dual-band"], variants=variants, native=native,
                                  shared=reuse)
+            if reuse:
+                # The ready marker and verified output feeds now exist. Cleanup
+                # cannot affect a failed build or an isolated qualification.
+                try:
+                    retire_superseded_package_groups(root, native, fingerprint, args, variants, lock.fileno())
+                except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+                    print(f"Supplement built; cache retirement skipped: {error}", file=sys.stderr)
 
 
 def oom_kill_count(path=Path("/proc/vmstat")):
