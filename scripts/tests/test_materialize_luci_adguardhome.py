@@ -34,8 +34,14 @@ class LuCIMaterializationTests(unittest.TestCase):
             output = root / "out"
             with patch.object(MATERIALIZE.subprocess, "check_output",
                               return_value=self.archive(MATERIALIZE.SUBDIR + "/Makefile")), \
-                 patch.object(MATERIALIZE.subprocess, "run"):
+                 patch.object(MATERIALIZE.subprocess, "run") as apply:
                 self.assertEqual(MATERIALIZE.materialize(root, output), output)
+            self.assertEqual([c.args[0] for c in apply.call_args_list], [
+                ["git", "apply", "--no-index", "--check", str(MATERIALIZE.PATCH)],
+                ["git", "apply", "--no-index", str(MATERIALIZE.PATCH)],
+            ])
+            self.assertTrue(all(c.kwargs["check"] for c in apply.call_args_list))
+            self.assertTrue(all(c.kwargs["cwd"].name == "luci-app-adguardhome" for c in apply.call_args_list))
             self.assertEqual((output / "Makefile").read_text(), "PKG_NAME:=luci-app-adguardhome\n")
 
     def test_non_recipe_members_and_links_rejected(self):

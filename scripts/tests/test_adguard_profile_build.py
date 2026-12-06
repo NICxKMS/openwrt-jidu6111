@@ -50,10 +50,32 @@ class ProfileBuildTests(unittest.TestCase):
             command = attempts[0]
             self.assertEqual(command[command.index("--jobs") + 1], "8")
             self.assertEqual(command[command.index("--retry-jobs") + 1], "4")
-            self.assertIn("--next-profile", command)
+            next_profile = command.index("--next-profile")
+            self.assertEqual(command[next_profile + 1:next_profile + 3],
+                             [str(args.output / "recipe-experimental"), str(args.output / "experimental")])
+            self.assertEqual(command[command.index("--recipe") + 1], str(args.output / "recipe-optimized"))
+            self.assertEqual(command[command.index("--output") + 1], str(args.output / "optimized"))
             self.assertEqual(command[command.index("--qualification-public-key") + 1],
                              str(args.qualification_public_key.absolute()))
             self.assertEqual(command[command.index("--key") + 1], str(args.key.absolute()))
             self.assertIn("--exact-base", command)
             self.assertEqual((args.output / "optimized-exit-status").read_text(), "0\n")
             self.assertEqual((args.output / "experimental-exit-status").read_text(), "0\n")
+
+
+    def test_partial_profile_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            args = SimpleNamespace(output=root / "out", channel="development", tag="dev",
+                                   qualification_public_key=root / "pub", key=root / "test")
+            def run(command, **kwargs):
+                if "--jobs" in command:
+                    dest = args.output / "optimized"
+                    dest.mkdir()
+                    (dest / "qualification.json").touch()
+                    return SimpleNamespace(returncode=1)
+                return SimpleNamespace(returncode=0)
+            with patch.object(BUILD.subprocess, "run", side_effect=run):
+                self.assertEqual(BUILD.build_profiles(args), 1)
+            self.assertEqual((args.output / "optimized-exit-status").read_text(), "0\n")
+            self.assertEqual((args.output / "experimental-exit-status").read_text(), "1\n")

@@ -152,7 +152,7 @@ python3 -B scripts/build-adguardhome-profiles.py \
 
 The helper resolves the exact SDK once and uses one native workspace for both
 profiles. It builds with eight jobs and retries a failed native compilation
-with four jobs; it keeps one timestamped build log and separate receipts.
+with four jobs; it keeps one `build.log` with native timings and separate receipts.
 An optional `--go-bootstrap /path/to/precompiled/go` uses the pinned SDK's
 native external-bootstrap configuration. For example, obtain the matching
 Go 1.27.4 root with `GOTOOLCHAIN=go1.27.4 go env GOROOT` on a Linux host;

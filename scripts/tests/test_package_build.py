@@ -72,6 +72,63 @@ class PackageBuildTests(unittest.TestCase):
                     raise RuntimeError("fixture failure")
             self.assertFalse(cache.exists())
 
+    def test_native_compile_eight_then_clean_and_four_only_after_failure(self):
+        from package_build import build_supplement
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import os
+        import subprocess
+        for failures, success, expected in (
+                ([0], True, ["8"]),
+                ([1, 0], True, ["8", "clean", "4"]),
+                ([1, 1], False, ["8", "clean", "4"]),
+                ([-15], False, ["8"])):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                native = root / "native"
+                source = native / "openwrt"
+                (source / "bin").mkdir(parents=True)
+                (native / "recipes").mkdir()
+                cache = root / "downloads"
+                cache.mkdir()
+                (source / "dl").symlink_to(cache)
+                scratch = root / "scratch"
+                scratch.mkdir()
+                args = SimpleNamespace(package="adguardhome", recipe=None, dependency_recipe=[],
+                                       recipe_provenance={}, builder_sha256="fixture",
+                                       bootstrap_provenance=None, exact_base=True, jobs="8",
+                                       retry_jobs="4", verbosity="w")
+                events = []
+                codes = iter(failures)
+                def run(argv, **kwargs):
+                    if argv[0] == "flock":
+                        events.append(next(x[2:] for x in argv if isinstance(x, str) and x.startswith("-j")))
+                        rc = next(codes)
+                        if rc:
+                            raise subprocess.CalledProcessError(rc, argv)
+                        (source / "bin/adguardhome-1.0.1o-r3.apk").touch()
+                    elif str(argv[-1]).endswith("/clean"):
+                        events.append("clean")
+                    return subprocess.CompletedProcess(argv, 0)
+                with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(cache)}), \
+                     patch("package_build.build_root", return_value=root), \
+                     patch("package_build.package_recipe", return_value="package/adguardhome"), \
+                     patch("package_build.extract_feed"), patch("package_build.verify_builder_digest"), \
+                     patch("package_build.subprocess.run", side_effect=run), \
+                     patch("package_build.build_feed") as publish:
+                    def build():
+                        build_supplement(args, root, scratch, "tag", self.dev, root / "feed",
+                                         root / "key", b"public", installed={}, native=native)
+                    if success:
+                        build()
+                        publish.assert_called_once()
+                    else:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            build()
+                        publish.assert_not_called()
+                # The retained workspace first cleans its previous package.
+                self.assertEqual(events, ["clean", *expected])
+
     def test_sdk_cli_verbosity_defaults_to_warnings_and_accepts_explicit_verbose(self):
         from unittest.mock import patch
         from package_build import main
