@@ -101,7 +101,7 @@ the launcher). This is an opt-in qualification setting, not a new firmware
 configuration: the native OpenWrt compilation invocation selects its
 existing compiler wrappers and the shared cache, while the resolved
 Kconfig, Go cache namespace, SDK reconstruction and firmware identity
-checks remain unchanged. The disk guard also monitors the cache filesystem.
+checks remain unchanged. The disk guard also monitors the cache filesystem. Release qualification disables ccache BASEDIR path rewriting: the compiler retains its existing prefix maps, including header paths used by __FILE__. This trades some cross-workspace cache hits for reproducibility. Local development caching remains unchanged.
 Keep the uncached default until controlled complete firmware comparisons
 pass. Do not bypass native input seals or cleanup checks to force reuse of
 an older launcher workspace; use a separate root if compatibility is not
