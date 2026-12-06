@@ -145,8 +145,8 @@ class InstallerTests(unittest.TestCase):
     def test_adguard_profile_discovery_requires_install_receipt_and_explicit_experimental(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            opt = root / self.identity.build_id / "adguardhome" / "1.0.1o-r5"
-            exp = root / self.identity.build_id / "adguardhome" / "1.0.1x-r5"
+            opt = root / self.identity.build_id / "adguardhome" / "1.0.1o-r6"
+            exp = root / self.identity.build_id / "adguardhome" / "1.0.1x-r6"
             for path in (opt, exp):
                 path.mkdir(parents=True)
                 (path / "qualification.json").write_text("{}")
@@ -170,15 +170,15 @@ class InstallerTests(unittest.TestCase):
     def test_adguard_empty_state_home_uses_home_default(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            opt = home / ".local/state/jidu6111/supplements" / self.identity.build_id / "adguardhome" / "1.0.1o-r5"
+            opt = home / ".local/state/jidu6111/supplements" / self.identity.build_id / "adguardhome" / "1.0.1o-r6"
             opt.mkdir(parents=True)
             (opt / "firmware.json").write_text("{}")
             with patch.dict(os.environ, {"XDG_STATE_HOME": ""}), patch.object(Path, "home", return_value=home):
                 self.assertEqual(INSTALLER.adguard_profile_feed(self.identity, "optimized"), ("optimized", opt))
 
     def test_adguard_profile_catalog_matches_only_one_exact_daemon(self):
-        opt = {"adguardhome": {"version": "1.0.1o-r5"}}
-        exp = {"adguardhome": {"version": "1.0.1x-r5"}}
+        opt = {"adguardhome": {"version": "1.0.1o-r6"}}
+        exp = {"adguardhome": {"version": "1.0.1x-r6"}}
         INSTALLER.validate_adguard_profile(opt, "optimized")
         INSTALLER.validate_adguard_profile(exp, "experimental")
         for catalog, profile in ((opt, "experimental"), (exp, "optimized"),
@@ -188,17 +188,17 @@ class InstallerTests(unittest.TestCase):
 
     def test_adguard_engine_switch_from_current_and_historical_versions(self):
         for installed, profile, expected in (
-            ("1.0.1-r3", "experimental", ("1.0.1-r3", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1-r4", "optimized", ("1.0.1-r4", "1.0.1o-r5", "Upgrading")),
-            ("1.0.1-r5", "experimental", ("1.0.1-r5", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1-r6", "optimized", ("1.0.1-r6", "1.0.1o-r5", "Upgrading")),
-            ("1.0.1-r7", "optimized", ("1.0.1-r7", "1.0.1o-r5", "Upgrading")),
-            ("1.0.1o-r1", "experimental", ("1.0.1o-r1", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1x-r1", "optimized", ("1.0.1x-r1", "1.0.1o-r5", "Downgrading")),
+            ("1.0.1-r3", "experimental", ("1.0.1-r3", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1-r4", "optimized", ("1.0.1-r4", "1.0.1o-r6", "Upgrading")),
+            ("1.0.1-r5", "experimental", ("1.0.1-r5", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1-r6", "optimized", ("1.0.1-r6", "1.0.1o-r6", "Upgrading")),
+            ("1.0.1-r7", "optimized", ("1.0.1-r7", "1.0.1o-r6", "Upgrading")),
+            ("1.0.1o-r1", "experimental", ("1.0.1o-r1", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1x-r1", "optimized", ("1.0.1x-r1", "1.0.1o-r6", "Downgrading")),
             ("1.0.1x-r1", "experimental", None),
             ("1.0.1o-r1", "optimized", None),
-            ("1.0.1o-r3", "experimental", ("1.0.1o-r3", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1x-r3", "optimized", ("1.0.1x-r3", "1.0.1o-r5", "Downgrading")),
+            ("1.0.1o-r3", "experimental", ("1.0.1o-r3", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1x-r3", "optimized", ("1.0.1x-r3", "1.0.1o-r6", "Downgrading")),
             ("1.0.1-r3", "optimized", None),
             ("1.0.1-r4", "experimental", None),
             ("1.0.1-r5", "optimized", None),
@@ -206,12 +206,12 @@ class InstallerTests(unittest.TestCase):
             ("1.0.1-r7", "experimental", None),
             ("1.0.1o-r3", "optimized", None),
             ("1.0.1x-r3", "experimental", None),
-            ("1.0.1o-r2", "experimental", ("1.0.1o-r2", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1x-r2", "optimized", ("1.0.1x-r2", "1.0.1o-r5", "Downgrading")),
-            ("1.0.1o-r4", "experimental", ("1.0.1o-r4", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1x-r4", "optimized", ("1.0.1x-r4", "1.0.1o-r5", "Downgrading")),
-            ("1.0.1o-r5", "experimental", ("1.0.1o-r5", "1.0.1x-r5", "Upgrading")),
-            ("1.0.1x-r5", "optimized", ("1.0.1x-r5", "1.0.1o-r5", "Downgrading")),
+            ("1.0.1o-r2", "experimental", ("1.0.1o-r2", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1x-r2", "optimized", ("1.0.1x-r2", "1.0.1o-r6", "Downgrading")),
+            ("1.0.1o-r4", "experimental", ("1.0.1o-r4", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1x-r4", "optimized", ("1.0.1x-r4", "1.0.1o-r6", "Downgrading")),
+            ("1.0.1o-r5", "experimental", ("1.0.1o-r5", "1.0.1x-r6", "Upgrading")),
+            ("1.0.1x-r5", "optimized", ("1.0.1x-r5", "1.0.1o-r6", "Downgrading")),
             ("1.0.1x-r99", "optimized", None),
             ("1.0.0-r4", "optimized", None),
         ):

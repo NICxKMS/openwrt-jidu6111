@@ -1,0 +1,108 @@
+diff --git a/internal/configmgr/querylog.go b/internal/configmgr/querylog.go
+index 1eca65b..4669659 100644
+--- a/internal/configmgr/querylog.go
++++ b/internal/configmgr/querylog.go
+@@ -6,13 +6,21 @@ import (
+ 	"github.com/AdguardTeam/golibs/validate"
+ )
+ 
++const (
++	// DefaultQueryLogStorageMode is the embedded query-log storage default.
++	DefaultQueryLogStorageMode = "lz4"
++
++	// DefaultQueryLogStorageMaxMiB is the default compressed storage budget.
++	DefaultQueryLogStorageMaxMiB = 16
++)
++
+ // QueryLogConfig is the on-disk query log configuration.
+ type QueryLogConfig struct {
+ 	// StorageMode selects the optional downstream compressed backend.
+-	StorageMode string `yaml:"storage_mode,omitempty"`
++	StorageMode string `yaml:"storage_mode"`
+ 
+ 	// StorageMaxMiB bounds compressed query-log block storage, including staging.
+-	StorageMaxMiB uint `yaml:"storage_max_mib,omitempty"`
++	StorageMaxMiB uint `yaml:"storage_max_mib"`
+ 
+ 	// DirPath is the custom directory for logs.  If it's empty the default
+ 	// directory will be used.
+diff --git a/internal/home/config.go b/internal/home/config.go
+index 1753e1b..9be4341 100644
+--- a/internal/home/config.go
++++ b/internal/home/config.go
+@@ -288,6 +288,8 @@ var config = &configuration{
+ 		PortDNSOverQUIC: defaultPortQUIC,
+ 	},
+ 	QueryLog: configmgr.QueryLogConfig{
++		StorageMode:    configmgr.DefaultQueryLogStorageMode,
++		StorageMaxMiB:  configmgr.DefaultQueryLogStorageMaxMiB,
+ 		DirPath:        "",
+ 		Ignored:        []string{},
+ 		Interval:       timeutil.Duration(90 * timeutil.Day),
+@@ -570,6 +572,7 @@ func validateConfig(ctx context.Context, l *slog.Logger, fileData []byte) (err e
+ 	var errs []error
+ 	errs = validate.Append(errs, "dhcp", config.DHCP)
+ 	errs = validate.Append(errs, "http", &config.HTTPConfig)
++	errs = validate.Append(errs, "querylog", &config.QueryLog)
+ 	errs = validate.Append(errs, "clients", config.Clients)
+ 
+ 	if len(errs) > 0 {
+diff --git a/internal/home/config_internal_test.go b/internal/home/config_internal_test.go
+index 6ab92ac..b55945a 100644
+--- a/internal/home/config_internal_test.go
++++ b/internal/home/config_internal_test.go
+@@ -5,9 +5,11 @@ import (
+ 	"path/filepath"
+ 	"testing"
+ 
++	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
+ 	"github.com/AdguardTeam/golibs/testutil"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
++	yaml "go.yaml.in/yaml/v4"
+ )
+ 
+ func TestConfigFilePath(t *testing.T) {
+@@ -89,3 +91,42 @@ func TestConfigFilePath(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// TestQueryLogStorageDefaults exercises the same preseeded YAML decoding and
++// serialization used by startup and the native configuration writer.
++func TestQueryLogStorageDefaults(t *testing.T) {
++	for _, tc := range []struct {
++		name, data, mode string
++		budget           uint
++		valid            bool
++	}{
++		{"missing", "enabled: false\nsize_memory: 77\n", "lz4", 16, true},
++		{"json", "storage_mode: json\nenabled: false\nsize_memory: 77\n", "json", 16, true},
++		{"hc", "storage_mode: lz4hc\nstorage_max_mib: 8\nenabled: false\nsize_memory: 77\n", "lz4hc", 8, true},
++		{"explicit_zero", "storage_mode: lz4\nstorage_max_mib: 0\nenabled: false\nsize_memory: 77\n", "lz4", 0, true},
++		{"explicit_empty", "storage_mode: \"\"\nenabled: false\nsize_memory: 77\n", "", 16, true},
++		{"bad_mode", "storage_mode: invalid\nenabled: false\nsize_memory: 77\n", "invalid", 16, false},
++		{"bad_budget", "storage_mode: lz4\nstorage_max_mib: 1\nenabled: false\nsize_memory: 77\n", "lz4", 1, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			c := config.QueryLog
++			require.NoError(t, yaml.Unmarshal([]byte(tc.data), &c))
++			assert.Equal(t, tc.mode, c.StorageMode)
++			assert.Equal(t, tc.budget, c.StorageMaxMiB)
++			assert.False(t, c.Enabled)
++			assert.Equal(t, uint(77), c.MemSize)
++			if !tc.valid {
++				require.Error(t, c.Validate())
++				return
++			}
++			require.NoError(t, c.Validate())
++			data, err := yaml.Marshal(c)
++			require.NoError(t, err)
++			assert.Contains(t, string(data), "storage_mode:")
++			assert.Contains(t, string(data), "storage_max_mib:")
++			var roundTrip configmgr.QueryLogConfig
++			require.NoError(t, yaml.Unmarshal(data, &roundTrip))
++			assert.Equal(t, c, roundTrip)
++		})
++	}
++}

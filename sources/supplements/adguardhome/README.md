@@ -117,8 +117,8 @@ The existing patch catalog records upstream provenance and dependencies.
 The compact shortcut index includes the host-index sizing correction; do
 not additionally apply PR54 or PR59. The local window-order adaptation
 preserves the pinned release's matching order. The parsed-rule cache is
-bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r5. The experimental profile is
-1.0.1x-r5 and selects the complete pinned urlfilter revision 909f167 instead
+bounded to 16,384 entries per storage. The default optimized profile is 1.0.1o-r6. The experimental profile is
+1.0.1x-r6 and selects the complete pinned urlfilter revision 909f167 instead
 of the optimized urlfilter series. All common application, golibs and
 dnsproxy patches apply to both profiles. The rebuild lifecycle backport deliberately excludes the upstream
 fingerprint and forced-GC policy changes. Existing staging, subscription
@@ -198,9 +198,9 @@ switching or second daemon is required.
 Once separately authorized trusted signing has produced both installable feeds,
 store them under the matching firmware build ID:
 
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r5/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1o-r6/`
   — AdGuard Home — Optimized.
-- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r5/`
+- `$XDG_STATE_HOME/jidu6111/supplements/<build-id>/adguardhome/1.0.1x-r6/`
   — AdGuard Home — Experimental Filter.
 
 The default state root is `~/.local/state`. Run `make install-packages` to
@@ -267,13 +267,12 @@ liveness check, not a proof of unrestricted upstream resolution.
 
 ### Optional compressed query logging
 
-The r5 profiles include the same optional compressed storage backend.
-Existing installations keep JSON logging until explicitly configured.
+The future r6 profiles populate missing query-log storage settings on startup using the native YAML loader and configuration writer. Existing explicit settings are retained; a missing mode defaults to fast LZ4 and a missing budget to 16 MiB.
 Query history is disposable; changing formats or recovering corrupt storage
 may discard it. DNS availability takes precedence over optional log storage.
 
 In the existing `querylog:` section of AdGuardHome.yaml, the supported
-`storage_mode` values are `json` (or omitted), `lz4` (recommended fast
+`storage_mode` values are `json` (explicit), `lz4` (recommended fast
 compression), and `lz4hc` (higher compression). Compressed modes accept
 `storage_max_mib` from 3 to 256, with 16 MiB used when omitted or zero.
 JSON mode ignores this budget. Keep 16 MiB initially on a 512 MiB router.

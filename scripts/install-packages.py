@@ -45,8 +45,8 @@ FEATURED = {
 
 
 ADGUARD_PROFILES = {
-    "optimized": ("AdGuard Home — Optimized", "1.0.1o-r5"),
-    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1x-r5"),
+    "optimized": ("AdGuard Home — Optimized", "1.0.1o-r6"),
+    "experimental": ("AdGuard Home — Experimental Filter", "1.0.1x-r6"),
 }
 
 
@@ -66,6 +66,8 @@ ADGUARD_ENGINE_VERSIONS = {
     "1.0.1x-r3": "experimental",
     "1.0.1o-r4": "optimized",
     "1.0.1x-r4": "experimental",
+    "1.0.1o-r5": "optimized",
+    "1.0.1x-r5": "experimental",
     **{version: name for name, (_, version) in ADGUARD_PROFILES.items()},
 }
 
