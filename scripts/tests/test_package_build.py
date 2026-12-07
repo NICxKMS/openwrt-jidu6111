@@ -848,7 +848,7 @@ class PackageBuildTests(unittest.TestCase):
             args = SimpleNamespace(package="demo", recipe=None, dependency_recipe=[],
                                    jobs="8", key=key, output=root / "output",
                                    channel="stable", tag=None, exact_base=True)
-            for failure in ("reserve", "feed"):
+            for failure in ("reserve", "feed", "post-extraction reserve"):
                 with self.subTest(failure=failure), ExitStack() as stack:
                     stack.enter_context(patch.dict("os.environ", {"JIDU6111_DOWNLOAD_CACHE": str(cache)}))
                     stack.enter_context(patch("package_build.build_root", return_value=root))
@@ -860,17 +860,25 @@ class PackageBuildTests(unittest.TestCase):
                     stack.enter_context(patch("package_build.select_native_cache",
                                               return_value=("adguard-sdk-cache", None)))
                     mutation = stack.enter_context(patch("package_build.build_supplement"))
-                    if failure == "reserve":
+                    if failure != "feed":
                         original_run = subprocess.run
+                        events = []
                         def run(argv, **kwargs):
                             if "--check" in argv:
-                                raise subprocess.CalledProcessError(1, argv)
+                                events.append("check")
+                                if failure == "reserve" or events == ["check", "extract", "check"]:
+                                    raise subprocess.CalledProcessError(1, argv)
+                                return subprocess.CompletedProcess(argv, 0)
                             return original_run(argv, **kwargs)
-                        runner = stack.enter_context(patch("package_build.subprocess.run", side_effect=run))
+                        def extract(*args):
+                            events.append("extract")
+                        stack.enter_context(patch("package_build.subprocess.run", side_effect=run))
+                        stack.enter_context(patch("package_build.extract_feed", side_effect=extract))
                         with self.assertRaises(subprocess.CalledProcessError) as raised:
                             compile_package(args)
                         self.assertIn("--check", raised.exception.cmd)
-                        self.assertTrue(any("--check" in call.args[0] for call in runner.call_args_list))
+                        self.assertEqual(events, ["check"] if failure == "reserve"
+                                         else ["check", "extract", "check"])
                     else:
                         extract = stack.enter_context(patch("package_build.extract_feed", side_effect=ValueError("bad feed")))
                         with self.assertRaisesRegex(ValueError, "bad feed"):

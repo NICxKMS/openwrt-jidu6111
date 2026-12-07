@@ -995,10 +995,14 @@ def preflight_supplement(variants, staging, feed, cache):
         overrides = recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)
         if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(overrides.items())}:
             raise ValueError("Recipe provenance changed before SDK compilation")
-    subprocess.run(["python3", "-B", Path(__file__).with_name("build-space.py"),
-                    "--path", staging, "--path", cache, "--check"], check=True)
+    check_space = ["python3", "-B", Path(__file__).with_name("build-space.py"),
+                   "--path", staging, "--path", cache, "--check"]
+    subprocess.run(check_space, check=True)
     canonical = staging / "canonical"
     extract_feed(feed, canonical)
+    # Extraction consumes space too. Refuse before invalidating ready.json
+    # if the feed has taken either filesystem below its live reserve.
+    subprocess.run(check_space, check=True)
     return canonical
 
 

@@ -31,7 +31,7 @@ A test result is not a substitute for actual APK/firmware qualification.
 | C06 | Consistent cache path, ownership and overlap checks | Implemented | Shared download validator across all managed builders; protects current and default roots, native checkout, exact SDK and recovery directories. Local compiler-cache overlap and write-permission checks match release policy. |
 | C07 | Guard separately mounted compiler-cache filesystem | Implemented | Uses actual configured local cache directory; reserve unchanged. |
 | C08 | Corrupt immutable download recovery | Implemented | One acquisition per invocation; old blob retained until verified replacement; reject unexpected entries. |
-| C09 | Preserve ready SDK before any mutation | Implemented | Input provenance, disk-reserve preflight and canonical feed extraction precede the native workspace transaction; post-mutation failures remain fail-closed. |
+| C09 | Preserve ready SDK before any mutation | Implemented | Input provenance, canonical feed extraction and disk-reserve checks before and after extraction precede the native workspace transaction; post-mutation failures remain fail-closed. |
 | C10 | Recover native objects after interrupted compilation | Measure first | Only if recurring recoverable failures justify more state handling. |
 
 ## Performance and maintenance
