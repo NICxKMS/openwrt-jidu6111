@@ -2,12 +2,12 @@
 
 Native noarch recipe for the immutable upstream tag v3.2.2, commit
 `495038fd673a2146be08c2c4b76f77125c3c274b`. The archive SHA-256 is in the
-Makefile. The upstream source is pinned; release r3 adds a narrowly scoped patch to
-the controller's fping input path. The upstream script's internal version
+Makefile. The upstream source is pinned; release r4 includes a narrow patch
+to the controller's fping input path. The upstream script's internal version
 text remains 3.2.1 even at the v3.2.2 tag. The library/defaults scripts
 and GPL-2.0 license are unmodified. No upstream setup/uninstall script runs.
 
-The r3 patch frames each fping response as an atomic message before sending
+The r4 patch frames each fping response as an atomic message before sending
 it alongside traffic-rate samples into the controller's shared pipe. It also
 validates rate, timestamp, sequence, RTT and reflector fields before numeric
 arithmetic. This guards against the interleaved fping/SARS records observed
