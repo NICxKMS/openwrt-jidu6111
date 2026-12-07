@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=status-leds
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=MIT
 PKGARCH:=all
 
@@ -12,7 +12,7 @@ define Package/status-leds
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=User-configurable LED status rules
-  DEPENDS:=+ubus +uci +coreutils-stat
+  DEPENDS:=+ubus +uci +jsonfilter +coreutils-stat
   PKGARCH:=all
 endef
 
