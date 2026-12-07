@@ -15,15 +15,20 @@ in the live December 2026 crash loop.
 
 Test the controller against the exact router/fping version before any live
 rollout. “Monitor-only” is a manual test procedure, not a package command or
-UCI mode: with the production service stopped, make a private temporary copy
-of the controller profile, set both `adjust_dl_shaper_rate=0` and
-`adjust_ul_shaper_rate=0`, and set both base rates to the live SQM limits.
-Run the pinned controller against that copy for a bounded time with no other
-controller running; verify latency samples, error logs and unchanged `tc`
-qdiscs. Discard the temporary profile after testing. The upstream script is
-not supervised by procd in this isolated test, so never leave it running as a
-production instance. Package install or upgrade does not imply that the
-controller should be re-enabled.
+UCI mode. Before testing, record the current `cake-autorate.primary.enabled`
+flag and init boot-enabled state. Temporarily set the UCI flag to 0 and commit,
+stop the production service, and disable its init service to prevent hotplug
+or procd from relaunching it. Verify no existing controller process remains.
+Make a private temporary copy of the controller profile, set both
+`adjust_dl_shaper_rate=0` and `adjust_ul_shaper_rate=0`, and set both base
+rates to the live SQM limits. Run the pinned controller against that copy for
+a bounded time with no other controller running; verify latency samples,
+error logs and unchanged `tc` qdiscs. Ensure the isolated process exits and
+discard the temporary profile before restoring the original UCI and boot
+states. Restart the supervised service only if it was originally active and
+the queues are healthy. The isolated test is not supervised by procd; never
+leave it running as a production instance. Package installation or upgrade
+does not imply that the controller should be re-enabled.
 
 Build with the repository's explicit supplemental RECIPE workflow against the
 exact supported firmware SDK. Keep the matching signed feed and manifest.
