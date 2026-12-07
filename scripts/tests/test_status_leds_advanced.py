@@ -98,7 +98,7 @@ printf '%s\\n' "$v"
         script = script.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin', f'PATH={self.bin}:/usr/bin:/bin')
         script = script.replace('/etc/init.d/led restart', ':')
         script = script.replace('[ "$(id -u)" = 0 ] || exit 1', ': # mocked root')
-        script = script.replace('= 0:700 ] || exit 1', '= 1000:700 ] || exit 1')
+        script = script.replace('= 0:700 ] || exit 1', f'= {os.getuid()}:700 ] || exit 1')
         self.script = self.p / 'status-leds'
         self.script.write_text(script)
         self.script.chmod(0o700)
