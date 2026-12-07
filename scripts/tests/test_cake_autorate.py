@@ -16,6 +16,15 @@ class CakeRecipe(unittest.TestCase):
                        if line.strip().startswith('DEPENDS:='))
         self.assertIn('+coreutils-stat', depends)
 
+    def test_health_cron_hooks_reload_an_already_running_daemon(self):
+        makefile = (RECIPE / 'Makefile').read_text()
+        postinst = makefile.split('define Package/cake-autorate/postinst', 1)[1].split('endef', 1)[0]
+        postrm = makefile.split('define Package/cake-autorate/postrm', 1)[1].split('endef', 1)[0]
+        for section in (postinst, postrm):
+            self.assertIn('/etc/init.d/cron status', section)
+            self.assertIn('/etc/init.d/cron restart', section)
+            self.assertIn('nicx-cake-autorate-health-v1', section)
+
 
 class CakeLifecycle(unittest.TestCase):
     def setUp(self):

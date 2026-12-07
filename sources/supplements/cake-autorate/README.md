@@ -2,7 +2,7 @@
 
 Native noarch recipe for the immutable upstream tag v3.2.2, commit
 `495038fd673a2146be08c2c4b76f77125c3c274b`. The archive SHA-256 is in the
-Makefile. The upstream source is pinned. Release r5 retains the r4 parser
+Makefile. The upstream source is pinned. Release r6 retains the r4 parser
 patch and adds a read-only health checker that can report disabled service
 status without opting users into autorate. The upstream script's internal
 version text remains 3.2.1 even at the v3.2.2 tag. The library/defaults scripts
@@ -53,6 +53,11 @@ rate-adjustment flags, and configured bounds. It distinguishes `healthy`,
 is idle is **not a failure** and the status does not estimate subscribed line
 capacity. Healthy means the controller has recent processing evidence; it does
 not guarantee every bandwidth increase or a speed test result.
+
+Package installation/removal explicitly reloads an already running OpenWrt
+cron service after modifying its crontab, because direct appends may not be
+noticed by a previously running BusyBox crond. A disabled cron service is not
+enabled automatically.
 
 Every two minutes OpenWrt cron invokes
 `cake-autorate-health --watch`. It records **only state/reason transitions**
