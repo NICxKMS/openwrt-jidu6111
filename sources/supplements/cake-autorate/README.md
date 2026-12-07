@@ -2,7 +2,7 @@
 
 Native noarch recipe for the immutable upstream tag v3.2.2, commit
 `495038fd673a2146be08c2c4b76f77125c3c274b`. The archive SHA-256 is in the
-Makefile. The upstream source is pinned. Release r6 retains the r4 parser
+Makefile. The upstream source is pinned. Release r7 retains the r4 parser
 patch and adds a read-only health checker that can report disabled service
 status without opting users into autorate. The upstream script's internal
 version text remains 3.2.1 even at the v3.2.2 tag. The library/defaults scripts
@@ -54,30 +54,14 @@ is idle is **not a failure** and the status does not estimate subscribed line
 capacity. Healthy means the controller has recent processing evidence; it does
 not guarantee every bandwidth increase or a speed test result.
 
-Package installation/removal explicitly reloads an already running OpenWrt
-cron service after modifying its crontab, because direct appends may not be
-noticed by a previously running BusyBox crond. A disabled cron service is not
-enabled automatically.
-
-Every two minutes OpenWrt cron invokes
-`cake-autorate-health --watch`. It records **only state/reason transitions**
-in syslog under the tag `cake-autorate-health` and keeps deduplication state
-under `/var/run` (RAM). It does not create a resident watchdog, change SQM,
-restart services, or install an external alert transport. Monitor these
-syslog transitions with the existing Router Monitor/log pipeline, and view
-configured rates and recent `SUMMARY`/ `SHAPER` evidence in its Services
-details. To receive a notification off-router, configure a connected alert
-channel or scheduled health watch; syslog alone is not a phone push alert.
-If the controller is running without recent valid records, health is
-`degraded` rather than being falsely reported healthy. Enabling
-`enable_sleep_function=0` gives continuous records for this check; users who
-keep sleep enabled may occasionally see stale-record warnings while idle.
-
-Use `logread | grep cake-autorate-health` for transition history. On an
-unexpected `broken` or `degraded` status, inspect `/etc/init.d/cake-autorate
-status`, `tc qdisc show dev wan`, `tc qdisc show dev ifb4wan` and the
-bounded controller log. Do not infer real line speed from the configured
-CAKE rate alone.
+The previous release's periodic cron health watcher is removed in r7.
+On upgrade its owned crontab entry is removed and an already-running cron
+service is reloaded only if necessary. No cron entries or background health
+jobs are installed. Read-only health JSON remains available on demand
+for a LuCI dashboard, the optional Status LEDs package, or a manual health
+check. Enabling continuous summary output does not create periodic syslog
+health alerts. A stale summary while idle with sleep enabled can indicate
+merely missing samples, not a link failure.
 
 ## Activation and recovery
 

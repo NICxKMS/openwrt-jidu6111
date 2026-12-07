@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=cake-autorate
 PKG_VERSION:=3.2.2
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 PKG_SOURCE_VERSION:=495038fd673a2146be08c2c4b76f77125c3c274b
 PKG_SOURCE:=$(PKG_SOURCE_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/lynxthecat/cake-autorate/archive
@@ -59,22 +59,17 @@ define Package/cake-autorate/preinst
 [ -n "$$IPKG_INSTROOT" ] || [ ! -x /etc/init.d/cake-autorate ] || /etc/init.d/cake-autorate stop
 endef
 
-# A single lightweight cron sample every two minutes; no resident watchdog.
-# Health state and transition deduplication live exclusively in /var/run.
+# Remove the previous release's cron watcher on upgrade. Preserve
+# the on-demand read-only health command for user-driven LED conditions.
 define Package/cake-autorate/postinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
-[ -d /etc/crontabs ] && [ ! -L /etc/crontabs ] || exit 0
-[ ! -L /etc/crontabs/root ] || exit 0
-[ -f /etc/crontabs/root ] || touch /etc/crontabs/root || exit 0
-if ! grep -Fq '# nicx-cake-autorate-health-v1' /etc/crontabs/root; then
-  printf '%s\n' '*/2 * * * * /usr/sbin/cake-autorate-health --watch >/dev/null 2>&1 # nicx-cake-autorate-health-v1' >> /etc/crontabs/root
-  chmod 600 /etc/crontabs/root
-fi
-# BusyBox crond can cache crontabs until reloaded: explicitly reload a
-# running cron service, without enabling a service the administrator disabled.
-if [ -x /etc/init.d/cron ] && /etc/init.d/cron status 2>/dev/null | grep -qx running; then
-  /etc/init.d/cron restart >/dev/null 2>&1 || :
+[ -f /etc/crontabs/root ] && [ ! -L /etc/crontabs/root ] || exit 0
+if grep -Fq '# nicx-cake-autorate-health-v1' /etc/crontabs/root; then
+  sed -i '/# nicx-cake-autorate-health-v1$$/d' /etc/crontabs/root
+  if [ -x /etc/init.d/cron ] && /etc/init.d/cron status 2>/dev/null | grep -qx running; then
+    /etc/init.d/cron restart >/dev/null 2>&1 || :
+  fi
 fi
 endef
 
