@@ -14,7 +14,9 @@ numeric() {
     [ -n "$1" ] && [ "${#1}" -le 9 ] || return 1
     case "$1" in *[!0-9]*) return 1;; esac
 }
-json() { printf '%s\n' "$1" | jsonfilter -e "$2" 2>/dev/null | head -n 1; }
+# Network/health fields must yield one value: multiple matches fail closed.
+# Avoid spawning head on every observation; successful results are cached.
+json() { printf '%s\n' "$1" | jsonfilter -e "$2" 2>/dev/null; }
 # WAN bandwidth is a point-in-time moving sample only. Previous
 # kernel counters live in this shell process, not in files/database.
 traffic_uint() {
@@ -138,21 +140,74 @@ observe() {
             [ "$target" = cake-autorate ] || return 1
             if [ "$checked" = 0 ]; then
                 checked=1
-                health=$(/usr/sbin/cake-autorate-health 2>/dev/null) || health=''
+                # Avoid hanging the LED process on a broken optional checker.
+                health=$(timeout 3 /usr/sbin/cake-autorate-health 2>/dev/null) || health=''
             fi
             observed=$(json "$health" '@.status') || return 1
             case "$observed" in healthy|degraded|broken|disabled) :;; *) return 1;; esac;;
         custom)
+            # User-supplied code may consume 2s per check. Cap total work
+            # to four invocations per refresh; all failures remain unknown.
+            [ "$custom_checks_used" -lt 4 ] || return 1
+            custom_checks_used=$((custom_checks_used+1))
             valid "$target" || return 1
             path="/etc/status-leds/checks/$target"
             [ -f "$path" ] && [ ! -L "$path" ] && [ -x "$path" ] || return 1
             [ "$(stat -c '%u' "$path" 2>/dev/null)" = 0 ] || return 1
             case "$(stat -c '%a' "$path" 2>/dev/null)" in 700|500|750|550|755|555) :;; *) return 1;; esac
-            observed=$(timeout 2 "$path" 2>/dev/null) || return 1
+            # Bound even a misbehaving admin check's stdout before shell
+            # command substitution can allocate an unbounded RAM string.
+            # The newline-delimited exit marker preserves timeout/failure
+            # semantics despite the output-limiting pipe.
+            local checked_output marker newline
+            newline='
+'
+            marker="${newline}!STATUS_LEDS_EXIT:0"
+            checked_output=$(
+                { timeout 2 "$path" 2>/dev/null
+                  printf '\n!STATUS_LEDS_EXIT:%s' "$?"
+                } | head -c 112
+            ) || return 1
+            case "$checked_output" in *"$marker") :;; *) return 1;; esac
+            observed=${checked_output%"$marker"}
+            observed=${observed%"$newline"}
             case "$observed" in *[!a-zA-Z0-9_.:-]*) return 1;; esac;;
         *) return 1;;
     esac
     [ -n "$observed" ] && [ "${#observed}" -le 80 ]
+}
+# All three RGB channels share each condition result within a policy scan.
+# Bounded in-process memoization avoids repeated ubus/custom/health calls.
+# No cache files or accumulating history. IDs and readings contain only the
+# restricted characters validated below, so records cannot inject delimiters.
+observe_once() {
+    local id="$1" record
+    observed=''
+    case "$id" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac
+    [ "${#id}" -le 80 ] || return 1
+    case "$observed_cache" in
+        *"|$id:"*)
+            record=${observed_cache#*"|$id:"}
+            record=${record%%|*}
+            case "$record" in
+                1:*) observed=${record#1:}; return 0;;
+                *) return 1;;
+            esac;;
+    esac
+    # Worst-case checks and memory use are bounded, regardless of how many
+    # UCI rules were added. Missing/failed checks are cached as unknown.
+    [ "$observations_used" -lt 32 ] || return 1
+    observations_used=$((observations_used+1))
+    if observe "$id"; then
+        # Preserve valid UCI values containing spaces/slashes, etc. Only
+        # the internal record delimiter cannot be stored in the cache;
+        # evaluate that value normally instead of changing its meaning.
+        case "$observed" in *'|'*) return 0;; esac
+        observed_cache="$observed_cache|$id:1:$observed|"
+        return 0
+    fi
+    observed_cache="$observed_cache|$id:0:|"
+    return 1
 }
 compare() {
     case "$2" in
@@ -182,7 +237,7 @@ check_condition() {
     config_get negate "$id" negate 0
     case "$negate" in 0|1) :;; *) invalid=1; return;; esac
     # Unknown observations do not satisfy positive or inverted tests.
-    if observe "$id"; then
+    if observe_once "$id"; then
         # Store Mbps threshold in UCI, compare measured kbit/s precisely.
         if [ "$kind" = traffic ]; then
             numeric "$expected" && [ "$expected" -le 100000 ] || { invalid=1; return; }
@@ -348,16 +403,26 @@ traffic_tx_kbps=0
 traffic_total_kbps=0
 traffic_polled=0
 traffic_available=0
+failed_leds=''
 sleeper=''
 trap '[ -z "$sleeper" ] || { kill "$sleeper" 2>/dev/null || :; wait "$sleeper" 2>/dev/null || :; }; exit 0' TERM INT
 trap restore EXIT
 logger -t status-leds -p daemon.notice 'Started LED rules'
 while :; do
     checked=0;health='';traffic_polled=0;traffic_available=0
+    observed_cache='';observations_used=0;custom_checks_used=0
     for led in $owners; do
         selected=0;want_mode='off:250:750';winner='default'
         config_foreach choose rule "$led"
-        apply "$led" || logger -t status-leds -p daemon.err "Failed to set LED $led"
+        if ! apply "$led"; then
+            # An unsupported kernel LED trigger can fail every poll.
+            # Report it only once per service lifetime, never flood syslog.
+            case " $failed_leds " in
+                *" $led "*) :;;
+                *) failed_leds="$failed_leds $led"
+                    logger -t status-leds -p daemon.err "Failed to set LED $led";;
+            esac
+        fi
     done
     sleep "$interval" &
     sleeper=$!

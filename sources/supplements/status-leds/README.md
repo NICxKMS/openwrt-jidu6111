@@ -91,6 +91,15 @@ usage, no traffic sampling occurs. Many matching LED rules still
 share **one WAN query and two sysfs counter reads at most per cycle**
 using ash builtins instead of launching an extra executable.
 
+Each unique condition is evaluated **once per refresh**, then reused
+for all three RGB channels and across higher/lower priority rules.
+Both successful results and failed/unknown results are cached only
+in RAM for that one scan. At most 32 distinct observations are
+evaluated per refresh, including at most four separately installed
+custom-script checks (each limited to 2 seconds). The CAKE health check
+is limited to 3 seconds. Excess configured conditions evaluate as
+unknown instead of initiating unbounded checks.
+
 The built-in traffic source intentionally supports only wan:rx,
 wan:tx and wan:total to avoid an unbounded list of sampled interfaces.
 Other interfaces can use a separately installed bounded custom check.
@@ -106,7 +115,9 @@ by WAN download >15 Mbps blinking blue, then idle/service rules.
 A single procd-supervised shell process scans conditions at a configurable
 5-60 second interval (default 15). Linux sysfs timer hardware performs
 blinks without additional loops or per-LED processes. Applied patterns
-are cached to avoid rewriting sysfs every scan. No separate periodic CAKE
+are cached to avoid rewriting sysfs every scan. Unsupported trigger
+errors are reported once per affected LED per service lifetime rather than
+flooding logd on every refresh. No separate periodic CAKE
 cron job is required. All state is in /var/run (RAM), no flash polling writes.
 On-demand read-only status: /usr/sbin/status-leds-status.
 
