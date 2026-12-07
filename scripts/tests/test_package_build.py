@@ -53,6 +53,34 @@ class PackageBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differ only"):
                 profile_variants(args)
 
+    def test_shared_adguard_marker_transfer_preserves_bytes_and_file_modes(self):
+        import stat
+        from package_build import copy_adguard_profile_marker, recipe_tree_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before, after = root / "current", root / "incoming"
+            for recipe in (before, after):
+                recipe.mkdir()
+                (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\n")
+                (recipe / "Makefile").chmod(0o644)
+            existing = before / "engine-profile"
+            incoming = after / "engine-profile"
+            existing.write_text("optimized\n")
+            existing.chmod(0o644)
+            incoming.write_text("experimental\n")
+            incoming.chmod(0o600)
+            self.assertNotEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(existing.read_bytes(), incoming.read_bytes())
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o600)
+            self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            # The reverse transition must work even with restrictive umask.
+            incoming.write_text("optimized\n")
+            incoming.chmod(0o644)
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
+            self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+
     @patch.dict("os.environ", {"KEEP_FAILED": "0"})
     def test_shared_native_cache_reused_invalidated_and_discarded(self):
         from package_build import reusable_profile_workspace
@@ -136,6 +164,7 @@ class PackageBuildTests(unittest.TestCase):
             recipe = root / "recipe"
             recipe.mkdir()
             (recipe / "Makefile").write_text("PKG_NAME:=adguardhome")
+            (recipe / "Makefile").chmod(0o644)
             marker = recipe / "engine-profile"
             marker.write_text("optimized\n")
             args = SimpleNamespace(package="adguardhome", recipe=str(recipe), dependency_recipe=[],

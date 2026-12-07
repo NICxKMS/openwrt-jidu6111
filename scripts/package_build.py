@@ -544,6 +544,18 @@ def adguard_common_digest(directory, *, application_update=False):
     return sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
 
 
+def copy_adguard_profile_marker(destination, incoming):
+    """Transfer both bytes and permission mode into a shared SDK recipe.
+
+    Mode-only profile differences must not leave a stale marker and fail the
+    strict incoming recipe tree digest after the shared profile transition.
+    """
+    source = incoming / "engine-profile"
+    target = destination / "engine-profile"
+    target.write_bytes(source.read_bytes())
+    shutil.copymode(source, target)
+
+
 def adguard_application_update(before, after):
     return (all((path / "engine-profile").is_file()
                 and (path / "engine-profile").read_text().strip() in {"optimized", "experimental"}
@@ -1070,8 +1082,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                     continue
                 if shared and name == variant.package == "adguardhome" and destination is not None and (destination / "engine-profile").is_file():
                     if adguard_common_digest(destination) == adguard_common_digest(Path(path)):
-                        marker = destination / "engine-profile"
-                        marker.write_bytes((Path(path) / "engine-profile").read_bytes())
+                        copy_adguard_profile_marker(destination, Path(path))
                         (destination / "Makefile").touch()
                         if recipe_tree_digest(destination) != variant.recipe_provenance[name]["tree_sha256"]:
                             raise ValueError("Shared profile recipe mismatch")
