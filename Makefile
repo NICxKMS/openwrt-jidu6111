@@ -3,6 +3,8 @@
 
 JOBS ?= 8
 CCACHE ?= 1
+CCACHE_MAXSIZE ?= 4Gi
+export CCACHE_MAXSIZE
 OPTIONAL_PACKAGES ?= 1
 # Native release caching qualified against independent uncached and warm builds.
 RELEASE_CCACHE ?= 1
@@ -25,7 +27,7 @@ LOCAL_LOCK := flock -n .
 DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
 # Refuse an existing permissive cache instead of silently changing its mode.
 PREPARE_DOWNLOAD_CACHE = (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)" && test "$$(stat -c %u -- "$(JIDU6111_DOWNLOAD_CACHE)")" = "$$(id -u)" && test "$$(stat -c %a -- "$(JIDU6111_DOWNLOAD_CACHE)")" = 700) || { echo 'Shared download cache must be private and owned by your account (chmod 700).' >&2; exit 1; }
-SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --
+SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --openwrt-ccache openwrt --
 
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
 COMMIT ?= $(shell git rev-parse HEAD)
@@ -44,6 +46,7 @@ help:
 	  'make configure       Configure both radio variants. BUILD_RADIO=dual-band or wcss-off selects one.' \
 	  '                     OPTIONAL_PACKAGES=0 skips explicit feed-only selections for local firmware checks.' \
 	  '                     Local ccache is enabled by default; use CCACHE=0 to disable it.' \
+	  '                     CCACHE_MAXSIZE=4Gi is the default trial compiler-cache limit.' \
 	  '                     Builds show warnings by default; add V=s only for verbose diagnostics.' \
 	  'make menuconfig      Customize this local build' \
 	  'make download        Prefetch source archives' \

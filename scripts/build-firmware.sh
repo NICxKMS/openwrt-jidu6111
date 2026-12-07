@@ -223,6 +223,7 @@ fi
 guard=(python3 -B "$project/scripts/build-space.py" --path "$workspace" --path "$downloads")
 cache_args=()
 if [[ $ccache == 1 ]]; then
+    cache_maxsize=${CCACHE_MAXSIZE:-4Gi}
     cache=$(realpath -m -- "${JIDU6111_CCACHE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/ccache}")
     [[ $cache =~ ^/[A-Za-z0-9_./+-]+$ && $cache != / ]] || fail 'Use a simple absolute compiler-cache path.'
     case "$cache/" in
@@ -241,9 +242,9 @@ if [[ $ccache == 1 ]]; then
     # Native BASEDIR rewrites compiler arguments, including header paths
     # used by __FILE__. Preserve the compiler's existing prefix mapping
     # and actual inputs; cross-directory hits may consequently be lower.
-    cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR=)
+    cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR= "CCACHE_MAXSIZE=$cache_maxsize")
     guard+=(--path "$cache")
-    printf 'Native release ccache: %s (resolved config unchanged)\n' "$cache"
+    printf 'Native release ccache: %s (limit %s; resolved config unchanged)\n' "$cache" "$cache_maxsize"
 fi
 guard+=(--)
 source="$workspace/source"

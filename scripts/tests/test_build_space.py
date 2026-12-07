@@ -24,6 +24,25 @@ class SpaceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     space.reserve()
 
+    def test_guard_uses_configured_ccache_and_skips_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = root / "openwrt"
+            tree.mkdir()
+            config = tree / ".config"
+            external = root / "external-cache"
+            for text, expected in (
+                ("# CONFIG_CCACHE is not set\n", []),
+                ("CONFIG_CCACHE=y\n", [tree / ".ccache"]),
+                ('CONFIG_CCACHE=y\nCONFIG_CCACHE_DIR=""\n', [tree / ".ccache"]),
+                (f'CONFIG_CCACHE=y\nCONFIG_CCACHE_DIR="{external}"\n', [external]),
+            ):
+                config.write_text(text)
+                self.assertEqual(space.openwrt_ccache(tree), expected)
+            config.write_text('CONFIG_CCACHE=y\nCONFIG_CCACHE_DIR="relative"\n')
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                space.openwrt_ccache(tree)
+
     def test_checks_bytes_and_inodes(self):
         for free, inodes in ((500, 10000), (2000, 100)):
             stat = Mock(f_bavail=free, f_frsize=space.MIB, f_files=100000, f_favail=inodes)

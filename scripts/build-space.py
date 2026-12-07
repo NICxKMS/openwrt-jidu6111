@@ -25,6 +25,23 @@ def reserve():
     return value * MIB
 
 
+def openwrt_ccache(tree):
+    """Monitor the actual configured native cache, not an unused env default."""
+    tree = Path(tree).resolve()
+    config = (tree / ".config").read_text().splitlines()
+    if "CONFIG_CCACHE=y" not in config:
+        return []
+    values = [line for line in config if line.startswith("CONFIG_CCACHE_DIR=")]
+    if not values or values == ['CONFIG_CCACHE_DIR=""']:
+        return [tree / ".ccache"]
+    if len(values) != 1:
+        raise ValueError("Multiple native compiler-cache directories")
+    match = re.fullmatch(r'CONFIG_CCACHE_DIR="(/[A-Za-z0-9_./+-]+)"', values[0])
+    if not match:
+        raise ValueError("Use a simple absolute native compiler-cache path")
+    return [Path(match[1])]
+
+
 def filesystems(paths):
     result = {}
     for raw in paths:
@@ -213,6 +230,7 @@ def run(paths, command, minimum):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--path", action="append", required=True)
+    parser.add_argument("--openwrt-ccache", type=Path, help="also monitor configured local ccache")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -220,7 +238,8 @@ def main():
     if args.check == bool(command):
         parser.error("choose --check or a command after --")
     try:
-        return run(filesystems(args.path), command, reserve())
+        paths = args.path + (openwrt_ccache(args.openwrt_ccache) if args.openwrt_ccache else [])
+        return run(filesystems(paths), command, reserve())
     except (OSError, ValueError, RuntimeError) as error:
         print(error, file=sys.stderr)
         return 1
