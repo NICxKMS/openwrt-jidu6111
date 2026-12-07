@@ -11,9 +11,19 @@ The r3 patch frames each fping response as an atomic message before sending
 it alongside traffic-rate samples into the controller's shared pipe. It also
 validates rate, timestamp, sequence, RTT and reflector fields before numeric
 arithmetic. This guards against the interleaved fping/SARS records observed
-in the live December 2026 crash loop. Test the controller against the exact
-router/fping version in monitor-only mode before any live rollout. Package
-install or upgrade does not imply that the controller should be re-enabled.
+in the live December 2026 crash loop.
+
+Test the controller against the exact router/fping version before any live
+rollout. “Monitor-only” is a manual test procedure, not a package command or
+UCI mode: with the production service stopped, make a private temporary copy
+of the controller profile, set both `adjust_dl_shaper_rate=0` and
+`adjust_ul_shaper_rate=0`, and set both base rates to the live SQM limits.
+Run the pinned controller against that copy for a bounded time with no other
+controller running; verify latency samples, error logs and unchanged `tc`
+qdiscs. Discard the temporary profile after testing. The upstream script is
+not supervised by procd in this isolated test, so never leave it running as a
+production instance. Package install or upgrade does not imply that the
+controller should be re-enabled.
 
 Build with the repository's explicit supplemental RECIPE workflow against the
 exact supported firmware SDK. Keep the matching signed feed and manifest.
@@ -56,7 +66,8 @@ recreates or resets them. After reconnect, verify fixed-rate SQM before starting
 the controller. If rates are not restored, restart SQM explicitly and verify
 fixed shaping. A forced kill or
 power loss cannot guarantee restoration; verify SQM after reboot. Do not run
-the upstream script outside the single procd instance.
+the upstream script outside the procd-managed instance except for the isolated,
+bounded, no-shaper-adjustment qualification procedure described above.
 
 For rollback retain the exact known-good signed previous APK and the private
 configuration/activation state, matching dependencies and firmware identity.

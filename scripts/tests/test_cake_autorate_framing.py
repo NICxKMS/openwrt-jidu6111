@@ -15,7 +15,7 @@ class CakeAutorateFraming(unittest.TestCase):
         self.assertIn("SARS rate samples", data)
         self.assertIn("command[6]}", data)
         self.assertIn("last_timestamp_reflectors_us", data)
-        self.assertIn("command[1]} =~ ^[0-9]+$", data)
+        self.assertIn("command[1]} =~ ^(0|[1-9][0-9]{0,8})$", data)
 
     def test_fragmented_pinger_and_rate_writer_remain_separate(self):
         # Deliberately split every synthetic fping response into two writes

@@ -56,8 +56,12 @@ class RealFpingParser(unittest.TestCase):
                 self.assertFalse(accepted(line, guard), line)
 
     def test_interleaved_rate_sample_rejected(self):
-        guard = patched_guard('if ((${#command[@]} == 3)) &&', '^[0-9]+$ ]]')
+        guard = patched_guard('if ((${#command[@]} == 3)) &&', '[0-9]{0,8})$ ]]')
         self.assertTrue(accepted('SARS 42000 39000', guard))
+        self.assertTrue(accepted('SARS 0 1', guard))
+        self.assertFalse(accepted('SARS 08 09', guard))
+        self.assertFalse(accepted('SARS 000 1', guard))
+        self.assertFalse(accepted('SARS 1234567890 39000', guard))
         self.assertFalse(accepted('SARS 42bytes 39000', guard))
         self.assertFalse(accepted('SARS S1796617000 39000', guard))
         self.assertFalse(accepted('SARS 42000', guard))

@@ -21,7 +21,7 @@
  		# Set download and upload achieved rates
  		SARS)
 -			if ((${#command[@]} == 3))
-+			if ((${#command[@]} == 3)) && [[ ${command[1]} =~ ^[0-9]+$ && ${command[2]} =~ ^[0-9]+$ ]]
++			if ((${#command[@]} == 3)) && [[ ${command[1]} =~ ^(0|[1-9][0-9]{0,8})$ && ${command[2]} =~ ^(0|[1-9][0-9]{0,8})$ ]]
  			then
  				achieved_rate_kbps[dl]=${command[1]} achieved_rate_kbps[ul]=${command[2]} achieved_rate_updated[dl]=1 achieved_rate_updated[ul]=1
  
