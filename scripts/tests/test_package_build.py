@@ -49,6 +49,15 @@ class PackageBuildTests(unittest.TestCase):
                                    recipe=str(root / "optimized"), dependency_recipe=[],
                                    next_profile=[str(root / "experimental"), str(root / "out")])
             self.assertEqual(len(profile_variants(args)), 2)
+            for profile in ("optimized", "experimental"):
+                nested = root / profile / "files"
+                nested.mkdir()
+                nested.chmod(0o755)
+            (root / "experimental/files").chmod(0o700)
+            with self.assertRaisesRegex(ValueError, "differ only"):
+                profile_variants(args)
+            (root / "experimental/files").chmod(0o755)
+            self.assertEqual(len(profile_variants(args)), 2)
             (root / "experimental/Makefile").write_text("different dependency graph")
             with self.assertRaisesRegex(ValueError, "differ only"):
                 profile_variants(args)
@@ -80,6 +89,49 @@ class PackageBuildTests(unittest.TestCase):
             copy_adguard_profile_marker(before, after)
             self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
             self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            incoming.chmod(0o444)
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o444)
+            incoming.chmod(0o644)
+            incoming.write_text("experimental\n")
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
+
+    def test_readonly_marker_temporary_engine_switch_and_restore(self):
+        from package_build import write_adguard_profile_marker
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "engine-profile"
+            marker.write_bytes(b"optimized\n")
+            marker.chmod(0o444)
+            original = marker.read_bytes()
+            mode = marker.stat().st_mode
+            for value in (b"experimental\n", b"optimized\n", original):
+                write_adguard_profile_marker(marker, value, mode)
+                self.assertEqual(marker.read_bytes(), value)
+                self.assertEqual(marker.stat().st_mode & 0o777, 0o444)
+            self.assertEqual(list(marker.parent.iterdir()), [marker])
+            with patch("pathlib.Path.replace", side_effect=OSError("fixture replacement failure")):
+                with self.assertRaisesRegex(OSError, "replacement failure"):
+                    write_adguard_profile_marker(marker, b"experimental\n", mode)
+            self.assertEqual(marker.read_bytes(), original)
+            self.assertEqual(list(marker.parent.iterdir()), [marker])
+
+    def test_recipe_subdirectory_mode_affects_both_digests(self):
+        from package_build import recipe_tree_digest, adguard_common_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Makefile").write_text("PKG_NAME:=adguardhome\n")
+            nested = root / "files"
+            nested.mkdir(mode=0o755)
+            nested.chmod(0o755)
+            (nested / "asset").write_bytes(b"payload")
+            hashes = lambda: (recipe_tree_digest(root), adguard_common_digest(root))
+            original = hashes()
+            nested.chmod(0o700)
+            self.assertTrue(all(a != b for a, b in zip(original, hashes())))
+            nested.chmod(0o755)
+            self.assertEqual(hashes(), original)
 
     @patch.dict("os.environ", {"KEEP_FAILED": "0"})
     def test_shared_native_cache_reused_invalidated_and_discarded(self):

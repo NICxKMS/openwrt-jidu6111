@@ -458,10 +458,7 @@ def profile_variants(args):
     # The shared native dependency configuration must be identical. Only
     # the engine marker may differ between the two materialized snapshots.
     left, right = (validate_external_recipe(Path(path)) for path in (args.recipe, other.recipe))
-    def common(directory):
-        return {p.relative_to(directory).as_posix(): (digest(p), p.stat().st_mode & 0o777)
-                for p in directory.rglob("*") if p.is_file() and p != directory / "engine-profile"}
-    if (common(left) != common(right)
+    if (adguard_common_digest(left) != adguard_common_digest(right)
             or {(left / "engine-profile").read_text().strip(),
                 (right / "engine-profile").read_text().strip()} != {"optimized", "experimental"}):
         raise ValueError("Profile recipes must differ only in their engine marker")
@@ -532,7 +529,11 @@ def adguard_common_digest(directory, *, application_update=False):
     records = []
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
-        if not path.is_file() or ".git" in relative.parts or relative.as_posix() == "engine-profile":
+        if ".git" in relative.parts or relative.as_posix() == "engine-profile":
+            continue
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            records.append([relative.as_posix(), stat.S_IMODE(mode), None])
             continue
         if application_update and relative.parts[0] == "patches" and path.suffix == ".patch":
             continue
@@ -544,6 +545,19 @@ def adguard_common_digest(directory, *, application_update=False):
     return sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
 
 
+def write_adguard_profile_marker(target, data, mode):
+    """Replace a regular marker atomically, including a read-only marker."""
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".engine-profile-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            temporary.chmod(stat.S_IMODE(mode))
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def copy_adguard_profile_marker(destination, incoming):
     """Transfer both bytes and permission mode into a shared SDK recipe.
 
@@ -552,8 +566,7 @@ def copy_adguard_profile_marker(destination, incoming):
     """
     source = incoming / "engine-profile"
     target = destination / "engine-profile"
-    target.write_bytes(source.read_bytes())
-    shutil.copymode(source, target)
+    write_adguard_profile_marker(target, source.read_bytes(), source.stat().st_mode)
 
 
 def adguard_application_update(before, after):
@@ -1092,13 +1105,14 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                         # and Go's content-addressed action/module caches.
                         marker = destination / "engine-profile"
                         original = marker.read_bytes()
+                        original_mode = marker.stat().st_mode
                         try:
                             for engine in ("optimized", "experimental"):
-                                marker.write_text(engine + "\n")
+                                write_adguard_profile_marker(marker, (engine + "\n").encode(), original_mode)
                                 (destination / "Makefile").touch()
                                 run("make", cache_arg, f"{existing}/clean")
                         finally:
-                            marker.write_bytes(original)
+                            write_adguard_profile_marker(marker, original, original_mode)
                         replace_recipe(source, recipes, name, path,
                                        expected_digest=variant.recipe_provenance[name]["tree_sha256"])
                     else:
@@ -1257,7 +1271,7 @@ def validate_external_recipe(replacement):
 
 
 def recipe_tree_digest(directory):
-    """Bind regular recipe bytes and full permission bits; no external links.
+    """Bind regular recipe bytes and full file/subdirectory modes; no external links.
 
     Non-executable permission changes (e.g. public LuCI assets 0600 -> 0644)
     affect the built APK via cp -pR. They must invalidate the native recipe
@@ -1270,6 +1284,8 @@ def recipe_tree_digest(directory):
             continue
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
+            # copytree and native cp -pR preserve nested directory modes.
+            records.append([relative.as_posix(), stat.S_IMODE(mode), None])
             continue
         if not stat.S_ISREG(mode):
             raise ValueError("RECIPE may contain only regular files and directories")
