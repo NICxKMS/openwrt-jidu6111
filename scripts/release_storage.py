@@ -430,14 +430,19 @@ def report(root, remote):
     anchor = next(path for path in (root, *root.parents) if path.is_dir())
     disk = shutil.disk_usage(anchor)
     print(f"Build filesystem free: {disk.free:,} bytes")
+    if disk.free < 20 * 1024**3:
+        print("Space advisory: less than 20 GiB free; review retained caches. "
+              "No automatic cleanup or build refusal.")
     inodes = os.statvfs(anchor)
     print(f"Build filesystem free inodes: {inodes.f_favail:,}")
     openwrt = root / "current/source/openwrt"
+    print("Sizes below are allocated disk usage; nested subdivisions overlap their totals.")
     sections = {
         "Primary source and workspace": [root / "current"],
         "Toolchain and host tools (within the primary workspace)": [
             *openwrt.glob("build_dir/toolchain-*"), *openwrt.glob("build_dir/host*"),
             *openwrt.glob("staging_dir/toolchain-*"), *openwrt.glob("staging_dir/host*"),
+            openwrt / "staging_dir/jidu6111-external-toolchain",
         ],
         "Target intermediates (within the primary workspace)": list(openwrt.glob("build_dir/target-*")),
         "Shared downloads (total; includes the subdivisions below)": [download_cache_path()],
@@ -454,8 +459,8 @@ def report(root, remote):
         "Legacy workspace compiler and Go build cache": [openwrt / ".ccache", openwrt / "tmp/go-build"],
         "Reusable native supplemental SDKs": sorted((root / "package-sdk-cache").glob("*")),
         "Legacy AdGuard native SDK cache": [root / "adguard-sdk-cache"],
-        "Local SDK archives by build ID": sorted((root / "sdk").glob("*")),
-        "Local release recovery copies": sorted((root / "recovery").glob("*")),
+        "Exact-base SDK archives by build ID (release-aware pruning only)": sorted((root / "sdk").glob("*")),
+        "Local release recovery copies (not ordinary caches)": sorted((root / "recovery").glob("*")),
         "Abandoned disposable workspaces": cleanup(root, apply=False),
         "Local experimental checkout": [Path("openwrt")],
     }
@@ -464,6 +469,12 @@ def report(root, remote):
         if existing:
             print(label, flush=True)
             subprocess.run(["du", "-sh", "--", *existing], check=True)
+    for group in sections["Reusable native supplemental SDKs"]:
+        if group.is_symlink() or not group.is_dir():
+            continue
+        ready = group / "ready.json"
+        state = "ready marker present" if ready.is_file() and not ready.is_symlink() else "no valid ready marker"
+        print(f"Native SDK group {group.name}: {state} (not a pruning decision)")
     if remote:
         github = GitHub(REPO)
         caches = [cache for page in github.api("actions/caches", paginate=True) for cache in page["actions_caches"]]

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import stat
 import subprocess
 import tempfile
 import urllib.request
@@ -32,19 +33,35 @@ def verified(path, record):
             and path.stat().st_size == record["size"] and digest(path) == record["sha256"])
 
 
+def owned_blob(path):
+    """Only handle regular, account-owned cache files under the download lock."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1):
+        raise ValueError(f"Unexpected prebuilt cache entry: {path}")
+    return True
+
+
 def blob(cache, repository, record):
     sha = record["sha256"]
-    if not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(record["size"], int):
+    if (not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or type(record["size"]) is not int or record["size"] <= 0):
         raise ValueError("Invalid official prebuilt layer pin")
     dest = cache / f"{sha}.tar.gz"
-    if verified(dest, record):
+    present = owned_blob(dest)
+    if present and verified(dest, record):
+        print(f"Reusing verified official layer: {dest.name}", flush=True)
         return dest
-    if dest.exists() or dest.is_symlink():
-        raise ValueError(f"Corrupt cached official layer: {dest}; remove it explicitly")
     partial = dest.with_suffix(".part")
-    if partial.is_symlink():
-        raise ValueError("Unexpected prebuilt partial symlink")
-    if partial.exists() and partial.stat().st_size >= record["size"]:
+    partial_exists = owned_blob(partial)
+    if present:
+        # Keep the corrupt final entry until its replacement is verified.
+        # Never resume a potentially related partial during recovery.
+        print(f"Reacquiring corrupt cached official layer: {dest.name}", flush=True)
+    if partial_exists and (present or partial.stat().st_size >= record["size"]):
         partial.unlink()
     with urllib.request.urlopen(
         f"https://ghcr.io/token?scope=repository:openwrt/{repository}:pull&service=ghcr.io",
@@ -58,9 +75,13 @@ def blob(cache, repository, record):
                     "--continue-at", "-", "--output", partial,
                     "--header", f"Authorization: Bearer {token}",
                     f"https://ghcr.io/v2/openwrt/{repository}/blobs/sha256:{sha}"], check=True)
-    if not verified(partial, record):
+    if not owned_blob(partial) or not verified(partial, record):
+        # An invalid complete download is not reusable. A short partial
+        # left by a failed curl is still eligible for normal resume.
+        if partial.exists() and partial.stat().st_size >= record["size"]:
+            partial.unlink()
         raise ValueError(f"Incomplete or incorrect official layer: {partial}")
-    partial.rename(dest)
+    partial.replace(dest)
     return dest
 
 
@@ -97,6 +118,7 @@ def import_compiler(openwrt, cache, pin, archive=None):
         if root.is_symlink() or not marker.is_file() or marker.read_text().strip() != wanted:
             raise ValueError("External compiler differs from its pin; run make clean-local FULL=1 or use a fresh release workspace")
         ensure_compiler(root, pin)
+        print("Reusing pinned official OpenWrt cross-toolchain.", flush=True)
         return
     root.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".prebuilt-", dir=openwrt / "tmp") as work:
@@ -143,6 +165,7 @@ def import_tools(openwrt, cache, pin, archives=None):
     # Do not replace compiled or locally modified tools. Native Make handles
     # any missing/outdated tools on an already initialized checkout.
     if not prereq_only(staging) or builds.exists() or builds.is_symlink():
+        print("Retaining existing native host-tool state; Make validates stamps.", flush=True)
         return
     staging.parent.mkdir(exist_ok=True)
     builds.parent.mkdir(exist_ok=True)
