@@ -159,6 +159,27 @@ printf '%s\\n' "$v"
         self.assertEqual(r['red']['brightness'], '1')
         self.assertEqual(r['blue']['brightness'], '0')
 
+    def test_invalid_numeric_comparison_does_not_match_not(self):
+        source = self.functions.read_text().replace(
+            'cond_agh:operator|cond_auto:operator|cond_not_agh:operator|cond_not_auto:operator) _value=eq;;',
+            'cond_not_auto:operator) _value=gt;;\n'
+            '        cond_not_auto:expected) _value=notnumeric;;\n'
+            '        cond_agh:operator|cond_auto:operator|cond_not_agh:operator|cond_not_auto:operator) _value=eq;;')
+        self.functions.write_text(source)
+        r = self.check('true', 'false')
+        self.assertEqual(r['red']['mode'], 'off:250:750')
+        self.assertEqual(r['green']['mode'], 'off:250:750')
+
+    def test_invalid_operator_does_not_match_not(self):
+        source = self.functions.read_text().replace(
+            'cond_agh:operator|cond_auto:operator|cond_not_agh:operator|cond_not_auto:operator) _value=eq;;',
+            'cond_not_auto:operator) _value=invalid;;\n'
+            '        cond_agh:operator|cond_auto:operator|cond_not_agh:operator|cond_not_auto:operator) _value=eq;;')
+        self.functions.write_text(source)
+        r = self.check('true', 'false')
+        self.assertEqual(r['red']['mode'], 'off:250:750')
+        self.assertEqual(r['green']['mode'], 'off:250:750')
+
     def test_unknown_not_treated_as_false(self):
         r = self.check('unknown', 'false')
         self.assertEqual(r['red']['mode'], 'off:250:750')

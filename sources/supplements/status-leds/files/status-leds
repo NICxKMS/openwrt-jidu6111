@@ -94,6 +94,11 @@ check_condition() {
     case "$negate" in 0|1) :;; *) invalid=1; return;; esac
     # Unknown observations do not satisfy positive or inverted tests.
     if observe "$id"; then
+        case "$op" in
+            eq|ne) :;;
+            gt|ge|lt|le) numeric "$observed" && numeric "$expected" || { invalid=1; return; };;
+            *) invalid=1; return;;
+        esac
         matched=0
         compare "$observed" "$op" "$expected" && matched=1
         [ "$negate" = 1 ] && matched=$((1-matched))
