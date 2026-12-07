@@ -545,8 +545,17 @@ def adguard_common_digest(directory, *, application_update=False):
     return sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
 
 
+def writable_recipe_root(directory):
+    """The private SDK recipe root is work space, not a packaged directory."""
+    mode = stat.S_IMODE(directory.stat().st_mode)
+    if mode & 0o700 != 0o700:
+        directory.chmod(mode | 0o700)
+
+
 def write_adguard_profile_marker(target, data, mode):
     """Replace a regular marker atomically, including a read-only marker."""
+    # Older cached copies may have inherited a read-only recipe root.
+    writable_recipe_root(target.parent)
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".engine-profile-", delete=False) as stream:
         temporary = Path(stream.name)
         try:
@@ -1327,10 +1336,12 @@ def replace_recipe(source, recipes, name, replacement, *, expected_digest=None):
         raise ValueError("Recipe changed after provenance capture")
     local_luci = LUCI_INCLUDE.search((replacement / "Makefile").read_text())
     if existing:
+        writable_recipe_root(destination)
         shutil.rmtree(destination)
     elif destination.exists() or destination.is_symlink():
         raise ValueError(f"External recipe destination already exists for {name}")
     shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    writable_recipe_root(destination)
     if recipe_tree_digest(destination) != captured:
         raise ValueError("Recipe changed during copying")
     if local_luci:

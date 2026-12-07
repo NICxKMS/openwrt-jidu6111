@@ -117,6 +117,38 @@ class PackageBuildTests(unittest.TestCase):
             self.assertEqual(marker.read_bytes(), original)
             self.assertEqual(list(marker.parent.iterdir()), [marker])
 
+    def test_readonly_recipe_root_is_writable_only_in_private_sdk_copy(self):
+        from package_build import replace_recipe, copy_adguard_profile_marker, recipe_tree_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, recipes = root / "sdk", root / "recipes"
+            (source / "tmp").mkdir(parents=True)
+            (source / "tmp/.packageinfo").write_text("")
+            (source / "package").mkdir()
+            recipes.mkdir()
+            incoming = root / "incoming"
+            incoming.mkdir()
+            (incoming / "Makefile").write_text("PKG_NAME:=adguardhome\n")
+            (incoming / "engine-profile").write_text("optimized\n")
+            (incoming / "engine-profile").chmod(0o444)
+            (incoming / "files").mkdir()
+            (incoming / "files").chmod(0o755)
+            incoming.chmod(0o555)
+            try:
+                replace_recipe(source, recipes, "adguardhome", incoming)
+                copied = source / "package/jidu6111-local/adguardhome"
+                self.assertEqual(copied.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(recipe_tree_digest(copied), recipe_tree_digest(incoming))
+                # Simulate a previously cached copy with a read-only root.
+                copied.chmod(0o555)
+                copy_adguard_profile_marker(copied, incoming)
+                self.assertEqual(copied.stat().st_mode & 0o777, 0o755)
+                self.assertEqual((copied / "engine-profile").stat().st_mode & 0o777, 0o444)
+                self.assertEqual(incoming.stat().st_mode & 0o777, 0o555)
+                self.assertEqual(recipe_tree_digest(copied), recipe_tree_digest(incoming))
+            finally:
+                incoming.chmod(0o755)
+
     def test_recipe_subdirectory_mode_affects_both_digests(self):
         from package_build import recipe_tree_digest, adguard_common_digest
         with tempfile.TemporaryDirectory() as directory:
