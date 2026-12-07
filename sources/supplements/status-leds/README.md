@@ -1,0 +1,70 @@
+# Status LEDs — configurable OpenWrt LED rules
+
+The separate status-leds package (plus optional luci-app-status-leds)
+controls user-selected LEDs, without changing the router's firmware image.
+Installation is **disabled by default**. No LED is claimed until you add
+rules and enable the service.
+
+## Hardware and scope
+
+JIDU 6111 has three independently controllable status LED channels:
+green:status, blue:status, red:status. Each supports the timer trigger
+for blinking. Other routers may choose their available sysfs LED names.
+This package only controls LEDs referenced by enabled rules. On stop,
+it restores each claimed LED and reapplies its individual OpenWrt
+/etc/config/system settings; unrelated LEDs are left untouched.
+It never rewrites that configuration.
+
+## Editable conditions
+
+Open LuCI -> Services -> Status LEDs. Conditions define observations,
+and rules associate editable combinations of conditions with LED patterns.
+The first matching rule in the list wins for each LED; conditions within
+a rule can use ALL (AND) or ANY (OR).
+
+Supported observation kinds: service (procd running state), network
+(logical interface up), uci (read-only option), health (on-demand
+cake-autorate-health JSON), constant, and custom. Custom invokes an
+administrator-installed root-owned executable from
+/etc/status-leds/checks/NAME with a 2-second timeout. No arbitrary shell
+commands from the browser/UCI are executed. Comparison operators:
+eq, ne, gt, ge, lt, le. Unknown observations never match, even for ne.
+Rules have solid, blink, heartbeat and off modes, plus configurable blink
+timings (50-5000ms). No rule match means the *claimed* LED turns off.
+
+Example: make a condition (kind=service, target=adguardhome,
+operator=eq, expected=1). Make another condition (kind=health,
+target=cake-autorate, operator=eq, expected=healthy). Add a green:status
+solid-on rule using BOTH conditions, with logic ALL. Below it, add a
+green:status blink rule that only references the AdGuard condition.
+The ordering ensures solid green when both are healthy, and blinking
+green when AdGuard is running but CAKE's health is not confirmed.
+Similarly, define a red or blue rule using any combination you want.
+
+For a rule that always matches, define a constant condition with
+target=1, operator=eq, expected=1. The package intentionally ships no
+preset enabled rules. The LuCI editor is suitable for mobile and laptop.
+
+## Resource and operational properties
+
+A single procd-supervised shell process scans conditions at a configurable
+5-60 second interval (default 15). Linux sysfs timer hardware performs
+blinks without additional loops or per-LED processes. Applied patterns
+are cached to avoid rewriting sysfs every scan. No separate periodic CAKE
+cron job is required. All state is in /var/run (RAM), no flash polling writes.
+On-demand read-only status: /usr/sbin/status-leds-status.
+
+The UCI configuration file is /etc/config/status-leds. Enable the
+status-leds service after saving rules; use
+/etc/init.d/status-leds restart after CLI changes. When stopped, OpenWrt's
+standard LED configuration is restored automatically.
+
+A service showing running is not proof of effective DNS filtering; a
+healthy CAKE rate at its idle baseline is not proof of broadband capacity.
+Use a custom read-only check when deeper end-to-end confirmation is needed.
+A manual LED controller writing to the same sysfs LED can conflict with
+this package; avoid multiple owners for one LED.
+
+Build status-leds and luci-app-status-leds as separate package targets
+using the existing signed, exact-base SDK supplemental package workflow.
+Do not rebuild the complete firmware to install these.

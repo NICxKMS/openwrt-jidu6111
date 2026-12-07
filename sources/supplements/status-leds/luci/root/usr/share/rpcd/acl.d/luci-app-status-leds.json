@@ -1,0 +1,20 @@
+{
+  "luci-app-status-leds": {
+    "description": "Edit status LED rules and read applied LED states",
+    "read": {
+      "uci": [
+        "status-leds"
+      ],
+      "file": {
+        "/usr/sbin/status-leds-status": [
+          "exec"
+        ]
+      }
+    },
+    "write": {
+      "uci": [
+        "status-leds"
+      ]
+    }
+  }
+}

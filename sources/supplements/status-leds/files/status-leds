@@ -1,0 +1,199 @@
+#!/bin/sh
+# status-leds: composable UCI rules, no shell evaluation from configuration.
+# OpenWrt /lib/functions.sh uses optional unset globals; do not enable nounset.
+export LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+. /lib/functions.sh
+ROOT=/sys/class/leds
+STATE=/var/run/status-leds
+valid() {
+    [ -n "$1" ] && [ "${#1}" -le 80 ] || return 1
+    case "$1" in *[!a-zA-Z0-9_.:-]*) return 1;; esac
+}
+numeric() {
+    [ -n "$1" ] && [ "${#1}" -le 9 ] || return 1
+    case "$1" in *[!0-9]*) return 1;; esac
+}
+json() { printf '%s\n' "$1" | jsonfilter -e "$2" 2>/dev/null | head -n 1; }
+observe() {
+    local id="$1" kind target obj path
+    observed=''
+    config_get kind "$id" kind
+    config_get target "$id" target
+    case "$kind" in
+        constant) observed="$target";;
+        service)
+            valid "$target" || return 1
+            obj=$(ubus -S call service list "{\"name\":\"$target\",\"verbose\":true}" 2>/dev/null) || return 1
+            case "$obj" in '{'*) :;; *) return 1;; esac
+            observed=$(printf '%s\n' "$obj" | jsonfilter -e "@[\"$target\"].instances.*.running" 2>/dev/null) || observed=''
+            case " $observed " in *true*) observed=1;; *false*|'  ') observed=0;; *) return 1;; esac;;
+        network)
+            valid "$target" || return 1
+            obj=$(ubus -S call "network.interface.$target" status 2>/dev/null) || return 1
+            observed=$(json "$obj" '@.up') || return 1
+            case "$observed" in true) observed=1;; false) observed=0;; *) return 1;; esac;;
+        uci)
+            valid "$target" || return 1
+            observed=$(uci -q get "$target" 2>/dev/null) || return 1;;
+        health)
+            [ "$target" = cake-autorate ] || return 1
+            if [ "$checked" = 0 ]; then
+                checked=1
+                health=$(/usr/sbin/cake-autorate-health 2>/dev/null) || health=''
+            fi
+            observed=$(json "$health" '@.status') || return 1
+            case "$observed" in healthy|degraded|broken|disabled) :;; *) return 1;; esac;;
+        custom)
+            valid "$target" || return 1
+            path="/etc/status-leds/checks/$target"
+            [ -f "$path" ] && [ ! -L "$path" ] && [ -x "$path" ] || return 1
+            [ "$(stat -c '%u' "$path" 2>/dev/null)" = 0 ] || return 1
+            case "$(stat -c '%a' "$path" 2>/dev/null)" in 700|500|750|550|755|555) :;; *) return 1;; esac
+            observed=$(timeout 2 "$path" 2>/dev/null) || return 1
+            case "$observed" in *[!a-zA-Z0-9_.:-]*) return 1;; esac;;
+        *) return 1;;
+    esac
+    [ -n "$observed" ] && [ "${#observed}" -le 80 ]
+}
+compare() {
+    case "$2" in
+        eq) [ "$1" = "$3" ];;
+        ne) [ "$1" != "$3" ];;
+        gt|ge|lt|le)
+            numeric "$1" && numeric "$3" || return 1
+            case "$2" in
+                gt) [ "$1" -gt "$3" ];;
+                ge) [ "$1" -ge "$3" ];;
+                lt) [ "$1" -lt "$3" ];;
+                le) [ "$1" -le "$3" ];;
+            esac;;
+        *) return 1;;
+    esac
+}
+check_condition() {
+    local id="$1" type op expected
+    count=$((count+1))
+    [ "$count" -le 16 ] || { invalid=1; return; }
+    config_get type "$id" TYPE
+    [ "$type" = condition ] || { invalid=1; return; }
+    config_get op "$id" operator eq
+    config_get expected "$id" expected
+    if observe "$id" && compare "$observed" "$op" "$expected"; then
+        hits=$((hits+1))
+    else
+        misses=$((misses+1))
+    fi
+}
+choose() {
+    local section="$1" wanted="$2" led enabled logic mode on off
+    [ "$selected" = 0 ] || return
+    config_get enabled "$section" enabled 1
+    [ "$enabled" = 1 ] || return
+    config_get led "$section" led
+    [ "$led" = "$wanted" ] || return
+    config_get logic "$section" logic all
+    case "$logic" in all|any) :;; *) return;; esac
+    config_get mode "$section" mode
+    case "$mode" in solid|blink|off|heartbeat) :;; *) return;; esac
+    count=0;hits=0;misses=0;invalid=0
+    config_list_foreach "$section" condition check_condition
+    [ "$count" -gt 0 ] && [ "$invalid" = 0 ] || return
+    if [ "$logic" = all ]; then [ "$misses" = 0 ] || return
+    else [ "$hits" -gt 0 ] || return; fi
+    config_get on "$section" on_ms 250
+    config_get off "$section" off_ms 750
+    numeric "$on" && numeric "$off" || return
+    [ "$on" -ge 50 ] && [ "$on" -le 5000 ] || return
+    [ "$off" -ge 50 ] && [ "$off" -le 5000 ] || return
+    selected=1;want_mode="$mode:$on:$off";winner="$section"
+}
+collect() {
+    local section="$1" enabled led
+    config_get enabled "$section" enabled 1
+    [ "$enabled" = 1 ] || return
+    config_get led "$section" led
+    valid "$led" && [ -w "$ROOT/$led/trigger" ] || return
+    case " $owners " in *" $led "*) :;; *) owners="$owners $led";; esac
+}
+active_trigger() {
+    sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$ROOT/$1/trigger" 2>/dev/null
+}
+apply() {
+    local led="$1" mode on off expected previous
+    mode=$(printf '%s' "$want_mode" | cut -d: -f1)
+    on=$(printf '%s' "$want_mode" | cut -d: -f2)
+    off=$(printf '%s' "$want_mode" | cut -d: -f3)
+    case "$mode" in
+        solid|off) expected=none;;
+        blink) expected=timer;;
+        heartbeat) expected=heartbeat;;
+        *) return 1;;
+    esac
+    previous=$(cat "$STATE/$led.current" 2>/dev/null || :)
+    [ "$previous" = "$want_mode" ] && [ "$(active_trigger "$led")" = "$expected" ] && return 0
+    case "$mode" in
+        solid)
+            echo none > "$ROOT/$led/trigger" || return 1
+            cat "$ROOT/$led/max_brightness" > "$ROOT/$led/brightness" || return 1;;
+        off)
+            echo none > "$ROOT/$led/trigger" || return 1
+            echo 0 > "$ROOT/$led/brightness" || return 1;;
+        blink)
+            echo timer > "$ROOT/$led/trigger" || return 1
+            echo "$on" > "$ROOT/$led/delay_on" || return 1
+            echo "$off" > "$ROOT/$led/delay_off" || return 1;;
+        heartbeat) echo heartbeat > "$ROOT/$led/trigger" || return 1;;
+    esac
+    printf '%s\n' "$want_mode" > "$STATE/$led.current"
+    printf '%s\n' "$winner" > "$STATE/$led.rule"
+}
+restore() {
+    trap - TERM INT EXIT
+    # Restore only claimed LEDs; unrelated OpenWrt LEDs remain untouched.
+    for led in $owners; do
+        old_trigger=$(cat "$STATE/$led.original_trigger" 2>/dev/null || :)
+        old_brightness=$(cat "$STATE/$led.original_brightness" 2>/dev/null || :)
+        case "$old_trigger" in
+            none|timer|heartbeat|default-on|netdev)
+                echo "$old_trigger" > "$ROOT/$led/trigger" 2>/dev/null || :;;
+        esac
+        numeric "$old_brightness" && echo "$old_brightness" > "$ROOT/$led/brightness" 2>/dev/null || :
+        # Re-apply netdev parameters from the system config for this LED only.
+        [ -x /etc/init.d/led ] && /etc/init.d/led start "$led" >/dev/null 2>&1 || :
+    done
+    rm -rf -- "$STATE"
+}
+[ "$(id -u)" = 0 ] || exit 1
+config_load status-leds
+config_get enabled main enabled 0
+[ "$enabled" = 1 ] || exit 0
+config_get interval main interval 15
+numeric "$interval" && [ "$interval" -ge 5 ] && [ "$interval" -le 60 ] || exit 1
+owners=''
+config_foreach collect rule
+# No matching LEDs: idle without a procd crash/respawn loop.
+umask 077
+[ ! -L "$STATE" ] || exit 1
+mkdir -p -m 700 "$STATE" || exit 1
+[ "$(stat -c '%u:%a' "$STATE" 2>/dev/null)" = 0:700 ] || exit 1
+for led in $owners; do
+    [ -e "$STATE/$led.original_trigger" ] || active_trigger "$led" > "$STATE/$led.original_trigger"
+    [ -e "$STATE/$led.original_brightness" ] || cat "$ROOT/$led/brightness" > "$STATE/$led.original_brightness"
+done
+sleeper=''
+trap '[ -z "$sleeper" ] || { kill "$sleeper" 2>/dev/null || :; wait "$sleeper" 2>/dev/null || :; }; exit 0' TERM INT
+trap restore EXIT
+logger -t status-leds -p daemon.notice 'Started LED rules'
+while :; do
+    checked=0;health=''
+    for led in $owners; do
+        selected=0;want_mode='off:250:750';winner='default'
+        config_foreach choose rule "$led"
+        apply "$led" || logger -t status-leds -p daemon.err "Failed to set LED $led"
+    done
+    sleep "$interval" &
+    sleeper=$!
+    wait "$sleeper" || :
+    sleeper=""
+done

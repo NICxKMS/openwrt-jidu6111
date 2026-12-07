@@ -1,0 +1,10 @@
+{
+  "admin/services/status-leds": {
+    "title": "Status LEDs",
+    "order": 72,
+    "action": {
+      "type": "view",
+      "path": "status-leds"
+    }
+  }
+}
