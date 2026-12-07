@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=cake-autorate
 PKG_VERSION:=3.2.2
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_SOURCE_VERSION:=495038fd673a2146be08c2c4b76f77125c3c274b
 PKG_SOURCE:=$(PKG_SOURCE_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/lynxthecat/cake-autorate/archive

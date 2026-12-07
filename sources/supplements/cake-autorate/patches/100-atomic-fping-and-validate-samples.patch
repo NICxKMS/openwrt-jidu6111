@@ -1,0 +1,46 @@
+--- a/cake-autorate.sh
++++ b/cake-autorate.sh
+@@ -487,7 +487,14 @@
+ 			proc_pids['tsping_pinger']=${pinger_pids[0]}
+ 			;;
+ 		fping)
+-			${ping_prefix_string} fping ${ping_extra_args} --timestamp --loop --period "${reflector_ping_interval_ms}" --interval "${ping_response_interval_ms}" --timeout 10000 "${reflectors[@]:0:${no_pingers}}" 2> /dev/null >&"${main_fd}" &
++			# fping can emit one logical line in multiple writes. Collect a
++			# complete line before forwarding it to the shared main pipe,
++			# so it cannot be interleaved with SARS rate samples.
++			${ping_prefix_string} fping ${ping_extra_args} --timestamp --loop --period "${reflector_ping_interval_ms}" --interval "${ping_response_interval_ms}" --timeout 10000 "${reflectors[@]:0:${no_pingers}}" 2> /dev/null > >(
++				while IFS= read -r fping_line; do
++					printf '%s\n' "${fping_line}" >&"${main_fd}"
++				done
++			) &
+ 			pinger_pids[0]=${!}
+ 			proc_pids['fping_pinger']=${pinger_pids[0]}
+ 			;;
+@@ -1165,7 +1172,7 @@
+ 
+ 		# Set download and upload achieved rates
+ 		SARS)
+-			if ((${#command[@]} == 3))
++			if ((${#command[@]} == 3)) && [[ ${command[1]} =~ ^[0-9]+$ && ${command[2]} =~ ^[0-9]+$ ]]
+ 			then
+ 				achieved_rate_kbps[dl]=${command[1]} achieved_rate_kbps[ul]=${command[2]} achieved_rate_updated[dl]=1 achieved_rate_updated[ul]=1
+ 
+@@ -1206,7 +1213,17 @@
+ 					fi
+ 					;;
+ 				fping)
+-					if ((${#command[@]} == 12))
++					# Reject partial/interleaved lines, timeouts, and unrecognized
++					# reflectors before any values reach Bash arithmetic.
++					if ((${#command[@]} == 12)) &&
++						[[ ${command[0]} =~ ^\[[0-9]+\.[0-9]+\]$ &&
++						   ${command[2]} == : &&
++						   ${command[3]} =~ ^\[[0-9]+\]$ &&
++						   ${command[4]} =~ ^[0-9]+$ &&
++						   ${command[5]} == bytes &&
++						   ${command[6]} =~ ^[0-9]+(\.[0-9]+)?$ &&
++						   ${command[7]} == ms &&
++						   -n ${last_timestamp_reflectors_us[${command[1]}]+present} ]]
+ 					then
+ 						timestamp=${command[0]} reflector=${command[1]} seq=${command[3]} rtt_ms=${command[6]} reflector_response=1
+ 					fi
