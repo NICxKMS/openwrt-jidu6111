@@ -45,6 +45,29 @@ For a rule that always matches, define a constant condition with
 target=1, operator=eq, expected=1. The package intentionally ships no
 preset enabled rules. The LuCI editor is suitable for mobile and laptop.
 
+## Composite RGB rules and complex logic
+
+Choose virtual LED rgb:status for a combined color. Supported outputs
+are red, green, blue, yellow, cyan, magenta, white, and off. These are
+binary additive combinations, not arbitrary hex colors. A matching rule
+controls all three channels in the same policy cycle.
+
+Each rule supports ALL (AND) or ANY (OR) condition references, and each
+condition can be inverted using NOT. A missing or unreadable source
+never matches, even with NOT.
+
+Example editable RGB rules, highest priority first:
+- AdGuard running AND autorate healthy: solid green
+- AdGuard running AND NOT autorate healthy: blink yellow
+- NOT AdGuard running AND autorate healthy: blue heartbeat
+- Both confirmed inactive: solid red
+
+Nothing above is installed as a preset: the owner chooses every rule,
+color and blink timing in LuCI. For nested logic such as
+(A AND B) OR (C AND NOT D), use adjacent rules with the same LED action
+above the lower-priority fallback. Higher-priority single-channel
+rules can override one channel of an RGB action.
+
 ## Resource and operational properties
 
 A single procd-supervised shell process scans conditions at a configurable

@@ -16,7 +16,7 @@ numeric() {
 }
 json() { printf '%s\n' "$1" | jsonfilter -e "$2" 2>/dev/null | head -n 1; }
 observe() {
-    local id="$1" kind target obj path
+    local id="$1" kind target obj path compact
     observed=''
     config_get kind "$id" kind
     config_get target "$id" target
@@ -26,8 +26,18 @@ observe() {
             valid "$target" || return 1
             obj=$(ubus -S call service list "{\"name\":\"$target\",\"verbose\":true}" 2>/dev/null) || return 1
             case "$obj" in '{'*) :;; *) return 1;; esac
-            observed=$(printf '%s\n' "$obj" | jsonfilter -e "@[\"$target\"].instances.*.running" 2>/dev/null) || observed=''
-            case " $observed " in *true*) observed=1;; *false*|'  ') observed=0;; *) return 1;; esac;;
+            observed=$(printf '%s\n' "$obj" | jsonfilter -e "@[\"$target\"].instances.*.running" 2>/dev/null || :)
+            case " $observed " in
+                *true*) observed=1;;
+                *false*) observed=0;;
+                *)
+                    # A missing installed procd service is stopped. Unknown
+                    # or malformed output is never treated as a false value.
+                    [ -x "/etc/init.d/$target" ] || return 1
+                    compact=$(printf '%s' "$obj" | tr -d ' \t\r\n')
+                    [ "$compact" = '{}' ] || return 1
+                    observed=0;;
+            esac;;
         network)
             valid "$target" || return 1
             obj=$(ubus -S call "network.interface.$target" status 2>/dev/null) || return 1
@@ -79,11 +89,17 @@ check_condition() {
     [ "$type" = condition ] || { invalid=1; return; }
     config_get op "$id" operator eq
     config_get expected "$id" expected
-    if observe "$id" && compare "$observed" "$op" "$expected"; then
-        hits=$((hits+1))
-    else
-        misses=$((misses+1))
+    local negate matched
+    config_get negate "$id" negate 0
+    case "$negate" in 0|1) :;; *) invalid=1; return;; esac
+    # Unknown observations do not satisfy positive or inverted tests.
+    if observe "$id"; then
+        matched=0
+        compare "$observed" "$op" "$expected" && matched=1
+        [ "$negate" = 1 ] && matched=$((1-matched))
+        if [ "$matched" = 1 ]; then hits=$((hits+1)); return; fi
     fi
+    misses=$((misses+1))
 }
 choose() {
     local section="$1" wanted="$2" led enabled logic mode on off
@@ -91,7 +107,7 @@ choose() {
     config_get enabled "$section" enabled 1
     [ "$enabled" = 1 ] || return
     config_get led "$section" led
-    [ "$led" = "$wanted" ] || return
+    [ "$led" = "$wanted" ] || [ "$led" = rgb:status ] || return
     config_get logic "$section" logic all
     case "$logic" in all|any) :;; *) return;; esac
     config_get mode "$section" mode
@@ -106,6 +122,26 @@ choose() {
     numeric "$on" && numeric "$off" || return
     [ "$on" -ge 50 ] && [ "$on" -le 5000 ] || return
     [ "$off" -ge 50 ] && [ "$off" -le 5000 ] || return
+    if [ "$led" = rgb:status ]; then
+        local color channel channels
+        config_get color "$section" color off
+        case "$color" in
+            red) channels='red';;
+            green) channels='green';;
+            blue) channels='blue';;
+            yellow) channels='red green';;
+            cyan) channels='green blue';;
+            magenta) channels='red blue';;
+            white) channels='red green blue';;
+            off) channels='';;
+            *) return;;
+        esac
+        channel=${wanted%%:*}
+        case " $channels " in
+            *" $channel "*) :;;
+            *) mode=off;;
+        esac
+    fi
     selected=1;want_mode="$mode:$on:$off";winner="$section"
 }
 collect() {
@@ -113,8 +149,19 @@ collect() {
     config_get enabled "$section" enabled 1
     [ "$enabled" = 1 ] || return
     config_get led "$section" led
-    valid "$led" && [ -w "$ROOT/$led/trigger" ] || return
-    case " $owners " in *" $led "*) :;; *) owners="$owners $led";; esac
+    valid "$led" || return
+    if [ "$led" = rgb:status ]; then
+        # Claim three channels atomically; avoid partial colors.
+        for channel in red:status green:status blue:status; do
+            [ -w "$ROOT/$channel/trigger" ] || return
+        done
+        for channel in red:status green:status blue:status; do
+            case " $owners " in *" $channel "*) :;; *) owners="$owners $channel";; esac
+        done
+    else
+        [ -w "$ROOT/$led/trigger" ] || return
+        case " $owners " in *" $led "*) :;; *) owners="$owners $led";; esac
+    fi
 }
 active_trigger() {
     sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$ROOT/$1/trigger" 2>/dev/null

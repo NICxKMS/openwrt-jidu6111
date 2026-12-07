@@ -59,9 +59,12 @@ return view.extend({
             _('Service/network: 1 when up. Health: healthy, degraded, broken or disabled.'));
         expected.default = '1';
         expected.rmempty = false;
+        var negate = conditions.option(form.Flag, 'negate', _('Invert this result (NOT)'),
+            _('Works only when the source returned a known value. Missing services or failed checks never count as a match.'));
+        negate.default = '0';
 
         var rules = m.section(form.GridSection, 'rule', _('LED rules — ordered priority'),
-            _('Choose a physical LED and one or more conditions. ' +
+            _('Choose the RGB group for a combined color or an individual LED. Add one or more conditions, including inverted tests. ' +
               'All requires every condition; Any requires at least one. ' +
               'If no rule matches, this package turns its claimed LED off.'));
         rules.anonymous = true;
@@ -71,8 +74,14 @@ return view.extend({
         label.placeholder = _('Healthy services');
         var physical = rules.option(form.Value, 'led', _('LED name'),
             _('Choose an LED available under /sys/class/leds. On JIDU 6111: green:status, blue:status, red:status.'));
+        physical.value('rgb:status', _('RGB status group (combined color)'));
         ['green:status', 'blue:status', 'red:status'].forEach(function(x) { physical.value(x, x); });
         physical.rmempty = false;
+        var color = rules.option(form.ListValue, 'color', _('RGB color when matched'),
+            _('Sets all three channels together. Static LEDs support combinations of red, green and blue, not arbitrary hex colors.'));
+        ['red','green','blue','yellow','cyan','magenta','white','off'].forEach(function(c) { color.value(c, _(c[0].toUpperCase() + c.slice(1))); });
+        color.default = 'green';
+        color.depends('led', 'rgb:status');
         var active = rules.option(form.Flag, 'enabled', _('Active'));
         active.default = '1';
         var logic = rules.option(form.ListValue, 'logic', _('Conditions match'));
