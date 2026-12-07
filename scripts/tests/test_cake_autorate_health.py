@@ -85,7 +85,10 @@ esac
         self.assertLessEqual(x['summary_age_s'], 5)
 
     def test_broken_when_stopped_even_with_old_summary(self):
-        self.assertEqual(self.run_check(RUNNING='false')['reason'], 'supervised_controller_not_running')
+        self.log.write_text(self.summary(age=240))
+        result = self.run_check(RUNNING='false')
+        self.assertEqual(result['status'], 'broken')
+        self.assertEqual(result['reason'], 'supervised_controller_not_running')
 
     def test_missing_probe_is_broken(self):
         self.assertEqual(self.run_check(PROBE='false')['reason'], 'latency_probe_process_missing')
