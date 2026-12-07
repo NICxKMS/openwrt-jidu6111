@@ -68,6 +68,39 @@ color and blink timing in LuCI. For nested logic such as
 above the lower-priority fallback. Higher-priority single-channel
 rules can override one channel of an RGB action.
 
+## WAN throughput conditions in Mbps
+
+Choose Live WAN traffic (Mbps), target wan:rx for download,
+wan:tx for upload, or wan:total for combined directions. Use an
+integer Mbps threshold (e.g. 15 or 100) with comparisons, AND/OR/NOT,
+colors, blink patterns and rule priority.
+
+This is **WAN traffic currently being used**, not a speed test,
+subscription limit, Ethernet link rate, or CAKE shaper setting.
+Readings average consecutive 5-60-second LED rule evaluations.
+First sample, link down, counter reset, interface change, invalid
+reading or a gap over 180 seconds is unknown (never matched under NOT).
+Switching between 30 and 100 Mbps plans needs no configuration edit.
+
+**No throughput history is stored.** One procd-supervised shell
+process retains only the previous WAN RX/TX counters, interface
+name and uptime in fixed-size RAM variables, overwritten each sample.
+There are no bandwidth history files, extra collectors, cron checks,
+databases, network probes, or flash writes. If no rule requests WAN
+usage, no traffic sampling occurs. Many matching LED rules still
+share **one WAN query and two sysfs counter reads at most per cycle**
+using ash builtins instead of launching an extra executable.
+
+The built-in traffic source intentionally supports only wan:rx,
+wan:tx and wan:total to avoid an unbounded list of sampled interfaces.
+Other interfaces can use a separately installed bounded custom check.
+The existing small LED current-state files in /var/run/status-leds
+(tmpfs) only change when an LED pattern changes, and are removed on
+service stop; they are not throughput history.
+
+For example, WAN download >100 Mbps can select solid cyan, followed
+by WAN download >15 Mbps blinking blue, then idle/service rules.
+
 ## Resource and operational properties
 
 A single procd-supervised shell process scans conditions at a configurable

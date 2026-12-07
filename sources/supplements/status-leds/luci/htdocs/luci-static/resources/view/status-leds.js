@@ -42,21 +42,27 @@ return view.extend({
         kind.value('service', _('Service running'));
         kind.value('health', _('CAKE autorate health'));
         kind.value('network', _('Network interface up'));
+        kind.value('traffic', _('Live WAN traffic (Mbps)'));
         kind.value('uci', _('UCI configuration value'));
         kind.value('constant', _('Constant'));
         kind.value('custom', _('Custom check script'));
         kind.default = 'service';
         kind.rmempty = false;
         var target = conditions.option(form.Value, 'target', _('Target'),
-            _('Examples: adguardhome, cake-autorate, wan, cake-autorate.primary.enabled, or a custom check name.'));
+            _('Examples: adguardhome, cake-autorate, wan, cake-autorate.primary.enabled, or a custom check. ' +
+              'For traffic: wan:rx is download, wan:tx upload, wan:total both. WAN is the only traffic source so sampling stays lightweight.'));
         target.rmempty = false;
+        target.value('wan:rx', _('WAN download usage (Mbps)'));
+        target.value('wan:tx', _('WAN upload usage (Mbps)'));
+        target.value('wan:total', _('WAN download + upload (Mbps)'));
         var operator = conditions.option(form.ListValue, 'operator', _('Compare'));
         [['eq', '='], ['ne', '≠'], ['gt', '>'], ['ge', '≥'], ['lt', '<'], ['le', '≤']].forEach(function(x) {
             operator.value(x[0], x[1]);
         });
         operator.default = 'eq';
         var expected = conditions.option(form.Value, 'expected', _('Expected value'),
-            _('Service/network: 1 when up. Health: healthy, degraded, broken or disabled.'));
+            _('Service/network: 1 when up. CAKE health: healthy, degraded, broken or disabled. ' +
+              'WAN traffic: integer threshold in Mbps, e.g. 15 or 100; measured over the refresh interval.'));
         expected.default = '1';
         expected.rmempty = false;
         var negate = conditions.option(form.Flag, 'negate', _('Invert this result (NOT)'),
