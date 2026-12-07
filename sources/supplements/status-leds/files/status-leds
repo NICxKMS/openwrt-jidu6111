@@ -15,8 +15,81 @@ numeric() {
     case "$1" in *[!0-9]*) return 1;; esac
 }
 json() { printf '%s\n' "$1" | jsonfilter -e "$2" 2>/dev/null | head -n 1; }
+# WAN bandwidth is a point-in-time moving sample only. Previous
+# kernel counters live in this shell process, not in files/database.
+traffic_uint() {
+    case "$1" in 0|[1-9]*) :;; *) return 1;; esac
+    case "$1" in *[!0-9]*) return 1;; esac
+    [ "${#1}" -le 17 ]
+}
+traffic_uptime() {
+    case "$1" in 0|[1-9]*) :;; *) return 1;; esac
+    case "$1" in *[!0-9]*) return 1;; esac
+    [ "${#1}" -le 10 ]
+}
+sample_wan_traffic() {
+    local obj up dev file rx tx uptime now \
+          prev_dev prev_time prev_rx prev_tx elapsed rx_delta tx_delta
+    traffic_polled=1
+    traffic_available=0
+    # Failed observation clears the device identity, never reports zero.
+    obj=$(ubus -S call network.interface.wan status 2>/dev/null) || {
+        traffic_prev_dev=''
+        return 1
+    }
+    up=$(printf '%s\n' "$obj" | jsonfilter -e '@.up' 2>/dev/null) || {
+        traffic_prev_dev=''
+        return 1
+    }
+    [ "$up" = true ] || { traffic_prev_dev=''; return 1; }
+    dev=$(printf '%s\n' "$obj" | jsonfilter -e '@.l3_device' 2>/dev/null) || {
+        traffic_prev_dev=''
+        return 1
+    }
+    case "$dev" in
+        ''|.|..|*..*|*[!a-zA-Z0-9_.:-]*) traffic_prev_dev=''; return 1;;
+    esac
+    [ "${#dev}" -le 15 ] || { traffic_prev_dev=''; return 1; }
+    file="/sys/class/net/$dev/statistics"
+    [ -r "$file/rx_bytes" ] && [ -r "$file/tx_bytes" ] || {
+        traffic_prev_dev=''
+        return 1
+    }
+    # ash builtin read: no cat, awk, helper process, temp or state files.
+    IFS= read -r rx < "$file/rx_bytes" || { traffic_prev_dev=''; return 1; }
+    IFS= read -r tx < "$file/tx_bytes" || { traffic_prev_dev=''; return 1; }
+    read -r uptime _ < /proc/uptime || { traffic_prev_dev=''; return 1; }
+    now=${uptime%%.*}
+    traffic_uint "$rx" && traffic_uint "$tx" && traffic_uptime "$now" || {
+        traffic_prev_dev=''
+        return 1
+    }
+    # Fixed-size in-memory sample, overwritten rather than accumulated.
+    prev_dev="$traffic_prev_dev"
+    prev_time="$traffic_prev_time"
+    prev_rx="$traffic_prev_rx"
+    prev_tx="$traffic_prev_tx"
+    traffic_prev_dev="$dev"
+    traffic_prev_time="$now"
+    traffic_prev_rx="$rx"
+    traffic_prev_tx="$tx"
+    [ "$prev_dev" = "$dev" ] || return 1
+    traffic_uint "$prev_rx" && traffic_uint "$prev_tx" &&
+        traffic_uptime "$prev_time" || return 1
+    elapsed=$((now - prev_time))
+    [ "$elapsed" -ge 1 ] && [ "$elapsed" -le 180 ] || return 1
+    [ "$rx" -ge "$prev_rx" ] && [ "$tx" -ge "$prev_tx" ] || return 1
+    rx_delta=$((rx - prev_rx))
+    tx_delta=$((tx - prev_tx))
+    # Counter size guards keep arithmetic below signed 64-bit maximum.
+    traffic_rx_kbps=$((rx_delta * 8 / elapsed / 1000))
+    traffic_tx_kbps=$((tx_delta * 8 / elapsed / 1000))
+    traffic_total_kbps=$(((rx_delta + tx_delta) * 8 / elapsed / 1000))
+    traffic_available=1
+    return 0
+}
 observe() {
-    local id="$1" kind target obj path compact
+    local id="$1" kind target obj path compact direction
     observed=''
     config_get kind "$id" kind
     config_get target "$id" target
@@ -46,6 +119,21 @@ observe() {
         uci)
             valid "$target" || return 1
             observed=$(uci -q get "$target" 2>/dev/null) || return 1;;
+        traffic)
+            # Strictly WAN-only: one memory sample max per policy scan.
+            case "$target" in
+                wan:rx) direction=rx;;
+                wan:tx) direction=tx;;
+                wan:total) direction=total;;
+                *) return 1;;
+            esac
+            [ "$traffic_polled" = 1 ] || sample_wan_traffic || :
+            [ "$traffic_available" = 1 ] || return 1
+            case "$direction" in
+                rx) observed="$traffic_rx_kbps";;
+                tx) observed="$traffic_tx_kbps";;
+                total) observed="$traffic_total_kbps";;
+            esac;;
         health)
             [ "$target" = cake-autorate ] || return 1
             if [ "$checked" = 0 ]; then
@@ -82,18 +170,26 @@ compare() {
     esac
 }
 check_condition() {
-    local id="$1" type op expected
+    local id="$1" type op expected kind
     count=$((count+1))
     [ "$count" -le 16 ] || { invalid=1; return; }
     config_get type "$id" TYPE
     [ "$type" = condition ] || { invalid=1; return; }
     config_get op "$id" operator eq
     config_get expected "$id" expected
+    config_get kind "$id" kind
     local negate matched
     config_get negate "$id" negate 0
     case "$negate" in 0|1) :;; *) invalid=1; return;; esac
     # Unknown observations do not satisfy positive or inverted tests.
     if observe "$id"; then
+        # Store Mbps threshold in UCI, compare measured kbit/s precisely.
+        if [ "$kind" = traffic ]; then
+            numeric "$expected" && [ "$expected" -le 100000 ] || { invalid=1; return; }
+            # Reject leading zeros before arithmetic (ash treats them as octal).
+            case "$expected" in 0|[1-9]*) :;; *) invalid=1; return;; esac
+            expected=$((expected * 1000))
+        fi
         case "$op" in
             eq|ne) :;;
             gt|ge|lt|le) numeric "$observed" && numeric "$expected" || { invalid=1; return; };;
@@ -169,25 +265,34 @@ collect() {
     fi
 }
 active_trigger() {
-    sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$ROOT/$1/trigger" 2>/dev/null
+    local all
+    IFS= read -r all < "$ROOT/$1/trigger" 2>/dev/null || return 1
+    case "$all" in
+        *'['*']'*) all=${all##*[}; printf '%s\n' "${all%%]*}";;
+        *) return 1;;
+    esac
 }
 apply() {
     local led="$1" mode on off expected previous
-    mode=$(printf '%s' "$want_mode" | cut -d: -f1)
-    on=$(printf '%s' "$want_mode" | cut -d: -f2)
-    off=$(printf '%s' "$want_mode" | cut -d: -f3)
+    mode=${want_mode%%:*}
+    on=${want_mode#*:}
+    off=${on#*:}
+    on=${on%%:*}
     case "$mode" in
         solid|off) expected=none;;
         blink) expected=timer;;
         heartbeat) expected=heartbeat;;
         *) return 1;;
     esac
-    previous=$(cat "$STATE/$led.current" 2>/dev/null || :)
+    previous=''
+    [ ! -f "$STATE/$led.current" ] ||
+        IFS= read -r previous < "$STATE/$led.current" 2>/dev/null || :
     [ "$previous" = "$want_mode" ] && [ "$(active_trigger "$led")" = "$expected" ] && return 0
     case "$mode" in
         solid)
             echo none > "$ROOT/$led/trigger" || return 1
-            cat "$ROOT/$led/max_brightness" > "$ROOT/$led/brightness" || return 1;;
+            IFS= read -r previous < "$ROOT/$led/max_brightness" || [ -n "$previous" ] || return 1
+            echo "$previous" > "$ROOT/$led/brightness" || return 1;;
         off)
             echo none > "$ROOT/$led/trigger" || return 1
             echo 0 > "$ROOT/$led/brightness" || return 1;;
@@ -233,12 +338,22 @@ for led in $owners; do
     [ -e "$STATE/$led.original_trigger" ] || active_trigger "$led" > "$STATE/$led.original_trigger"
     [ -e "$STATE/$led.original_brightness" ] || cat "$ROOT/$led/brightness" > "$STATE/$led.original_brightness"
 done
+# Fixed-size in-process WAN sample, no filesystem traffic history.
+traffic_prev_dev=''
+traffic_prev_time=''
+traffic_prev_rx=''
+traffic_prev_tx=''
+traffic_rx_kbps=0
+traffic_tx_kbps=0
+traffic_total_kbps=0
+traffic_polled=0
+traffic_available=0
 sleeper=''
 trap '[ -z "$sleeper" ] || { kill "$sleeper" 2>/dev/null || :; wait "$sleeper" 2>/dev/null || :; }; exit 0' TERM INT
 trap restore EXIT
 logger -t status-leds -p daemon.notice 'Started LED rules'
 while :; do
-    checked=0;health=''
+    checked=0;health='';traffic_polled=0;traffic_available=0
     for led in $owners; do
         selected=0;want_mode='off:250:750';winner='default'
         config_foreach choose rule "$led"
