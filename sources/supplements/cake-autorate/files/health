@@ -1,0 +1,112 @@
+#!/bin/sh
+# Read-only CAKE autorate health report. Never edits SQM or restarts a service.
+set -u
+export LC_ALL=C
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+valid_num() { case "$1" in ""|*[!0-9]*) return 1;; esac; [ "${#1}" -le 10 ]; }
+rate_kbps() {
+    [ -n "$1" ] || return 1
+    tc qdisc show dev "$1" 2>/dev/null | awk '
+      $1=="qdisc" && $2=="cake" && $4=="root" {
+        n++
+        for (i=5;i<=NF;i++) if ($i=="bandwidth") {
+          v=$(i+1)
+          if (v~/^[0-9]+([.][0-9]+)?Kbit$/) {sub(/Kbit$/,"",v); result=sprintf("%.0f",v)}
+          else if (v~/^[0-9]+([.][0-9]+)?Mbit$/) {sub(/Mbit$/,"",v); result=sprintf("%.0f",v*1000)}
+          else if (v~/^[0-9]+([.][0-9]+)?Gbit$/) {sub(/Gbit$/,"",v); result=sprintf("%.0f",v*1000000)}
+        }
+      }
+      END {if(n==1&&result!="")print result;else exit 1}'
+}
+config=/etc/cake-autorate/config.primary.sh
+uci_enabled=$(uci -q get cake-autorate.primary.enabled 2>/dev/null || :)
+boot_enabled=false
+[ -L /etc/rc.d/S97cake-autorate ] && boot_enabled=true
+service_json=$(ubus call service list '{"name":"cake-autorate","verbose":true}' 2>/dev/null || :)
+running=$(printf '%s\n' "$service_json" | jsonfilter -e '@["cake-autorate"].instances.primary.running' 2>/dev/null || :)
+respawns=$(printf '%s\n' "$service_json" | jsonfilter -e '@["cake-autorate"].instances.primary.respawn_count' 2>/dev/null || :)
+valid_num "$respawns" || respawns=0
+adjust_dl=$(sed -n 's/^adjust_dl_shaper_rate=//p' /etc/cake-autorate/config.primary.sh 2>/dev/null | head -n 1)
+adjust_ul=$(sed -n 's/^adjust_ul_shaper_rate=//p' /etc/cake-autorate/config.primary.sh 2>/dev/null | head -n 1)
+base_dl=$(sed -n 's/^base_dl_shaper_rate_kbps=//p' /etc/cake-autorate/config.primary.sh 2>/dev/null | head -n 1)
+base_ul=$(sed -n 's/^base_ul_shaper_rate_kbps=//p' /etc/cake-autorate/config.primary.sh 2>/dev/null | head -n 1)
+max_dl=$(sed -n 's/^max_dl_shaper_rate_kbps=//p' /etc/cake-autorate/config.primary.sh 2>/dev/null | head -n 1)
+max_ul=$(sed -n 's/^max_ul_shaper_rate_kbps=//p' /etc/cake-autorate/config.primary.sh 2>/dev/null | head -n 1)
+valid_num "$base_dl" || base_dl=0
+valid_num "$base_ul" || base_ul=0
+valid_num "$max_dl" || max_dl=0
+valid_num "$max_ul" || max_ul=0
+probe_running=false
+pgrep -f '^fping --timestamp --loop ' >/dev/null 2>&1 && probe_running=true
+dl_if=$(sed -n 's/^dl_if=//p' "$config" 2>/dev/null | head -n 1)
+ul_if=$(sed -n 's/^ul_if=//p' "$config" 2>/dev/null | head -n 1)
+case "$dl_if" in ""|*[!a-zA-Z0-9_.-]*) dl_if='';; esac
+case "$ul_if" in ""|*[!a-zA-Z0-9_.-]*) ul_if='';; esac
+dl_rate=$(rate_kbps "$dl_if" 2>/dev/null || :)
+ul_rate=$(rate_kbps "$ul_if" 2>/dev/null || :)
+valid_num "$dl_rate" || dl_rate=0
+valid_num "$ul_rate" || ul_rate=0
+now=$(date +%s)
+valid_num "$now" || now=0
+summary=$(tail -n 64 /var/log/cake-autorate.primary.log 2>/dev/null | awk -F ';' '
+    $1=="SUMMARY" && NF==13 {
+      for(i=2;i<=13;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}
+      split($3,t,".")
+      if(t[1]~/^[0-9]+$/ && $4~/^[0-9]+$/ && $5~/^[0-9]+$/ &&
+         $12~/^[0-9]+$/ && $13~/^[0-9]+$/) {
+        last=t[1]" "$4" "$5" "$12" "$13
+      }
+    }
+    END {if(last!="")print last}' )
+stamp=0; achieved_dl=0; achieved_ul=0; controller_dl=0; controller_ul=0
+if [ -n "$summary" ]; then
+    read -r stamp achieved_dl achieved_ul controller_dl controller_ul <<EOF
+$summary
+EOF
+fi
+age=-1
+if valid_num "$stamp" && [ "$now" -ge "$stamp" ]; then age=$((now-stamp)); fi
+status=healthy
+reason=fresh_probes_and_cake
+if [ "$uci_enabled" != 1 ]; then
+    status=disabled; reason=controller_disabled
+elif [ "$running" != true ]; then
+    status=broken; reason=supervised_controller_not_running
+elif [ "$dl_rate" -eq 0 ] || [ "$ul_rate" -eq 0 ]; then
+    status=broken; reason=cake_queue_missing_or_unreadable
+elif [ "$probe_running" != true ]; then
+    status=broken; reason=latency_probe_process_missing
+elif [ "$age" -lt 0 ] || [ "$age" -gt 120 ]; then
+    status=degraded; reason=controller_samples_missing_or_stale
+elif [ "$adjust_dl" != 1 ] || [ "$adjust_ul" != 1 ]; then
+    status=degraded; reason=rate_adjustment_disabled
+elif [ "$max_dl" -le "$base_dl" ] || [ "$max_ul" -le "$base_ul" ]; then
+    status=degraded; reason=rate_bounds_prevent_increase
+elif [ "$boot_enabled" != true ]; then
+    status=degraded; reason=controller_not_enabled_at_boot
+elif [ "$respawns" -gt 0 ]; then
+    status=degraded; reason=supervisor_restarted_controller
+fi
+printf '{"status":"%s","reason":"%s","running":%s,"enabled":%s,"boot_enabled":%s,"probe_running":%s,"summary_age_s":%s,"download_kbps":%s,"upload_kbps":%s,"achieved_download_kbps":%s,"achieved_upload_kbps":%s,"requested_download_kbps":%s,"requested_upload_kbps":%s,"base_download_kbps":%s,"base_upload_kbps":%s,"max_download_kbps":%s,"max_upload_kbps":%s,"adjust_download":%s,"adjust_upload":%s,"respawns":%s}\n' \
+    "$status" "$reason" "$([ "$running" = true ] && echo true || echo false)" \
+    "$([ "$uci_enabled" = 1 ] && echo true || echo false)" "$boot_enabled" "$probe_running" \
+    "$age" "$dl_rate" "$ul_rate" "$achieved_dl" "$achieved_ul" "$controller_dl" "$controller_ul" "$base_dl" "$base_ul" "$max_dl" "$max_ul" "$([ "$adjust_dl" = 1 ] && echo true || echo false)" "$([ "$adjust_ul" = 1 ] && echo true || echo false)" "$respawns"
+if [ "${1-}" = --watch ]; then
+    state_dir=/var/run/cake-autorate-health
+    if [ -L "$state_dir" ]; then exit 0; fi
+    [ -d "$state_dir" ] || mkdir -m 700 "$state_dir" 2>/dev/null || exit 0
+    [ -d "$state_dir" ] && [ ! -L "$state_dir" ] || exit 0
+    [ "$(stat -c '%u:%a' "$state_dir" 2>/dev/null)" = "$(id -u):700" ] || exit 0
+    previous=$(cat "$state_dir/status" 2>/dev/null || :)
+    if [ "$status:$reason" != "$previous" ]; then
+        case "$status" in
+            broken) priority=daemon.err;;
+            degraded) priority=daemon.warning;;
+            *) priority=daemon.notice;;
+        esac
+        logger -p "$priority" -t cake-autorate-health "status=$status reason=$reason download_kbps=$dl_rate upload_kbps=$ul_rate summary_age_s=$age"
+        umask 077
+        printf '%s\n' "$status:$reason" > "$state_dir/status.new" && mv -f "$state_dir/status.new" "$state_dir/status"
+    fi
+fi
