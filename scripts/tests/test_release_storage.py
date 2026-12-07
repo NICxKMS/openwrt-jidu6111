@@ -1,4 +1,6 @@
 import fcntl
+import io
+from contextlib import redirect_stdout
 import os
 from pathlib import Path
 import sys
@@ -11,6 +13,48 @@ from release_storage import build_root, cleanup
 
 
 class ScratchCleanupTests(unittest.TestCase):
+    def test_shared_download_path_rejects_disposable_and_protected_roots(self):
+        from release_storage import prepare_download_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "custom"
+            default = root / "state/jidu6111/builds"
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state")}):
+                for invalid in (root, workspace, workspace / "current/dl",
+                                workspace / "sdk/assets", workspace / "recovery/dl",
+                                workspace / "package.12345678/dl",
+                                default / "current/dl", default / "package-sdk-cache/dl"):
+                    with self.subTest(path=invalid), patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(invalid)}):
+                        with self.assertRaisesRegex(ValueError, "outside disposable"):
+                            prepare_download_cache(workspace)
+                        if invalid != root:
+                            self.assertFalse(invalid.exists())
+                with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": ""}):
+                    self.assertEqual(prepare_download_cache(workspace), default / "downloads")
+                with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom-downloads")}):
+                    self.assertEqual(prepare_download_cache(workspace), root / "custom-downloads")
+
+    def test_report_labels_nested_storage_and_advises_without_pruning(self):
+        from release_storage import report
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            compiler = root / "current/source/openwrt/staging_dir/jidu6111-external-toolchain"
+            compiler.mkdir(parents=True)
+            group = root / "package-sdk-cache" / ("a" * 24)
+            group.mkdir(parents=True)
+            (group / "ready.json").write_text("fixture")
+            with patch("release_storage.shutil.disk_usage", return_value=SimpleNamespace(free=10 * 1024**3)), \
+                 patch("release_storage.cleanup", return_value=[]) as cleanup_call, \
+                 patch("release_storage.subprocess.run") as du, redirect_stdout(io.StringIO()) as out:
+                report(root, False)
+            self.assertIn("less than 20 GiB free", out.getvalue())
+            self.assertIn("nested subdivisions overlap", out.getvalue())
+            self.assertIn("ready marker present", out.getvalue())
+            self.assertTrue(any(str(compiler) in call.args[0] for call in du.call_args_list))
+            cleanup_call.assert_called_once_with(root, apply=False)
+            self.assertTrue(group.exists())
+
     def test_package_cache_prunes_only_explicit_owned_group_and_respects_lock(self):
         from release_storage import prune_package_cache
         with tempfile.TemporaryDirectory() as directory:

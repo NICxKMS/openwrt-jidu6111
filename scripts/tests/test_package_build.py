@@ -49,9 +49,121 @@ class PackageBuildTests(unittest.TestCase):
                                    recipe=str(root / "optimized"), dependency_recipe=[],
                                    next_profile=[str(root / "experimental"), str(root / "out")])
             self.assertEqual(len(profile_variants(args)), 2)
+            for profile in ("optimized", "experimental"):
+                nested = root / profile / "files"
+                nested.mkdir()
+                nested.chmod(0o755)
+            (root / "experimental/files").chmod(0o700)
+            with self.assertRaisesRegex(ValueError, "differ only"):
+                profile_variants(args)
+            (root / "experimental/files").chmod(0o755)
+            self.assertEqual(len(profile_variants(args)), 2)
             (root / "experimental/Makefile").write_text("different dependency graph")
             with self.assertRaisesRegex(ValueError, "differ only"):
                 profile_variants(args)
+
+    def test_shared_adguard_marker_transfer_preserves_bytes_and_file_modes(self):
+        import stat
+        from package_build import copy_adguard_profile_marker, recipe_tree_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before, after = root / "current", root / "incoming"
+            for recipe in (before, after):
+                recipe.mkdir()
+                (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\n")
+                (recipe / "Makefile").chmod(0o644)
+            existing = before / "engine-profile"
+            incoming = after / "engine-profile"
+            existing.write_text("optimized\n")
+            existing.chmod(0o644)
+            incoming.write_text("experimental\n")
+            incoming.chmod(0o600)
+            self.assertNotEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(existing.read_bytes(), incoming.read_bytes())
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o600)
+            self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            # The reverse transition must work even with restrictive umask.
+            incoming.write_text("optimized\n")
+            incoming.chmod(0o644)
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
+            self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            incoming.chmod(0o444)
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o444)
+            incoming.chmod(0o644)
+            incoming.write_text("experimental\n")
+            copy_adguard_profile_marker(before, after)
+            self.assertEqual(recipe_tree_digest(before), recipe_tree_digest(after))
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
+
+    def test_readonly_marker_temporary_engine_switch_and_restore(self):
+        from package_build import write_adguard_profile_marker
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "engine-profile"
+            marker.write_bytes(b"optimized\n")
+            marker.chmod(0o444)
+            original = marker.read_bytes()
+            mode = marker.stat().st_mode
+            for value in (b"experimental\n", b"optimized\n", original):
+                write_adguard_profile_marker(marker, value, mode)
+                self.assertEqual(marker.read_bytes(), value)
+                self.assertEqual(marker.stat().st_mode & 0o777, 0o444)
+            self.assertEqual(list(marker.parent.iterdir()), [marker])
+            with patch("pathlib.Path.replace", side_effect=OSError("fixture replacement failure")):
+                with self.assertRaisesRegex(OSError, "replacement failure"):
+                    write_adguard_profile_marker(marker, b"experimental\n", mode)
+            self.assertEqual(marker.read_bytes(), original)
+            self.assertEqual(list(marker.parent.iterdir()), [marker])
+
+    def test_readonly_recipe_root_is_writable_only_in_private_sdk_copy(self):
+        from package_build import replace_recipe, copy_adguard_profile_marker, recipe_tree_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, recipes = root / "sdk", root / "recipes"
+            (source / "tmp").mkdir(parents=True)
+            (source / "tmp/.packageinfo").write_text("")
+            (source / "package").mkdir()
+            recipes.mkdir()
+            incoming = root / "incoming"
+            incoming.mkdir()
+            (incoming / "Makefile").write_text("PKG_NAME:=adguardhome\n")
+            (incoming / "engine-profile").write_text("optimized\n")
+            (incoming / "engine-profile").chmod(0o444)
+            (incoming / "files").mkdir()
+            (incoming / "files").chmod(0o755)
+            incoming.chmod(0o555)
+            try:
+                replace_recipe(source, recipes, "adguardhome", incoming)
+                copied = source / "package/jidu6111-local/adguardhome"
+                self.assertEqual(copied.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(recipe_tree_digest(copied), recipe_tree_digest(incoming))
+                # Simulate a previously cached copy with a read-only root.
+                copied.chmod(0o555)
+                copy_adguard_profile_marker(copied, incoming)
+                self.assertEqual(copied.stat().st_mode & 0o777, 0o755)
+                self.assertEqual((copied / "engine-profile").stat().st_mode & 0o777, 0o444)
+                self.assertEqual(incoming.stat().st_mode & 0o777, 0o555)
+                self.assertEqual(recipe_tree_digest(copied), recipe_tree_digest(incoming))
+            finally:
+                incoming.chmod(0o755)
+
+    def test_recipe_subdirectory_mode_affects_both_digests(self):
+        from package_build import recipe_tree_digest, adguard_common_digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Makefile").write_text("PKG_NAME:=adguardhome\n")
+            nested = root / "files"
+            nested.mkdir(mode=0o755)
+            nested.chmod(0o755)
+            (nested / "asset").write_bytes(b"payload")
+            hashes = lambda: (recipe_tree_digest(root), adguard_common_digest(root))
+            original = hashes()
+            nested.chmod(0o700)
+            self.assertTrue(all(a != b for a, b in zip(original, hashes())))
+            nested.chmod(0o755)
+            self.assertEqual(hashes(), original)
 
     @patch.dict("os.environ", {"KEEP_FAILED": "0"})
     def test_shared_native_cache_reused_invalidated_and_discarded(self):
@@ -136,6 +248,7 @@ class PackageBuildTests(unittest.TestCase):
             recipe = root / "recipe"
             recipe.mkdir()
             (recipe / "Makefile").write_text("PKG_NAME:=adguardhome")
+            (recipe / "Makefile").chmod(0o644)
             marker = recipe / "engine-profile"
             marker.write_text("optimized\n")
             args = SimpleNamespace(package="adguardhome", recipe=str(recipe), dependency_recipe=[],
@@ -147,7 +260,14 @@ class PackageBuildTests(unittest.TestCase):
             args.exact_base = False
             self.assertEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
             self.assertNotEqual(first, native_cache_group(args, self.stable, None, root / "downloads"))
-            (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
+            # AdGuard's common application cache still must account for
+            # permission-only changes in its packaged Makefile/files.
+            makefile = recipe / "Makefile"
+            makefile.chmod(0o600)
+            self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            makefile.chmod(0o644)
+            self.assertEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            makefile.write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
             self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
 
     @patch("package_build.command", return_value="fixture-tool-version")
@@ -490,8 +610,16 @@ class PackageBuildTests(unittest.TestCase):
             (root / "Makefile").write_text("PKG_VERSION:=1\n")
             script = root / "script"
             script.write_text("hello")
+            script.chmod(0o644)
             before = recipe_tree_digest(root)
             self.assertEqual(recipe_provenance(root), {"tree_sha256": before})
+            # Preserve real packaged permission semantics. LuCI's cp -pR
+            # propagates private 0600 vs browser-readable 0644 into the APK;
+            # a mode-only correction must not reuse a stale SDK recipe group.
+            script.chmod(0o600)
+            self.assertNotEqual(recipe_tree_digest(root), before)
+            script.chmod(0o644)
+            self.assertEqual(recipe_tree_digest(root), before)
             script.chmod(0o755)
             executable = recipe_tree_digest(root)
             self.assertNotEqual(executable, before)
@@ -690,6 +818,75 @@ class PackageBuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Signing key differs"):
                     resolve_release(github, "stable", None, folder, key_sha256="0" * 64)
                 self.assertEqual(download.call_count, 1)
+
+    def test_preflight_failure_preserves_ready_native_workspace(self):
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        import subprocess
+        from package_build import compile_package, reusable_profile_workspace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "test-key"
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1",
+                            "-genkey", "-noout", "-out", key], check=True)
+            key.chmod(0o600)
+            document = manifest_fixture()
+            document["build"]["buildinfo"] = "buildinfo.json"
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps(document))
+            (root / "buildinfo.json").write_text(json.dumps({"installed_packages": {
+                "dual-band": {}, "wcss-off": {}}}))
+            sdk = root / "sdk" / identity(document)["build_id"]
+            sdk.mkdir(parents=True)
+            (sdk / "identity.json").write_text(json.dumps({"artifacts": {}}))
+            for name in ("sdk.tar.zst", "recipes.tar.zst"):
+                (sdk / name).touch()
+            cache = root / "downloads"
+            cache.mkdir(mode=0o700)
+            with reusable_profile_workspace(root, root, "fingerprint", reuse=True) as native:
+                (native / "compiled.o").write_bytes(b"keep")
+            args = SimpleNamespace(package="demo", recipe=None, dependency_recipe=[],
+                                   jobs="8", key=key, output=root / "output",
+                                   channel="stable", tag=None, exact_base=True)
+            for failure in ("reserve", "feed", "post-extraction reserve"):
+                with self.subTest(failure=failure), ExitStack() as stack:
+                    stack.enter_context(patch.dict("os.environ", {"JIDU6111_DOWNLOAD_CACHE": str(cache)}))
+                    stack.enter_context(patch("package_build.build_root", return_value=root))
+                    stack.enter_context(patch("package_build.resolve_release",
+                                              return_value=("tag", manifest, document, root / "feed")))
+                    stack.enter_context(patch("package_build.check_sdk"))
+                    stack.enter_context(patch("package_build.native_cache_group",
+                                              return_value=("fingerprint", "adguard-sdk-cache")))
+                    stack.enter_context(patch("package_build.select_native_cache",
+                                              return_value=("adguard-sdk-cache", None)))
+                    mutation = stack.enter_context(patch("package_build.build_supplement"))
+                    if failure != "feed":
+                        original_run = subprocess.run
+                        events = []
+                        def run(argv, **kwargs):
+                            if "--check" in argv:
+                                events.append("check")
+                                if failure == "reserve" or events == ["check", "extract", "check"]:
+                                    raise subprocess.CalledProcessError(1, argv)
+                                return subprocess.CompletedProcess(argv, 0)
+                            return original_run(argv, **kwargs)
+                        def extract(*args):
+                            events.append("extract")
+                        stack.enter_context(patch("package_build.subprocess.run", side_effect=run))
+                        stack.enter_context(patch("package_build.extract_feed", side_effect=extract))
+                        with self.assertRaises(subprocess.CalledProcessError) as raised:
+                            compile_package(args)
+                        self.assertIn("--check", raised.exception.cmd)
+                        self.assertEqual(events, ["check"] if failure == "reserve"
+                                         else ["check", "extract", "check"])
+                    else:
+                        extract = stack.enter_context(patch("package_build.extract_feed", side_effect=ValueError("bad feed")))
+                        with self.assertRaisesRegex(ValueError, "bad feed"):
+                            compile_package(args)
+                        extract.assert_called_once()
+                    mutation.assert_not_called()
+                    self.assertEqual((native / "ready.json").read_text(), "fingerprint")
+                    self.assertEqual((native / "compiled.o").read_bytes(), b"keep")
 
     def test_invalid_external_inputs_fail_before_workspace_setup(self):
         from types import SimpleNamespace

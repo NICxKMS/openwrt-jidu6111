@@ -21,7 +21,8 @@ def materialize(checkout, output):
     if output.exists() or output.is_symlink():
         raise ValueError("Use a new recipe destination")
     archive = subprocess.check_output(
-        ["git", "-C", str(checkout), "archive", "--format=tar", PIN, SUBDIR])
+        ["git", "-c", "tar.umask=0022", "-C", str(checkout),
+         "archive", "--format=tar", PIN, SUBDIR])
     with tempfile.TemporaryDirectory(prefix=".agh-luci-", dir=parent) as scratch:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             # git archive contains only regular recipe files and directories.
@@ -40,8 +41,13 @@ def materialize(checkout, output):
         if any(p.is_symlink() for p in recipe.rglob("*")):
             raise ValueError("Recipe must not contain symlinks")
         env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(recipe.parent))
-        subprocess.run(["git", "apply", "--no-index", "--check", str(PATCH)], cwd=recipe, env=env, check=True)
-        subprocess.run(["git", "apply", "--no-index", str(PATCH)], cwd=recipe, env=env, check=True)
+        # git apply rewrites patched files using the process umask. Keep
+        # browser assets readable even when the caller protects signing data
+        # with umask 077; the enclosing temporary directory remains private.
+        subprocess.run(["git", "apply", "--no-index", "--check", str(PATCH)],
+                       cwd=recipe, env=env, umask=0o022, check=True)
+        subprocess.run(["git", "apply", "--no-index", str(PATCH)],
+                       cwd=recipe, env=env, umask=0o022, check=True)
         if output.exists() or output.is_symlink():
             raise ValueError("Recipe destination already exists")
         recipe.rename(output)

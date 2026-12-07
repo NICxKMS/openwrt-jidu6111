@@ -28,6 +28,39 @@ def download_cache_path():
     return Path(os.environ.get("JIDU6111_DOWNLOAD_CACHE") or state / "jidu6111/builds/downloads").resolve()
 
 
+def prepare_download_cache(root):
+    """Validate the same persistent download directory for all builders."""
+    cache = download_cache_path()
+    root = Path(root).resolve()
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    default_root = (state / "jidu6111/builds").resolve()
+    # Protect both the requested root and the account-wide default root.
+    # A custom build root must not make another root's disposable state safe.
+    for workspace_root in (root, default_root):
+        if workspace_root.is_relative_to(cache):
+            raise ValueError("Shared downloads must stay outside disposable build workspaces")
+        if cache.is_relative_to(workspace_root):
+            first = cache.relative_to(workspace_root).parts[0]
+            if first in ("current", "adguard-sdk-cache", "package-sdk-cache", "sdk", "recovery") or first.startswith(("build.", "package.")):
+                raise ValueError("Shared downloads must stay outside disposable build workspaces and release assets")
+    checkout = Path(__file__).resolve().parents[1]
+    native = checkout / "openwrt"
+    if checkout.is_relative_to(cache) or cache.is_relative_to(native.resolve()):
+        raise ValueError("Shared downloads must stay outside the native checkout")
+    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)):
+        raise ValueError("Use a simple download-cache path owned by your account")
+    if cache == default_root / "downloads":
+        default_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        info = default_root.stat()
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("Default build root must be private and owned by your account (chmod 700)")
+    cache.mkdir(parents=True, mode=0o700, exist_ok=True)
+    info = cache.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("Shared download cache must be private and owned by your account (chmod 700)")
+    return cache
+
+
 def cleanup(root, *, apply, primary=False, automatic=False):
     if not root.is_dir() or root.is_symlink():
         return []
@@ -430,14 +463,19 @@ def report(root, remote):
     anchor = next(path for path in (root, *root.parents) if path.is_dir())
     disk = shutil.disk_usage(anchor)
     print(f"Build filesystem free: {disk.free:,} bytes")
+    if disk.free < 20 * 1024**3:
+        print("Space advisory: less than 20 GiB free; review retained caches. "
+              "No automatic cleanup or build refusal.")
     inodes = os.statvfs(anchor)
     print(f"Build filesystem free inodes: {inodes.f_favail:,}")
     openwrt = root / "current/source/openwrt"
+    print("Sizes below are allocated disk usage; nested subdivisions overlap their totals.")
     sections = {
         "Primary source and workspace": [root / "current"],
         "Toolchain and host tools (within the primary workspace)": [
             *openwrt.glob("build_dir/toolchain-*"), *openwrt.glob("build_dir/host*"),
             *openwrt.glob("staging_dir/toolchain-*"), *openwrt.glob("staging_dir/host*"),
+            openwrt / "staging_dir/jidu6111-external-toolchain",
         ],
         "Target intermediates (within the primary workspace)": list(openwrt.glob("build_dir/target-*")),
         "Shared downloads (total; includes the subdivisions below)": [download_cache_path()],
@@ -454,8 +492,8 @@ def report(root, remote):
         "Legacy workspace compiler and Go build cache": [openwrt / ".ccache", openwrt / "tmp/go-build"],
         "Reusable native supplemental SDKs": sorted((root / "package-sdk-cache").glob("*")),
         "Legacy AdGuard native SDK cache": [root / "adguard-sdk-cache"],
-        "Local SDK archives by build ID": sorted((root / "sdk").glob("*")),
-        "Local release recovery copies": sorted((root / "recovery").glob("*")),
+        "Exact-base SDK archives by build ID (release-aware pruning only)": sorted((root / "sdk").glob("*")),
+        "Local release recovery copies (not ordinary caches)": sorted((root / "recovery").glob("*")),
         "Abandoned disposable workspaces": cleanup(root, apply=False),
         "Local experimental checkout": [Path("openwrt")],
     }
@@ -464,6 +502,12 @@ def report(root, remote):
         if existing:
             print(label, flush=True)
             subprocess.run(["du", "-sh", "--", *existing], check=True)
+    for group in sections["Reusable native supplemental SDKs"]:
+        if group.is_symlink() or not group.is_dir():
+            continue
+        ready = group / "ready.json"
+        state = "ready marker present" if ready.is_file() and not ready.is_symlink() else "no valid ready marker"
+        print(f"Native SDK group {group.name}: {state} (not a pruning decision)")
     if remote:
         github = GitHub(REPO)
         caches = [cache for page in github.api("actions/caches", paginate=True) for cache in page["actions_caches"]]
@@ -477,7 +521,7 @@ def report(root, remote):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("report", "cleanup", "prune-package-cache", "refresh-config", "refresh-overlay"))
+    parser.add_argument("operation", choices=("report", "cleanup", "prune-package-cache", "refresh-config", "refresh-overlay", "prepare-download-cache"))
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--cache-group", default="")
     parser.add_argument("--remote", action="store_true")
@@ -489,7 +533,9 @@ def main():
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        if args.operation == "report":
+        if args.operation == "prepare-download-cache":
+            print(prepare_download_cache(build_root()))
+        elif args.operation == "report":
             report(build_root().absolute(), args.remote)
         elif args.operation == "prune-package-cache":
             for identifier, path in prune_package_cache(build_root(), apply=args.apply, group=args.cache_group):

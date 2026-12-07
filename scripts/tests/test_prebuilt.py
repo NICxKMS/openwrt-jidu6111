@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -12,20 +13,73 @@ import prebuilt
 
 
 class PrebuiltTests(unittest.TestCase):
-    def test_exact_cache_hit_and_corruption_refusal(self):
+    def test_exact_cache_hit_and_verified_corruption_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            payload = b"official layer"
             f = root / "fixture"
-            f.write_bytes(b"official layer")
+            f.write_bytes(payload)
             rec = {"sha256": prebuilt.digest(f), "size": f.stat().st_size}
             pinned = root / (rec["sha256"] + ".tar.gz")
             f.rename(pinned)
+            partial = pinned.with_suffix(".part")
             with patch("prebuilt.urllib.request.urlopen") as request:
                 self.assertEqual(prebuilt.blob(root, "tools", rec), pinned)
-                pinned.write_bytes(b"corrupted layer")
-                with self.assertRaisesRegex(ValueError, "Corrupt cached"):
-                    prebuilt.blob(root, "tools", rec)
                 request.assert_not_called()
+            pinned.write_bytes(b"corrupted layer")
+            partial.write_bytes(b"old")
+            def download(argv, **kwargs):
+                self.assertEqual(pinned.read_bytes(), b"corrupted layer")
+                self.assertFalse(partial.exists())
+                partial.write_bytes(payload)
+            with patch("prebuilt.urllib.request.urlopen",
+                       return_value=io.BytesIO(b'{"token":"fixture"}')), \
+                 patch("prebuilt.subprocess.run", side_effect=download) as curl:
+                self.assertEqual(prebuilt.blob(root, "tools", rec), pinned)
+                curl.assert_called_once()
+            self.assertEqual(pinned.read_bytes(), payload)
+            self.assertFalse(partial.exists())
+
+    def test_corrupt_replacement_never_becomes_a_cache_hit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rec = {"sha256": "a" * 64, "size": 4}
+            pinned = root / (rec["sha256"] + ".tar.gz")
+            pinned.write_bytes(b"old")
+            partial = pinned.with_suffix(".part")
+            def download(argv, **kwargs):
+                partial.write_bytes(b"bad!")
+            with patch("prebuilt.urllib.request.urlopen",
+                       return_value=io.BytesIO(b'{"token":"fixture"}')), \
+                 patch("prebuilt.subprocess.run", side_effect=download) as curl:
+                with self.assertRaisesRegex(ValueError, "incorrect official layer"):
+                    prebuilt.blob(root, "tools", rec)
+                curl.assert_called_once()
+            self.assertEqual(pinned.read_bytes(), b"old")
+            self.assertFalse(partial.exists())
+
+    def test_unexpected_cache_entries_are_not_replaced(self):
+        for entry in ("final", "partial"):
+            for kind in ("symlink", "directory", "hardlink"):
+                with self.subTest(entry=entry, kind=kind), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    rec = {"sha256": "a" * 64, "size": 4}
+                    pinned = root / (rec["sha256"] + ".tar.gz")
+                    path = pinned if entry == "final" else pinned.with_suffix(".part")
+                    sentinel = root / "sentinel"
+                    sentinel.write_bytes(b"keep")
+                    if kind == "symlink":
+                        path.symlink_to(sentinel)
+                    elif kind == "directory":
+                        path.mkdir()
+                    else:
+                        path.hardlink_to(sentinel)
+                    with patch("prebuilt.urllib.request.urlopen") as request:
+                        with self.assertRaisesRegex(ValueError, "Unexpected prebuilt cache entry"):
+                            prebuilt.blob(root, "tools", rec)
+                        request.assert_not_called()
+                    self.assertEqual(sentinel.read_bytes(), b"keep")
+                    self.assertTrue(path.exists())
 
     def test_tools_import_never_replaces_initialized_native_state(self):
         with tempfile.TemporaryDirectory() as directory:

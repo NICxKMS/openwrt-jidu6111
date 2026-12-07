@@ -18,7 +18,7 @@ import tempfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
-from release_storage import build_root, cleanup, download_cache_path, prune_package_cache
+from release_storage import build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
                               channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
@@ -458,10 +458,7 @@ def profile_variants(args):
     # The shared native dependency configuration must be identical. Only
     # the engine marker may differ between the two materialized snapshots.
     left, right = (validate_external_recipe(Path(path)) for path in (args.recipe, other.recipe))
-    def common(directory):
-        return {p.relative_to(directory).as_posix(): (digest(p), p.stat().st_mode & 0o777)
-                for p in directory.rglob("*") if p.is_file() and p != directory / "engine-profile"}
-    if (common(left) != common(right)
+    if (adguard_common_digest(left) != adguard_common_digest(right)
             or {(left / "engine-profile").read_text().strip(),
                 (right / "engine-profile").read_text().strip()} != {"optimized", "experimental"}):
         raise ValueError("Profile recipes must differ only in their engine marker")
@@ -532,7 +529,11 @@ def adguard_common_digest(directory, *, application_update=False):
     records = []
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
-        if not path.is_file() or ".git" in relative.parts or relative.as_posix() == "engine-profile":
+        if ".git" in relative.parts or relative.as_posix() == "engine-profile":
+            continue
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            records.append([relative.as_posix(), stat.S_IMODE(mode), None])
             continue
         if application_update and relative.parts[0] == "patches" and path.suffix == ".patch":
             continue
@@ -540,8 +541,41 @@ def adguard_common_digest(directory, *, application_update=False):
         if application_update and relative.as_posix() == "Makefile":
             text = re.sub(r"(?m)^([ \t]*PKG_RELEASE[ \t]*:=[ \t]*)[0-9]+[ \t]*$", r"\g<1>RELEASE", path.read_text())
             checksum = sha256(text.encode()).hexdigest()
-        records.append([relative.as_posix(), path.stat().st_mode & 0o111, checksum])
+        records.append([relative.as_posix(), stat.S_IMODE(path.stat().st_mode), checksum])
     return sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
+
+
+def writable_recipe_root(directory):
+    """The private SDK recipe root is work space, not a packaged directory."""
+    mode = stat.S_IMODE(directory.stat().st_mode)
+    if mode & 0o700 != 0o700:
+        directory.chmod(mode | 0o700)
+
+
+def write_adguard_profile_marker(target, data, mode):
+    """Replace a regular marker atomically, including a read-only marker."""
+    # Older cached copies may have inherited a read-only recipe root.
+    writable_recipe_root(target.parent)
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".engine-profile-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            temporary.chmod(stat.S_IMODE(mode))
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def copy_adguard_profile_marker(destination, incoming):
+    """Transfer both bytes and permission mode into a shared SDK recipe.
+
+    Mode-only profile differences must not leave a stale marker and fail the
+    strict incoming recipe tree digest after the shared profile transition.
+    """
+    source = incoming / "engine-profile"
+    target = destination / "engine-profile"
+    write_adguard_profile_marker(target, source.read_bytes(), source.stat().st_mode)
 
 
 def adguard_application_update(before, after):
@@ -779,28 +813,6 @@ def external_go_bootstrap(path):
             "tree_sha256": sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()}
 
 
-def package_download_cache(root):
-    cache = download_cache_path()
-    if cache.is_relative_to(root):
-        parts = cache.relative_to(root).parts
-        if not parts or parts[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or parts[0].startswith(("build.", "package.")):
-            raise ValueError("Shared downloads must stay outside disposable build workspaces")
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    default_root = (state / "jidu6111/builds").resolve()
-    if cache == default_root / "downloads":
-        default_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-        info = default_root.stat()
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError("Default build root must be private and owned by your account (chmod 700)")
-    cache.mkdir(parents=True, mode=0o700, exist_ok=True)
-    info = cache.stat()
-    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or info.st_uid != os.getuid():
-        raise ValueError("Use a simple download-cache path owned by your account")
-    if stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError("Shared download cache must be private (chmod 700)")
-    return cache
-
-
 @contextmanager
 def locked_downloads(cache):
     fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
@@ -907,11 +919,15 @@ def compile_package(args):
             previous = None
             if reuse:
                 directory, previous = select_native_cache(root, fingerprint, directory, args, paired=len(variants) == 2)
+            # Verify inputs outside the native cache transaction. A corrupt
+            # feed, changed recipe or insufficient disk must not destroy a
+            # still-ready native workspace before any mutation.
+            canonical = preflight_supplement(variants, staging, feed, cache)
             with locked_downloads(cache) as download_fd, reusable_profile_workspace(
                     root, staging, fingerprint, reuse=reuse, directory=directory, previous=previous) as native:
                 build_supplement(args, sdk, staging, tag, expected, feed, key, public,
                                  installed=installed["dual-band"], variants=variants, native=native,
-                                 shared=reuse, download_fd=download_fd)
+                                 shared=reuse, download_fd=download_fd, canonical=canonical)
                 if reuse and args.package == "adguardhome":
                     record = native / "verified-profiles.json"
                     record.unlink(missing_ok=True)
@@ -973,7 +989,24 @@ def normalize_sdk_origins(source):
     path.write_text(text.replace(original, replacement))
 
 
-def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None):
+def preflight_supplement(variants, staging, feed, cache):
+    for variant in variants:
+        verify_builder_digest(variant.builder_sha256)
+        overrides = recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)
+        if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(overrides.items())}:
+            raise ValueError("Recipe provenance changed before SDK compilation")
+    check_space = ["python3", "-B", Path(__file__).with_name("build-space.py"),
+                   "--path", staging, "--path", cache, "--check"]
+    subprocess.run(check_space, check=True)
+    canonical = staging / "canonical"
+    extract_feed(feed, canonical)
+    # Extraction consumes space too. Refuse before invalidating ready.json
+    # if the feed has taken either filesystem below its live reserve.
+    subprocess.run(check_space, check=True)
+    return canonical
+
+
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None, canonical=None):
     variants = variants or [args]
     native = native or staging
     source, recipes = native / "openwrt", native / "recipes"
@@ -1040,8 +1073,9 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     go_cache = cache / "go-build" / go_namespace
     go_cache.mkdir(parents=True, exist_ok=True)
     cache_arg = f"GO_BUILD_CACHE_DIR={go_cache}"
-    canonical = staging / "canonical"
-    extract_feed(feed, canonical)
+    if canonical is None:
+        canonical = staging / "canonical"
+        extract_feed(feed, canonical)
     previous = warm
     for i, variant in enumerate(variants):
         print(f"Building {variant.package} recipe {variant.recipe} in {source}", flush=True)
@@ -1070,8 +1104,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                     continue
                 if shared and name == variant.package == "adguardhome" and destination is not None and (destination / "engine-profile").is_file():
                     if adguard_common_digest(destination) == adguard_common_digest(Path(path)):
-                        marker = destination / "engine-profile"
-                        marker.write_bytes((Path(path) / "engine-profile").read_bytes())
+                        copy_adguard_profile_marker(destination, Path(path))
                         (destination / "Makefile").touch()
                         if recipe_tree_digest(destination) != variant.recipe_provenance[name]["tree_sha256"]:
                             raise ValueError("Shared profile recipe mismatch")
@@ -1081,13 +1114,14 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                         # and Go's content-addressed action/module caches.
                         marker = destination / "engine-profile"
                         original = marker.read_bytes()
+                        original_mode = marker.stat().st_mode
                         try:
                             for engine in ("optimized", "experimental"):
-                                marker.write_text(engine + "\n")
+                                write_adguard_profile_marker(marker, (engine + "\n").encode(), original_mode)
                                 (destination / "Makefile").touch()
                                 run("make", cache_arg, f"{existing}/clean")
                         finally:
-                            marker.write_bytes(original)
+                            write_adguard_profile_marker(marker, original, original_mode)
                         replace_recipe(source, recipes, name, path,
                                        expected_digest=variant.recipe_provenance[name]["tree_sha256"])
                     else:
@@ -1246,7 +1280,12 @@ def validate_external_recipe(replacement):
 
 
 def recipe_tree_digest(directory):
-    """Bind regular recipe files, names and executable bits; no external links."""
+    """Bind regular recipe bytes and full file/subdirectory modes; no external links.
+
+    Non-executable permission changes (e.g. public LuCI assets 0600 -> 0644)
+    affect the built APK via cp -pR. They must invalidate the native recipe
+    cache just as changes to executable bits or file contents do.
+    """
     records = []
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
@@ -1254,10 +1293,12 @@ def recipe_tree_digest(directory):
             continue
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
+            # copytree and native cp -pR preserve nested directory modes.
+            records.append([relative.as_posix(), stat.S_IMODE(mode), None])
             continue
         if not stat.S_ISREG(mode):
             raise ValueError("RECIPE may contain only regular files and directories")
-        records.append([relative.as_posix(), mode & 0o111, digest(path)])
+        records.append([relative.as_posix(), stat.S_IMODE(mode), digest(path)])
     return sha256(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
@@ -1295,10 +1336,12 @@ def replace_recipe(source, recipes, name, replacement, *, expected_digest=None):
         raise ValueError("Recipe changed after provenance capture")
     local_luci = LUCI_INCLUDE.search((replacement / "Makefile").read_text())
     if existing:
+        writable_recipe_root(destination)
         shutil.rmtree(destination)
     elif destination.exists() or destination.is_symlink():
         raise ValueError(f"External recipe destination already exists for {name}")
     shutil.copytree(replacement, destination, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    writable_recipe_root(destination)
     if recipe_tree_digest(destination) != captured:
         raise ValueError("Recipe changed during copying")
     if local_luci:

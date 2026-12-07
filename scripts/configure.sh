@@ -71,9 +71,20 @@ case ${JIDU6111_CCACHE:-0} in
                 echo 'Compiler cache must stay outside the checkout and release build root.' >&2
                 exit 1 ;;
         esac
+        downloads=$(realpath -m -- "${JIDU6111_DOWNLOAD_CACHE:-${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds/downloads}")
+        for other in "$project" "$build_root" "$downloads"; do
+            case "$other/" in
+                "$cache/"*) echo 'Compiler cache cannot contain the checkout, build root or downloads.' >&2; exit 1 ;;
+            esac
+            case "$cache/" in
+                "$other/"*) echo 'Compiler cache must be separate from the checkout, build root and downloads.' >&2; exit 1 ;;
+            esac
+        done
         if [[ -z $resolve_output ]]; then
             (umask 077; mkdir -p -- "$cache")
-            [[ -d $cache && -O $cache ]] || { echo 'Compiler cache must be owned by your account.' >&2; exit 1; }
+            [[ -d $cache && -O $cache && ! -L $cache ]] || { echo 'Compiler cache must be owned by your account.' >&2; exit 1; }
+            mode=$(stat -c %a -- "$cache")
+            (( (8#$mode & 8#022) == 0 )) || { echo 'Compiler cache must not be writable by other accounts.' >&2; exit 1; }
         fi
         sed -i -e 's/^# CONFIG_CCACHE is not set$/CONFIG_CCACHE=y/' -e '/^CONFIG_CCACHE_DIR=/d' "$seed"
         printf 'CONFIG_CCACHE_DIR="%s"\n' "$cache" >> "$seed"

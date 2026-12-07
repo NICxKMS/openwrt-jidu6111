@@ -48,7 +48,8 @@ class LocalBuilderTests(unittest.TestCase):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
             (scripts / "local-space.sh").write_text("exit 0\n")
             (scripts / "go-cache.sh").write_text('#!/bin/sh\nmkdir -p "$2/go-build/fixture"\nprintf "%s\\n" "$2/go-build/fixture"\n')
-            shutil.copyfile(SCRIPTS / "prebuilt.py", scripts / "prebuilt.py")
+            for name in ("prebuilt.py", "release_storage.py", "release_workflow.py"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
             (scripts / "build-space.py").write_text(
                 "import os, sys\nargs=sys.argv[sys.argv.index('--')+1:]\nos.execvp(args[0], args)\n")
 
@@ -194,7 +195,7 @@ class LocalBuilderTests(unittest.TestCase):
                 self.assertIn(f'--ccache "{mode}"', output)
             launcher = (SCRIPTS / "build-firmware.sh").read_text()
             self.assertIn('configure BUILD_RADIO=both CCACHE=0', launcher)
-            self.assertIn('cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR=)', launcher)
+            self.assertIn('cache_args=(CONFIG_CCACHE=y "CONFIG_CCACHE_DIR=$cache" CCACHE_BASEDIR= "CCACHE_MAXSIZE=$cache_maxsize")', launcher)
             self.assertIn('guard+=(--path "$cache")', launcher)
             # Invalid mode fails before allocating work or reading signing keys.
             result = subprocess.run(["bash", SCRIPTS / "build-firmware.sh",
@@ -370,6 +371,15 @@ class LocalBuilderTests(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(external.is_dir())
+            for candidate in (root, root / "downloads", root / "downloads/nested"):
+                result = run("configure", f"JIDU6111_CCACHE_DIR={candidate}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Compiler cache", result.stderr)
+            external.chmod(0o777)
+            result = run("configure", f"JIDU6111_CCACHE_DIR={external}")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must not be writable", result.stderr)
+            self.assertEqual(external.stat().st_mode & 0o777, 0o777)
 
     def test_local_configure_cleans_only_incompatible_package_selections(self):
         with tempfile.TemporaryDirectory() as temp:
