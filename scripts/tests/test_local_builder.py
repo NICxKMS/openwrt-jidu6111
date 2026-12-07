@@ -48,7 +48,8 @@ class LocalBuilderTests(unittest.TestCase):
                 (scripts / name).write_text("#!/bin/bash\nexit 0\n")
             (scripts / "local-space.sh").write_text("exit 0\n")
             (scripts / "go-cache.sh").write_text('#!/bin/sh\nmkdir -p "$2/go-build/fixture"\nprintf "%s\\n" "$2/go-build/fixture"\n')
-            shutil.copyfile(SCRIPTS / "prebuilt.py", scripts / "prebuilt.py")
+            for name in ("prebuilt.py", "release_storage.py", "release_workflow.py"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
             (scripts / "build-space.py").write_text(
                 "import os, sys\nargs=sys.argv[sys.argv.index('--')+1:]\nos.execvp(args[0], args)\n")
 

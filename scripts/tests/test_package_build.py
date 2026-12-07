@@ -819,6 +819,67 @@ class PackageBuildTests(unittest.TestCase):
                     resolve_release(github, "stable", None, folder, key_sha256="0" * 64)
                 self.assertEqual(download.call_count, 1)
 
+    def test_preflight_failure_preserves_ready_native_workspace(self):
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        import subprocess
+        from package_build import compile_package, reusable_profile_workspace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "test-key"
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1",
+                            "-genkey", "-noout", "-out", key], check=True)
+            key.chmod(0o600)
+            document = manifest_fixture()
+            document["build"]["buildinfo"] = "buildinfo.json"
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps(document))
+            (root / "buildinfo.json").write_text(json.dumps({"installed_packages": {
+                "dual-band": {}, "wcss-off": {}}}))
+            sdk = root / "sdk" / identity(document)["build_id"]
+            sdk.mkdir(parents=True)
+            (sdk / "identity.json").write_text(json.dumps({"artifacts": {}}))
+            for name in ("sdk.tar.zst", "recipes.tar.zst"):
+                (sdk / name).touch()
+            cache = root / "downloads"
+            cache.mkdir(mode=0o700)
+            with reusable_profile_workspace(root, root, "fingerprint", reuse=True) as native:
+                (native / "compiled.o").write_bytes(b"keep")
+            args = SimpleNamespace(package="demo", recipe=None, dependency_recipe=[],
+                                   jobs="8", key=key, output=root / "output",
+                                   channel="stable", tag=None, exact_base=True)
+            for failure in ("reserve", "feed"):
+                with self.subTest(failure=failure), ExitStack() as stack:
+                    stack.enter_context(patch.dict("os.environ", {"JIDU6111_DOWNLOAD_CACHE": str(cache)}))
+                    stack.enter_context(patch("package_build.build_root", return_value=root))
+                    stack.enter_context(patch("package_build.resolve_release",
+                                              return_value=("tag", manifest, document, root / "feed")))
+                    stack.enter_context(patch("package_build.check_sdk"))
+                    stack.enter_context(patch("package_build.native_cache_group",
+                                              return_value=("fingerprint", "adguard-sdk-cache")))
+                    stack.enter_context(patch("package_build.select_native_cache",
+                                              return_value=("adguard-sdk-cache", None)))
+                    mutation = stack.enter_context(patch("package_build.build_supplement"))
+                    if failure == "reserve":
+                        original_run = subprocess.run
+                        def run(argv, **kwargs):
+                            if "--check" in argv:
+                                raise subprocess.CalledProcessError(1, argv)
+                            return original_run(argv, **kwargs)
+                        runner = stack.enter_context(patch("package_build.subprocess.run", side_effect=run))
+                        with self.assertRaises(subprocess.CalledProcessError) as raised:
+                            compile_package(args)
+                        self.assertIn("--check", raised.exception.cmd)
+                        self.assertTrue(any("--check" in call.args[0] for call in runner.call_args_list))
+                    else:
+                        extract = stack.enter_context(patch("package_build.extract_feed", side_effect=ValueError("bad feed")))
+                        with self.assertRaisesRegex(ValueError, "bad feed"):
+                            compile_package(args)
+                        extract.assert_called_once()
+                    mutation.assert_not_called()
+                    self.assertEqual((native / "ready.json").read_text(), "fingerprint")
+                    self.assertEqual((native / "compiled.o").read_bytes(), b"keep")
+
     def test_invalid_external_inputs_fail_before_workspace_setup(self):
         from types import SimpleNamespace
         from unittest.mock import patch

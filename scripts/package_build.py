@@ -18,7 +18,7 @@ import tempfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
-from release_storage import build_root, cleanup, download_cache_path, prune_package_cache
+from release_storage import build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
                               channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
@@ -813,28 +813,6 @@ def external_go_bootstrap(path):
             "tree_sha256": sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()}
 
 
-def package_download_cache(root):
-    cache = download_cache_path()
-    if cache.is_relative_to(root):
-        parts = cache.relative_to(root).parts
-        if not parts or parts[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or parts[0].startswith(("build.", "package.")):
-            raise ValueError("Shared downloads must stay outside disposable build workspaces")
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    default_root = (state / "jidu6111/builds").resolve()
-    if cache == default_root / "downloads":
-        default_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-        info = default_root.stat()
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError("Default build root must be private and owned by your account (chmod 700)")
-    cache.mkdir(parents=True, mode=0o700, exist_ok=True)
-    info = cache.stat()
-    if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(cache)) or info.st_uid != os.getuid():
-        raise ValueError("Use a simple download-cache path owned by your account")
-    if stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError("Shared download cache must be private (chmod 700)")
-    return cache
-
-
 @contextmanager
 def locked_downloads(cache):
     fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
@@ -941,11 +919,15 @@ def compile_package(args):
             previous = None
             if reuse:
                 directory, previous = select_native_cache(root, fingerprint, directory, args, paired=len(variants) == 2)
+            # Verify inputs outside the native cache transaction. A corrupt
+            # feed, changed recipe or insufficient disk must not destroy a
+            # still-ready native workspace before any mutation.
+            canonical = preflight_supplement(variants, staging, feed, cache)
             with locked_downloads(cache) as download_fd, reusable_profile_workspace(
                     root, staging, fingerprint, reuse=reuse, directory=directory, previous=previous) as native:
                 build_supplement(args, sdk, staging, tag, expected, feed, key, public,
                                  installed=installed["dual-band"], variants=variants, native=native,
-                                 shared=reuse, download_fd=download_fd)
+                                 shared=reuse, download_fd=download_fd, canonical=canonical)
                 if reuse and args.package == "adguardhome":
                     record = native / "verified-profiles.json"
                     record.unlink(missing_ok=True)
@@ -1007,7 +989,20 @@ def normalize_sdk_origins(source):
     path.write_text(text.replace(original, replacement))
 
 
-def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None):
+def preflight_supplement(variants, staging, feed, cache):
+    for variant in variants:
+        verify_builder_digest(variant.builder_sha256)
+        overrides = recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)
+        if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(overrides.items())}:
+            raise ValueError("Recipe provenance changed before SDK compilation")
+    subprocess.run(["python3", "-B", Path(__file__).with_name("build-space.py"),
+                    "--path", staging, "--path", cache, "--check"], check=True)
+    canonical = staging / "canonical"
+    extract_feed(feed, canonical)
+    return canonical
+
+
+def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None, canonical=None):
     variants = variants or [args]
     native = native or staging
     source, recipes = native / "openwrt", native / "recipes"
@@ -1074,8 +1069,9 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     go_cache = cache / "go-build" / go_namespace
     go_cache.mkdir(parents=True, exist_ok=True)
     cache_arg = f"GO_BUILD_CACHE_DIR={go_cache}"
-    canonical = staging / "canonical"
-    extract_feed(feed, canonical)
+    if canonical is None:
+        canonical = staging / "canonical"
+        extract_feed(feed, canonical)
     previous = warm
     for i, variant in enumerate(variants):
         print(f"Building {variant.package} recipe {variant.recipe} in {source}", flush=True)

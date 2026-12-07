@@ -189,25 +189,7 @@ exec {log_lock}>>"$log.lock"
 flock -xn "$log_lock" || fail "Another build is using $log"
 exec > >(tee "$log") 2>&1
 mkdir -p -- "$workspace/tmp" "$workspace/cache"
-downloads=${JIDU6111_DOWNLOAD_CACHE:-"${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds/downloads"}
-downloads=$(realpath -m -- "$downloads")
-case "$downloads" in
-    "$scratch/package-sdk-cache"|"$scratch/package-sdk-cache/"*|"$scratch/adguard-sdk-cache"|"$scratch/adguard-sdk-cache/"*|"$scratch/current"|"$scratch/current/"*|"$scratch"/build.*|"$scratch"/package.*)
-        fail 'Shared downloads must stay outside disposable build workspaces.' ;;
-esac
-default_build_root=$(realpath -m -- "${XDG_STATE_HOME:-$HOME/.local/state}/jidu6111/builds")
-if [[ $downloads == "$default_build_root/downloads" ]]; then
-    mkdir -p -m 700 -- "$default_build_root"
-fi
-mkdir -p -m 700 -- "$downloads"
-downloads=$(realpath -e -- "$downloads")
-[[ $downloads =~ ^/[A-Za-z0-9_./+-]+$ && -O $downloads ]] || fail 'Use a simple download-cache path owned by your account.'
-downloads_mode=$(stat -c %a -- "$downloads")
-[[ $downloads_mode == 700 ]] || fail 'Shared download cache must be private (chmod 700).'
-if [[ $downloads == "$default_build_root/downloads" ]]; then
-    root_mode=$(stat -c %a -- "$default_build_root")
-    [[ -O $default_build_root ]] && [[ $root_mode == 700 ]] || fail 'Default build root must be private and owned by your account (chmod 700).'
-fi
+downloads=$(JIDU6111_BUILD_ROOT="$scratch" python3 -B "$project/scripts/release_storage.py" prepare-download-cache)
 # OpenWrt download locks are per TMP_DIR, not per DL_DIR. Serialize writers sharing dl.
 exec {download_lock}<"$downloads"
 flock -xn "$download_lock" || fail "Shared download cache is in use: $downloads"
@@ -364,6 +346,11 @@ if [[ $ccache == 1 ]]; then
     for variable in ${!CCACHE_@}; do unset "$variable"; done
 fi
 "${guard[@]}" /usr/bin/time -v make -C "$openwrt" -j"$jobs" V="$verbosity" GO_BUILD_CACHE_DIR="$go_cache" JIDU6111_NO_ROOTFS_CACHE=1 "${cache_args[@]}"
+if [[ $ccache == 1 && -x $openwrt/staging_dir/host/bin/ccache ]]; then
+    printf 'Native compiler cache statistics (cumulative; may include other builds):\n'
+    CCACHE_DIR="$cache" CCACHE_MAXSIZE="$cache_maxsize" CCACHE_CONFIGPATH=/dev/null \
+        "$openwrt/staging_dir/host/bin/ccache" --show-stats || echo 'Compiler cache statistics unavailable.'
+fi
 export CCACHE_DISABLE=1
 [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'

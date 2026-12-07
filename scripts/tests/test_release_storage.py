@@ -13,6 +13,27 @@ from release_storage import build_root, cleanup
 
 
 class ScratchCleanupTests(unittest.TestCase):
+    def test_shared_download_path_rejects_disposable_and_protected_roots(self):
+        from release_storage import prepare_download_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "custom"
+            default = root / "state/jidu6111/builds"
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state")}):
+                for invalid in (root, workspace, workspace / "current/dl",
+                                workspace / "sdk/assets", workspace / "recovery/dl",
+                                workspace / "package.12345678/dl",
+                                default / "current/dl", default / "package-sdk-cache/dl"):
+                    with self.subTest(path=invalid), patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(invalid)}):
+                        with self.assertRaisesRegex(ValueError, "outside disposable"):
+                            prepare_download_cache(workspace)
+                        if invalid != root:
+                            self.assertFalse(invalid.exists())
+                with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": ""}):
+                    self.assertEqual(prepare_download_cache(workspace), default / "downloads")
+                with patch.dict(os.environ, {"JIDU6111_DOWNLOAD_CACHE": str(root / "custom-downloads")}):
+                    self.assertEqual(prepare_download_cache(workspace), root / "custom-downloads")
+
     def test_report_labels_nested_storage_and_advises_without_pruning(self):
         from release_storage import report
         from types import SimpleNamespace

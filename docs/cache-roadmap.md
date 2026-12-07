@@ -27,11 +27,11 @@ A test result is not a substitute for actual APK/firmware qualification.
 | C02 | Atomic AdGuard profile marker replacement and restoration | Implemented | Read-only markers work in both directions; disposable read-only recipe roots become owner-writable without modifying input roots or nested payload modes; no stale temporary files on handled failures. |
 | C03 | Nested recipe directory modes and common profile comparison | Implemented | Both digests change on directory-mode changes; paired validation uses the same rules. Real APK fixture qualification remains pending. |
 | C04 | Consistent source materialization and umask | Partial | LuCI AdGuard materializer now pins archive and patch permission behavior to 022; review remaining materializers and local preparation separately. |
-| C05 | Canonical build-root configuration | Investigated | Fresh login and interactive Bash shells use the default; the connected process inherited an old override. Unset that override for ordinary builds; no shell startup edit justified. |
-| C06 | Consistent cache path, ownership and overlap checks | Partial | Local compiler-cache checks match release overlap and write-permission policy. Remaining cross-builder download-path audit pending. |
+| C05 | Canonical build-root configuration | Investigated | Use the default build root for ordinary builds; explicitly select another root only when isolation is needed. |
+| C06 | Consistent cache path, ownership and overlap checks | Implemented | Shared download validator across all managed builders; protects current and default roots, native checkout, exact SDK and recovery directories. Local compiler-cache overlap and write-permission checks match release policy. |
 | C07 | Guard separately mounted compiler-cache filesystem | Implemented | Uses actual configured local cache directory; reserve unchanged. |
 | C08 | Corrupt immutable download recovery | Implemented | One acquisition per invocation; old blob retained until verified replacement; reject unexpected entries. |
-| C09 | Preserve ready SDK before any mutation | Next | Move preflight failures before readiness invalidation where possible; fail closed after mutation. |
+| C09 | Preserve ready SDK before any mutation | Implemented | Input provenance, disk-reserve preflight and canonical feed extraction precede the native workspace transaction; post-mutation failures remain fail-closed. |
 | C10 | Recover native objects after interrupted compilation | Measure first | Only if recurring recoverable failures justify more state handling. |
 
 ## Performance and maintenance
@@ -53,7 +53,7 @@ A test result is not a substitute for actual APK/firmware qualification.
 | S01 | Improve storage-report and obsolete group visibility | Partial | Nested totals, external toolchain, protected archives and readiness labels added; do not infer obsolete/busy status from marker presence. |
 | S02 | Advisory low-space warning | Implemented | Report warns below 20 GiB; existing reserve unchanged; no automatic deletion. |
 | S03 | Explicit cleanup and exact SDK retention | Keep | Existing previews and release-aware pruning; preserve active firmware and recovery assets. |
-| S04 | Cache reporting and documented defaults | Partial | Logs verified layer and compiler reuse, retained native host-tool state; remaining ccache statistics and invalidation reasons pending. Existing elapsed/disk logs retained. |
+| S04 | Cache reporting and documented defaults | Partial | Logs verified layer and compiler reuse, retained native host-tool state; cumulative native release ccache statistics added; detailed per-build deltas and invalidation reasons require measured need. Existing elapsed/disk logs retained. |
 | S05 | Aggregate build memory | Measure first | Use a reliable existing measurement if available; do not confuse GNU time max RSS with aggregate peak. |
 | S06 | Cache DB, daemon, remote cache, generic dependency graph, legacy migration, automatic destructive eviction | Not planned | No benefit proportional to complexity for this project. |
 
@@ -62,7 +62,7 @@ A test result is not a substitute for actual APK/firmware qualification.
 | ID | Check | Status |
 | --- | --- | --- |
 | T01 | Non-root marker and permission digest regressions | Implemented (52 package-builder tests under umask 077, including read-only recipe root) |
-| T02 | Combined repository tests and patch inventory | Implemented (365 tests: 358 passed, 7 skipped; patch inventory passed; combined-head CI pending) |
+| T02 | Combined repository tests and patch inventory | Implemented (367 tests: 360 passed, 7 skipped; patch inventory passed; updated-head CI pending) |
 | T03 | Generated APK directory/file permissions and exact-base compatibility | Next |
 | T04 | Next real cold firmware build and identical warm repeat | Next |
 | T05 | Supplemental cold/warm build and paired profile reuse | Next |

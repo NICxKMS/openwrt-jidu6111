@@ -26,7 +26,7 @@ export JIDU6111_BUILD_ROOT JIDU6111_DOWNLOAD_CACHE
 LOCAL_LOCK := flock -n .
 DOWNLOAD_LOCK := flock -n "$(JIDU6111_DOWNLOAD_CACHE)"
 # Refuse an existing permissive cache instead of silently changing its mode.
-PREPARE_DOWNLOAD_CACHE = (umask 077; mkdir -p -- "$(JIDU6111_DOWNLOAD_CACHE)" && test "$$(stat -c %u -- "$(JIDU6111_DOWNLOAD_CACHE)")" = "$$(id -u)" && test "$$(stat -c %a -- "$(JIDU6111_DOWNLOAD_CACHE)")" = 700) || { echo 'Shared download cache must be private and owned by your account (chmod 700).' >&2; exit 1; }
+PREPARE_DOWNLOAD_CACHE = python3 -B scripts/release_storage.py prepare-download-cache >/dev/null
 SPACE_GUARD := python3 -B scripts/build-space.py --path openwrt --path "$(JIDU6111_DOWNLOAD_CACHE)" --openwrt-ccache openwrt --
 
 BOARD_CONFIG := CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6111
