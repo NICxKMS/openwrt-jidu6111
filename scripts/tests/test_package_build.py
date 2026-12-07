@@ -147,7 +147,14 @@ class PackageBuildTests(unittest.TestCase):
             args.exact_base = False
             self.assertEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
             self.assertNotEqual(first, native_cache_group(args, self.stable, None, root / "downloads"))
-            (recipe / "Makefile").write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
+            # AdGuard's common application cache still must account for
+            # permission-only changes in its packaged Makefile/files.
+            makefile = recipe / "Makefile"
+            makefile.chmod(0o600)
+            self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            makefile.chmod(0o644)
+            self.assertEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
+            makefile.write_text("PKG_NAME:=adguardhome\nPKG_VERSION:=2")
             self.assertNotEqual(first, native_cache_group(args, self.dev, None, root / "downloads"))
 
     @patch("package_build.command", return_value="fixture-tool-version")
@@ -490,8 +497,16 @@ class PackageBuildTests(unittest.TestCase):
             (root / "Makefile").write_text("PKG_VERSION:=1\n")
             script = root / "script"
             script.write_text("hello")
+            script.chmod(0o644)
             before = recipe_tree_digest(root)
             self.assertEqual(recipe_provenance(root), {"tree_sha256": before})
+            # Preserve real packaged permission semantics. LuCI's cp -pR
+            # propagates private 0600 vs browser-readable 0644 into the APK;
+            # a mode-only correction must not reuse a stale SDK recipe group.
+            script.chmod(0o600)
+            self.assertNotEqual(recipe_tree_digest(root), before)
+            script.chmod(0o644)
+            self.assertEqual(recipe_tree_digest(root), before)
             script.chmod(0o755)
             executable = recipe_tree_digest(root)
             self.assertNotEqual(executable, before)

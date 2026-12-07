@@ -540,7 +540,7 @@ def adguard_common_digest(directory, *, application_update=False):
         if application_update and relative.as_posix() == "Makefile":
             text = re.sub(r"(?m)^([ \t]*PKG_RELEASE[ \t]*:=[ \t]*)[0-9]+[ \t]*$", r"\g<1>RELEASE", path.read_text())
             checksum = sha256(text.encode()).hexdigest()
-        records.append([relative.as_posix(), path.stat().st_mode & 0o111, checksum])
+        records.append([relative.as_posix(), stat.S_IMODE(path.stat().st_mode), checksum])
     return sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -1246,7 +1246,12 @@ def validate_external_recipe(replacement):
 
 
 def recipe_tree_digest(directory):
-    """Bind regular recipe files, names and executable bits; no external links."""
+    """Bind regular recipe bytes and full permission bits; no external links.
+
+    Non-executable permission changes (e.g. public LuCI assets 0600 -> 0644)
+    affect the built APK via cp -pR. They must invalidate the native recipe
+    cache just as changes to executable bits or file contents do.
+    """
     records = []
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
@@ -1257,7 +1262,7 @@ def recipe_tree_digest(directory):
             continue
         if not stat.S_ISREG(mode):
             raise ValueError("RECIPE may contain only regular files and directories")
-        records.append([relative.as_posix(), mode & 0o111, digest(path)])
+        records.append([relative.as_posix(), stat.S_IMODE(mode), digest(path)])
     return sha256(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
