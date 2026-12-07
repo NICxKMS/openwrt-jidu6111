@@ -2,10 +2,33 @@
 
 Native noarch recipe for the immutable upstream tag v3.2.2, commit
 `495038fd673a2146be08c2c4b76f77125c3c274b`. The archive SHA-256 is in the
-Makefile. The three upstream scripts and GPL-2.0 license are installed unmodified;
-the upstream script's internal version text is 3.2.1 even at this tag.
-No upstream setup/uninstall script is executed. Release r2 distinguishes
-the native package and changed lifecycle from older manually packaged r1.
+Makefile. The upstream source is pinned; release r4 includes a narrow patch
+to the controller's fping input path. The upstream script's internal version
+text remains 3.2.1 even at the v3.2.2 tag. The library/defaults scripts
+and GPL-2.0 license are unmodified. No upstream setup/uninstall script runs.
+
+The r4 patch frames each fping response as an atomic message before sending
+it alongside traffic-rate samples into the controller's shared pipe. It also
+validates rate, timestamp, sequence, RTT and reflector fields before numeric
+arithmetic. This guards against the interleaved fping/SARS records observed
+in the live December 2026 crash loop.
+
+Test the controller against the exact router/fping version before any live
+rollout. “Monitor-only” is a manual test procedure, not a package command or
+UCI mode. Before testing, record the current `cake-autorate.primary.enabled`
+flag and init boot-enabled state. Temporarily set the UCI flag to 0 and commit,
+stop the production service, and disable its init service to prevent hotplug
+or procd from relaunching it. Verify no existing controller process remains.
+Make a private temporary copy of the controller profile, set both
+`adjust_dl_shaper_rate=0` and `adjust_ul_shaper_rate=0`, and set both base
+rates to the live SQM limits. Run the pinned controller against that copy for
+a bounded time with no other controller running; verify latency samples,
+error logs and unchanged `tc` qdiscs. Ensure the isolated process exits and
+discard the temporary profile before restoring the original UCI and boot
+states. Restart the supervised service only if it was originally active and
+the queues are healthy. The isolated test is not supervised by procd; never
+leave it running as a production instance. Package installation or upgrade
+does not imply that the controller should be re-enabled.
 
 Build with the repository's explicit supplemental RECIPE workflow against the
 exact supported firmware SDK. Keep the matching signed feed and manifest.
@@ -48,7 +71,8 @@ recreates or resets them. After reconnect, verify fixed-rate SQM before starting
 the controller. If rates are not restored, restart SQM explicitly and verify
 fixed shaping. A forced kill or
 power loss cannot guarantee restoration; verify SQM after reboot. Do not run
-the upstream script outside the single procd instance.
+the upstream script outside the procd-managed instance except for the isolated,
+bounded, no-shaper-adjustment qualification procedure described above.
 
 For rollback retain the exact known-good signed previous APK and the private
 configuration/activation state, matching dependencies and firmware identity.
