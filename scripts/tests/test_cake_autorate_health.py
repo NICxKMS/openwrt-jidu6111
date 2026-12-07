@@ -67,12 +67,12 @@ esac
         path.write_text(script)
         path.chmod(0o755)
 
-    def run_check(self, watch=False, **overrides):
+    def run_check(self, **overrides):
         env = dict(os.environ)
         env.update(self.vars)
         env.update(overrides)
         env['ALERTS'] = str(self.alerts)
-        p = subprocess.run([str(self.runfile), *(['--watch'] if watch else [])],
+        p = subprocess.run([str(self.runfile)],
                            env=env, text=True, capture_output=True, timeout=5, check=True)
         return json.loads(p.stdout)
 
@@ -129,16 +129,12 @@ esac
         result = self.run_check()
         self.assertEqual(result['reason'], 'rate_bounds_prevent_increase')
 
-    def test_watch_only_logs_transitions(self):
-        self.run_check(watch=True)
-        self.run_check(watch=True)
-        self.assertEqual(len(self.alerts.read_text().splitlines()), 1)
-        self.run_check(watch=True, PROBE='false')
-        self.run_check(watch=True, PROBE='false')
-        self.assertEqual(len(self.alerts.read_text().splitlines()), 2)
-        self.assertIn('daemon.err', self.alerts.read_text())
-        self.run_check(watch=True)
-        self.assertEqual(len(self.alerts.read_text().splitlines()), 3)
+    def test_no_cron_watch_in_release(self):
+        recipe = (ROOT / 'sources/supplements/cake-autorate/Makefile').read_text()
+        script = (ROOT / 'sources/supplements/cake-autorate/files/health').read_text()
+        self.assertNotIn(' --watch', script)
+        self.assertNotIn('*/2 * * * *', recipe)
+        self.assertIn("sed -i '/# nicx-cake-autorate-health-v1", recipe)
 
 
 if __name__ == '__main__':

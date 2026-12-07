@@ -1,0 +1,16 @@
+#!/bin/sh
+# Read-only LED state inspection.
+set -u
+printf 'Service: '
+/etc/init.d/status-leds status 2>/dev/null || :
+printf 'Enabled: '
+uci -q get status-leds.main.enabled 2>/dev/null || echo '?'
+for dir in /sys/class/leds/*; do
+    [ -d "$dir" ] || continue
+    name=${dir##*/}
+    case "$name" in *[!a-zA-Z0-9_.:-]*|'') continue;; esac
+    pattern=$(cat "/var/run/status-leds/$name.current" 2>/dev/null || echo native)
+    rule=$(cat "/var/run/status-leds/$name.rule" 2>/dev/null || echo system)
+    trigger=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$dir/trigger" 2>/dev/null)
+    printf '%s: %s; rule=%s; kernel_trigger=%s\n' "$name" "$pattern" "$rule" "$trigger"
+done

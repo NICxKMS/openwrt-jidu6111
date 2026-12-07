@@ -92,21 +92,4 @@ printf '{"status":"%s","reason":"%s","running":%s,"enabled":%s,"boot_enabled":%s
     "$status" "$reason" "$([ "$running" = true ] && echo true || echo false)" \
     "$([ "$uci_enabled" = 1 ] && echo true || echo false)" "$boot_enabled" "$probe_running" \
     "$age" "$dl_rate" "$ul_rate" "$achieved_dl" "$achieved_ul" "$controller_dl" "$controller_ul" "$base_dl" "$base_ul" "$max_dl" "$max_ul" "$([ "$adjust_dl" = 1 ] && echo true || echo false)" "$([ "$adjust_ul" = 1 ] && echo true || echo false)" "$respawns"
-if [ "${1-}" = --watch ]; then
-    state_dir=/var/run/cake-autorate-health
-    if [ -L "$state_dir" ]; then exit 0; fi
-    [ -d "$state_dir" ] || mkdir -m 700 "$state_dir" 2>/dev/null || exit 0
-    [ -d "$state_dir" ] && [ ! -L "$state_dir" ] || exit 0
-    [ "$(stat -c '%u:%a' "$state_dir" 2>/dev/null)" = "$(id -u):700" ] || exit 0
-    previous=$(cat "$state_dir/status" 2>/dev/null || :)
-    if [ "$status:$reason" != "$previous" ]; then
-        case "$status" in
-            broken) priority=daemon.err;;
-            degraded) priority=daemon.warning;;
-            *) priority=daemon.notice;;
-        esac
-        logger -p "$priority" -t cake-autorate-health "status=$status reason=$reason download_kbps=$dl_rate upload_kbps=$ul_rate summary_age_s=$age"
-        umask 077
-        printf '%s\n' "$status:$reason" > "$state_dir/status.new" && mv -f "$state_dir/status.new" "$state_dir/status"
-    fi
-fi
+# On-demand status only. No cron, background health process or syslog changes.
