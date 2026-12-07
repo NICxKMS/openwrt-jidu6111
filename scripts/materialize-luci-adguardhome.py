@@ -21,7 +21,8 @@ def materialize(checkout, output):
     if output.exists() or output.is_symlink():
         raise ValueError("Use a new recipe destination")
     archive = subprocess.check_output(
-        ["git", "-C", str(checkout), "archive", "--format=tar", PIN, SUBDIR])
+        ["git", "-c", "tar.umask=0022", "-C", str(checkout),
+         "archive", "--format=tar", PIN, SUBDIR])
     with tempfile.TemporaryDirectory(prefix=".agh-luci-", dir=parent) as scratch:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             # git archive contains only regular recipe files and directories.

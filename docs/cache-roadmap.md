@@ -26,7 +26,7 @@ result is not a substitute for actual APK/firmware qualification.
 | C01 | Full file-mode recipe fingerprints (PR #40) | Implemented | Mode-only changes select a different recipe digest. |
 | C02 | Atomic AdGuard profile marker replacement and restoration | Implemented | Read-only markers work in both directions; disposable read-only recipe roots become owner-writable without modifying input roots or nested payload modes; no stale temporary files on handled failures. |
 | C03 | Nested recipe directory modes and common profile comparison | Implemented | Both digests change on directory-mode changes; paired validation uses the same rules. Real APK fixture qualification remains pending. |
-| C04 | Consistent source materialization and umask | Partial | LuCI AdGuard materializer now uses native umask 022 for Git patch application; review remaining materializers and local preparation separately. |
+| C04 | Consistent source materialization and umask | Partial | LuCI AdGuard materializer now pins archive and patch permission behavior to 022; review remaining materializers and local preparation separately. |
 | C05 | Canonical build-root configuration | Investigated | Fresh login and interactive Bash shells use the default; the connected process inherited an old override. Unset that override for ordinary builds; no shell startup edit justified. |
 | C06 | Consistent cache path, ownership and overlap checks | Partial ([#41](https://github.com/NICxKMS/openwrt-jidu6111/pull/41)) | Local compiler-cache checks match release overlap and write-permission policy. Remaining cross-builder download-path audit pending. |
 | C07 | Guard separately mounted compiler-cache filesystem | In review (#41) | Uses actual configured local cache directory; reserve unchanged. |
