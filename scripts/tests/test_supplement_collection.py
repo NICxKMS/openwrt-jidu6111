@@ -32,6 +32,7 @@ class CollectionLauncherTests(unittest.TestCase):
                 self.assertIn("--ccache", command)
                 self.assertIn("--prebuilt-go", command)
                 self.assertIn("--exact-base", command)
+                self.assertNotIn("--next-profile", command)
                 if fail:
                     raise ValueError("qualification failed")
                 Path(command[command.index("--collection-output")+1]).mkdir()
@@ -61,6 +62,7 @@ class CollectionLauncherTests(unittest.TestCase):
                 builder.build(args)
             self.assertEqual(sum(script.endswith("vantage/materialize.py") for script,_ in calls),1)
             self.assertTrue((args.output/"feeds").is_dir())
+            self.assertEqual([command[0] for script,command in calls if script.endswith("materialize-adguardhome.py")],["experimental"])
             self.assertTrue((args.output/"recipes/vantage/vantage-source.json").is_file())
 
     def test_failed_build_does_not_publish_collection(self):
@@ -95,7 +97,8 @@ class CollectionLauncherTests(unittest.TestCase):
                              "include $(TOPDIR)/feeds/luci/luci.mk\n")
             self.assertEqual((feed/"adguardhome/Makefile").read_text(),
                              "include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk\n")
-            self.assertEqual((args.output/"recipes/adguard-optimized/Makefile").read_text(),
+            self.assertFalse((args.output/"recipes/adguard-optimized").exists())
+            self.assertEqual((args.output/"recipes/adguard-experimental/Makefile").read_text(),
                              "include ../../lang/golang/golang-package.mk\n")
 
 

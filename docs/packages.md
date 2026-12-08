@@ -173,7 +173,7 @@ Build the entire maintained optional collection with one command:
 
 For a managed published release, replace --local-base with --channel and
 optionally --tag. A retained matching SDK is required. The launcher resolves
-Vantage latest stable once, materializes the reviewed AdGuard recipes,
+Vantage latest stable once, materializes only the selected AdGuard recipe,
 and retains the recipe snapshots and upstream provenance alongside the
 verified feeds. Native ccache and verified prebuilt Go are enabled for this
 known Go-containing collection; --no-ccache and --source-go retain the
@@ -185,14 +185,15 @@ For an isolated native OpenWrt feed preparation (no signing or compilation), use
 
     python3 -B scripts/build-supplements.py --prepare-feed-only --output /private/new-native-feed
 
-The resulting feed/ contains the optimized engine and reviewed optional recipes;
-the alternative recipe remains outside the feed. A native src-link feed can
-reference this directory. The native configuration preview passed; do not add
-it to the sealed firmware release workspace until full-build qualification.
+The resulting feed/ contains the experimental engine and reviewed optional recipes.
+The normal launcher copies the verified snapshot using native src-cpy. Select
+--adguard-profile optimized explicitly only if that alternative is wanted.
 
-Both engine variants remain separate feeds. The collection is exposed only
-after all requested subsets and both combined exact-base installation
-simulations pass. Nothing is installed or published automatically.
+Only the selected engine is prepared or compiled. The collection is exposed
+only after the requested subsets and combined exact-base installation simulation
+pass. This supplemental collection is for new or changed packages relative to
+the exact base; the canonical native firmware already includes unchanged optional
+packages, so do not rebuild those as a collection. Nothing is installed or published.
 
 ## Native multi-package compilation (exact-base qualification)
 
@@ -204,12 +205,9 @@ one dependency graph restricted to the requested native recipe roots (and
 all their native dependencies), rather than rebuilding the SDK default
 firmware package selection. The existing APK solver produces and verifies each
 requested output feed independently. The graph remains part of native cache
-identity; conflicting recipes require separate groups. AdGuard paired engine
-builds can include a compatible batch. Select AdGuard as the primary package,
-supply its second recipe with `--next-profile`, and add the other packages
-with `--also-package`. The second pass changes only the
-engine marker and exports the second engine while retaining the native
-configuration and unrelated objects. Reviewed Vantage asset-only recipe updates
+identity; conflicting recipes require separate groups. The historical paired-profile
+option remains available, but normal firmware and collection builds select
+only one engine. Reviewed Vantage asset-only recipe updates
 can reuse the collection workspace when all other identities and native recipe
 contracts match. Native clean runs for the changed application; package outputs
 are regenerated. Native dependency or build-rule changes remain isolated. For an atomic batch, use

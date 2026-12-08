@@ -20,7 +20,7 @@ def run(script, *args, env=None):
 
 
 def native_feed(result, overrides, selected):
-    """Export one native feed; keep the alternative engine outside it."""
+    """Export only the selected daemon and compatible optional recipes."""
     feed = result / "feed"
     feed.mkdir()
     for name, recipe in sorted(dict(overrides, adguardhome=selected).items()):
@@ -56,12 +56,11 @@ def build(args):
         result.mkdir(mode=0o700)
         recipes = result / "recipes"
         recipes.mkdir()
-        optimized = recipes / "adguard-optimized"
-        experimental = recipes / "adguard-experimental"
+        profile = getattr(args, "adguard_profile", "experimental")
+        selected = recipes / ("adguard-" + profile)
         luci_recipe = recipes / "luci-app-adguardhome"
         vantage = recipes / "vantage"
-        run("scripts/materialize-adguardhome.py", "optimized", optimized)
-        run("scripts/materialize-adguardhome.py", "experimental", experimental)
+        run("scripts/materialize-adguardhome.py", profile, selected)
         # Cold build/CI: fetch only the pinned revision needed by the
         # materializer. A retained checkout is useful only if it has that pin.
         from importlib.util import spec_from_file_location, module_from_spec
@@ -83,7 +82,7 @@ def build(args):
                           "cake-autorate": ROOT / "sources/supplements/cake-autorate",
                           "luci-app-adguardhome": luci_recipe})
         if getattr(args, "prepare_feed_only", False):
-            native_feed(result, overrides, experimental if getattr(args, "adguard_profile", "experimental") == "experimental" else optimized)
+            native_feed(result, overrides, selected)
             subprocess.run(["mv", "-nT", "--", result, target], check=True)
             if result.exists():
                 raise ValueError("Feed output appeared during preparation")
@@ -91,8 +90,7 @@ def build(args):
             return
         command = ["build", "--exact-base", "--jobs", args.jobs, "--retry-jobs", "4",
                    "--key", args.key.resolve(strict=True), "--collection-output", feeds,
-                   "--recipe", optimized, "--output", feeds / "adguardhome-optimized",
-                   "--next-profile", experimental, feeds / "adguardhome-experimental"]
+                   "--recipe", selected, "--output", feeds / ("adguardhome-" + profile)]
         if args.local_base:
             command += ["--local-base", args.local_base.resolve(strict=True)]
         else:
@@ -133,7 +131,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--luci-checkout", type=Path)
     parser.add_argument("--adguard-profile", choices=("experimental", "optimized"), default="experimental",
-                        help="Canonical daemon for feed preparation (default: experimental)")
+                        help="Select one engine for preparation or compilation (default: experimental)")
     parser.add_argument("--jobs", default="8")
     parser.add_argument("--source-go", action="store_true")
     parser.add_argument("--no-ccache", action="store_true")
