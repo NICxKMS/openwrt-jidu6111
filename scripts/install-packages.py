@@ -136,6 +136,22 @@ def adguard_profile_feed(identity, choice="auto", explicit=None, *, state_root=N
     return choice, path
 
 
+def canonical_adguard_profile(feed):
+    """Discover the canonical engine, never choose a conflicting supplement automatically."""
+    profiles = [name for name, (_, version) in ADGUARD_PROFILES.items()
+                if (feed / f"adguardhome-{version}.apk").is_file()]
+    if len(profiles) > 1:
+        raise ValueError("Canonical feed contains conflicting AdGuard engines")
+    return profiles[0] if profiles else None
+
+
+def select_adguard_source(identity, feed, choice, explicit=None):
+    canonical = canonical_adguard_profile(feed)
+    if explicit is None and canonical and choice in {"auto", "none", canonical}:
+        return None
+    return adguard_profile_feed(identity, choice, explicit)
+
+
 def validate_adguard_profile(catalog, profile):
     expected = ADGUARD_PROFILES[profile][1]
     if catalog.get("adguardhome", {}).get("version") != expected:
@@ -428,9 +444,16 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
                 f"Architecture mismatch. Router: {identity.architecture}. "
                 f"Feed: {feed_kernel.get('arch') or 'unknown'}."
             )
+        canonical_engine = ADGUARD_ENGINE_VERSIONS.get(available.get("adguardhome", {}).get("version"))
+        # A canonical engine is already part of the selected signed firmware
+        # feed. Treat it as the selected engine without adding another index.
+        if not adguard_profile and canonical_engine in ADGUARD_PROFILES:
+            if available["adguardhome"]["version"] == ADGUARD_PROFILES[canonical_engine][1]:
+                adguard_profile = canonical_engine
         featured = dict(FEATURED)
         if adguard_profile:
             featured["adguardhome"] = ADGUARD_PROFILES[adguard_profile][0]
+        selected_engine_entry = None
         if adguard_feed is not None:
             supplements = (*supplements, adguard_feed)
         for supplement in supplements:
@@ -445,6 +468,7 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
             validate_supplement_catalog(catalog, identity)
             if supplement == adguard_feed:
                 validate_adguard_profile(catalog, adguard_profile)
+                selected_engine_entry = catalog["adguardhome"]
             elif "adguardhome" in catalog and (adguard_profile or
                     catalog["adguardhome"]["version"] in ADGUARD_ENGINE_VERSIONS):
                 raise ValueError("Use a separate explicit AdGuard Home profile feed, not --supplement")
@@ -453,6 +477,12 @@ def install_with_feed(connection, forward, address, router, feed, label, identit
             available = packages(connection, feed_apk, "none")
             if (available.get("kernel", {}).get("version"), available.get("kernel", {}).get("arch")) != (identity.kernel, identity.architecture):
                 raise RuntimeError("Combined package feed changes the kernel identity.")
+        if selected_engine_entry is not None:
+            # A combined APK query may prefer the higher canonical version.
+            # Keep the explicitly selected and independently validated engine
+            # as the displayed target. The transaction engine pins name=version
+            # and verifies the exact native solver action, including downgrades.
+            available["adguardhome"] = selected_engine_entry
         if adguard_profile:
             validate_adguard_profile({"adguardhome": available.get("adguardhome", {})}, adguard_profile)
         elif ADGUARD_ENGINE_VERSIONS.get(available.get("adguardhome", {}).get("version")) == "experimental":
@@ -507,7 +537,7 @@ def install(router, feed, *, channel="auto", terminal, launch_browser, supplemen
             else:
                 label = "Local signed package feed"
                 feed = snapshot_feed(feed, workspace / "feed")
-            selected = adguard_profile_feed(identity, adguard_profile, adguard_feed)
+            selected = select_adguard_source(identity, feed, adguard_profile, adguard_feed)
             engine_name, engine_feed = None, None
             if selected:
                 engine_name, engine_path = selected

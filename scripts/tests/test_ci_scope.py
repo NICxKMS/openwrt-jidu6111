@@ -13,7 +13,10 @@ class ScopeTests(unittest.TestCase):
     def test_known_classes(self):
         self.assertEqual(classify([("M", "docs/building.md")]), "docs")
         self.assertEqual(classify([("M", "scripts/install-packages.py")]), "host")
-        self.assertEqual(classify([("M", "scripts/package_build.py")]), "host")
+        self.assertEqual(classify([("M", "scripts/package_build.py")]), "config")
+        self.assertEqual(classify([("M", "scripts/native_firmware.py")]), "config")
+        self.assertEqual(classify([("M", "sources/prebuilt-go.json")]), "config")
+        self.assertEqual(classify([("M", "scripts/update-package.py")]), "host")
         self.assertEqual(classify([("M", "config/jidu6111.diffconfig")]), "config")
         self.assertEqual(classify([("M", "sources/openwrt.patch")]), "full")
         self.assertEqual(classify([("M", "scripts/unknown.py")]), "full")

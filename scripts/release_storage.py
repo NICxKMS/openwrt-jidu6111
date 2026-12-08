@@ -269,13 +269,22 @@ def verify_primary(workspace, *, check_config=True):
         raise ValueError("Primary workspace contains a private key. Move it out before cleanup.")
 
 
-def atomic_text(path, value, *, temporary_dir=None):
+def atomic_text(path, value, *, temporary_dir=None, mode=None):
     with tempfile.NamedTemporaryFile(mode="w", dir=temporary_dir or path.parent, prefix=f".{path.name}.", delete=False) as output:
         temporary = Path(output.name)
         try:
+            if mode is not None:
+                os.fchmod(output.fileno(), mode)
             output.write(value)
+            output.flush()
+            os.fsync(output.fileno())
             output.close()
             temporary.replace(path)
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         finally:
             temporary.unlink(missing_ok=True)
 

@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1] / "sources/supplements/adguardhome"
@@ -26,6 +27,17 @@ def materialize(profile, output):
         # repository, not in a snapshot whose file hashes drive Make stamps.
         (staged / "README.md").unlink(missing_ok=True)
         (staged / "engine-profile").write_text(profile + "\n")
+        # This maintained Git recipe has canonical Git modes. The native
+        # install rules choose target config/bin permissions explicitly.
+        # Do not let a private checkout's umask fragment SDK identities.
+        for path in (staged, *staged.rglob("*")):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                path.chmod(0o755)
+            elif stat.S_ISREG(mode):
+                path.chmod(0o755 if mode & stat.S_IXUSR else 0o644)
+            else:
+                raise ValueError("Recipe must contain only regular files and directories")
         if output.exists() or output.is_symlink():
             raise ValueError("Recipe destination already exists")
         staged.rename(output)

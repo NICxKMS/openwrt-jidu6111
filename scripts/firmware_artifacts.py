@@ -356,7 +356,18 @@ def inspect_image(path, temp, variant, recovery):
     return identity, packages, key, marker[1], sysupgrade['kernel'], ramboot['kernel'], sha256(rootfs)
 
 
-def check_build(apk, folder, images, archive, commit):
+def validate_native_engine(packages, installed, profile):
+    suffix = {"experimental": "x", "optimized": "o"}.get(profile)
+    if suffix is None:
+        raise ValueError("Unknown native AdGuard engine")
+    versions = [entry["version"] for entry in packages if entry["name"] == "adguardhome"]
+    if len(versions) != 1 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+" + suffix + r"-r[0-9]+", versions[0]):
+        raise ValueError("Canonical AdGuard APK differs from the selected engine")
+    if {"adguardhome", "luci-app-adguardhome"} & installed.keys():
+        raise ValueError("AdGuard packages must remain optional modules")
+
+
+def check_build(apk, folder, images, archive, commit, *, native_profile=None):
     if len(images) != len(RADIOS) or {image['radio'] for image in images} != RADIOS.keys():
         raise ValueError('Both radio variants are required')
     with tempfile.TemporaryDirectory(prefix='jidu6111-verify-') as staging:
@@ -394,6 +405,8 @@ def check_build(apk, folder, images, archive, commit):
         validate_index(packages, kernel, architecture)
         validate_sqm_feed(packages, installed["dual-band"])
         validate_monitor_feed(packages, installed["dual-band"])
+        if native_profile is not None:
+            validate_native_engine(packages, installed["dual-band"], native_profile)
         regenerated = staging / 'regenerated.adb'
         command(*apk_verify, 'mkndx', '--output', regenerated, *apk_paths)
         regenerated_packages = json.loads(command(apk, 'adbdump', '--format', 'json', regenerated))['packages']
@@ -439,7 +452,11 @@ def collect(args):
                        'wcss_reservation_bytes': WCSS_SIZE if radio == 'dual-band' else 0})
     feed = 'jidu6111-feed.tar.gz'
     pack_feed(args.openwrt / 'staging_dir/packages/qualcommbe', args.output / feed)
-    identity, installed = check_build(apk, args.output, images, feed, args.commit)
+    native_inputs = args.openwrt.parent.parent / 'native-input/native-inputs.json'
+    native_metadata = ({'native_feed': json.loads(native_inputs.read_text())}
+                       if native_inputs.is_file() else {})
+    identity, installed = check_build(apk, args.output, images, feed, args.commit,
+                                      native_profile=native_metadata.get('native_feed', {}).get('adguard_profile'))
     public = args.openwrt / 'public-key.pem'
     if identity['key_sha256'] != sha256(public):
         raise ValueError('Image key differs from the explicitly selected build key')
@@ -449,6 +466,9 @@ def collect(args):
     tool_versions = dict(args.tool_version or [])
 
     def portable(text):
+        if native_metadata:
+            go = (native_inputs.parent / 'go-root').read_text().strip()
+            text = text.replace(str(native_inputs.parent), '${NATIVE_INPUT}').replace(go, '${GO_ROOT}')
         return (text.replace(f'file://{args.openwrt.parent}', 'https://github.com/NICxKMS/openwrt-jidu6111.git')
                 .replace(str(args.openwrt), '${OPENWRT_DIR}'))
 
@@ -470,6 +490,7 @@ def collect(args):
                      '--', 'config', 'sources', text=True).splitlines()
     input_hashes = {name: sha256(source / name) for name in inputs}
     output_json(args.output / buildinfo, {
+        **native_metadata,
         'source_commit': args.commit,
         'openwrt_commit': command('git', '-C', args.openwrt, 'rev-parse', 'HEAD', text=True).strip(),
         'feed_revisions': {path.name: command('git', '-C', path, 'rev-parse', 'HEAD', text=True).strip()
@@ -500,10 +521,11 @@ def verify(args):
     document = verify_local(args.directory)
     commit = document['source_commit']
     build = document['build']
-    identity, installed = check_build(args.apk, args.directory, build['images'], build['feed'], commit)
+    info = json.loads(safe_file(args.directory, build['buildinfo']).read_text())
+    identity, installed = check_build(args.apk, args.directory, build['images'], build['feed'], commit,
+                                      native_profile=info.get('native_feed', {}).get('adguard_profile'))
     if any(build.get(field) != value for field, value in identity.items()):
         raise ValueError('Manifest build identity differs from the firmware')
-    info = json.loads(safe_file(args.directory, build['buildinfo']).read_text())
     check_kernel_metadata(info)
     if info['installed_packages'] != json.loads(json.dumps(installed)):
         raise ValueError('Build information differs from the firmware package inventories')

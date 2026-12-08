@@ -19,7 +19,7 @@ These are the maintained recipes at the current source revision. The recipe vers
 | AdGuard Home LuCI | [Pinned materializer and guide](../sources/supplements/luci-adguardhome/README.md) | 26.329.37301~8d1aecd-r1 |
 | CAKE autorate | [Native recipe and guide](../sources/supplements/cake-autorate/README.md) | 3.2.2-r7 |
 | Status LEDs + optional LuCI editor | [Configurable LED policy guide](../sources/supplements/status-leds/README.md) | 0.1.0-r4 |
-| Vantage core, theme, traffic, optional APS and Tailscale tiles | [Pinned materializer and guide](../sources/supplements/vantage/README.md) | 1.3.0-r2 |
+| Vantage core, theme, traffic, optional APS and Tailscale tiles | [Latest stable materializer and guide](../sources/supplements/vantage/README.md) | Resolved upstream version, local r4 |
 | DNS enforcement operator helper | [Operator guide](../scripts/router/README.md) and [script](../scripts/router/dns-enforcement) | Source revision |
 
 The [patch catalog](patches.md) distinguishes supplemental AdGuard patches from the base feed recipe. Never reuse an installable or published package version for changed bytes. Test-key qualification may use the production recipe version, but its differently signed artifacts are never installable. Select only needed Vantage packages; APS and Tailscale are optional. No permanent external feed or new signing trust is required.
@@ -44,7 +44,7 @@ python3 -B scripts/package_build.py build \
 ```
 
 Use the actual managed channel/tag and a new output directory with an existing
-parent. For Vantage, first materialize the pinned recipes using its guide,
+parent. For Vantage, first materialize the approved latest stable recipes using its guide,
 then provide the explicit recipe and required `--dependency-recipe NAME=PATH`
 arguments. The qualification result contains test-key signed APKs/index and
 `qualification.json`, not an installable `firmware.json` receipt. Never import the
@@ -73,7 +73,7 @@ hardware behavior.
 
 ### AdGuard Home
 
-The optimized and experimental profiles are alternative builds of the same package, not concurrent services. Use the [profile build and installer guide](../sources/supplements/adguardhome/README.md#build-both-profiles) for exact SDK qualification and explicit engine switching. The experimental profile remains test-only pending independent correctness qualification. Do not place both versions in an automatic update feed.
+The optimized and experimental profiles are alternative builds of the same package, not concurrent services. Use the [profile build and installer guide](../sources/supplements/adguardhome/README.md#build-both-profiles) for exact SDK qualification and explicit engine switching. Experimental is the owner-selected default in the native firmware feed; independent runtime correctness qualification remains outstanding. Do not place both versions in an automatic update feed.
 
 AdGuard Home is optional: keep dnsmasq DHCP and local-name handling, validate
 actual IPv4/IPv6 resolver bindings and advertised DNS, and avoid listener

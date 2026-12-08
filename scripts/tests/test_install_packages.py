@@ -167,6 +167,44 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "explicit"):
                 INSTALLER.adguard_profile_feed(self.identity, explicit=exp, state_root=root)
 
+    def test_canonical_experimental_prevents_automatic_optimized_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            feed = Path(directory)
+            (feed/"adguardhome-1.0.1x-r6.apk").touch()
+            with patch.object(INSTALLER, "adguard_profile_feed") as select:
+                for choice in ("auto", "none", "experimental"):
+                    self.assertIsNone(INSTALLER.select_adguard_source(self.identity, feed, choice))
+                select.assert_not_called()
+                INSTALLER.select_adguard_source(self.identity, feed, "optimized")
+                select.assert_called_once_with(self.identity, "optimized", None)
+            (feed/"adguardhome-1.0.1o-r6.apk").touch()
+            with self.assertRaisesRegex(ValueError, "conflicting"):
+                INSTALLER.canonical_adguard_profile(feed)
+
+    def test_canonical_experimental_and_explicit_optimized_alternative(self):
+        identity = self.identity
+        kernel = {"version":identity.kernel,"arch":identity.architecture}
+        exp = {"version":"1.0.1x-r6","arch":identity.architecture}
+        opt = {"version":"1.0.1o-r6","arch":identity.architecture}
+        installed = {"kernel":kernel,"adguardhome":exp}
+        @contextmanager
+        def served(_):
+            yield 12345
+        for alternative in (False,True):
+            with patch.object(INSTALLER,"served_feed",side_effect=served), \
+                 patch.object(INSTALLER.subprocess,"check_output",return_value="12345"), \
+                 patch.object(INSTALLER,"packages",side_effect=(
+                     [{"kernel":kernel,"adguardhome":exp},{"adguardhome":opt},{"kernel":kernel,"adguardhome":exp}]
+                     if alternative else [{"kernel":kernel,"adguardhome":exp}])), \
+                 patch.object(INSTALLER,"package_menu") as menu:
+                INSTALLER.install_with_feed([],[],"router","router",Path("/base"),"signed",
+                    identity,installed,terminal=True,launch_browser=False,
+                    adguard_profile="optimized" if alternative else None,
+                    adguard_feed=Path("/alternative") if alternative else None)
+                self.assertEqual(menu.call_args.args[3]["adguardhome"], opt if alternative else exp)
+                self.assertEqual(menu.call_args.kwargs["engine_switch_pair"],
+                    ("1.0.1x-r6","1.0.1o-r6","Downgrading") if alternative else None)
+
     def test_adguard_empty_state_home_uses_home_default(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

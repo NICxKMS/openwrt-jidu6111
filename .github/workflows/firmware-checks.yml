@@ -100,7 +100,7 @@ jobs:
           free -h
           df -h "$RUNNER_TEMP"
           mkdir -m 700 "$RUNNER_TEMP/jidu-source" "$RUNNER_TEMP/jidu-downloads"
-          mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt"
+          mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt" "$RUNNER_TEMP/jidu-downloads/prebuilt-go"
       - if: inputs.bypass_cache != true
         name: Cache exact OpenWrt Git objects
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -273,6 +273,29 @@ jobs:
           source=$(find openwrt/build_dir -path '*/hostapd-*/src/ap/ubus.c' -print -quit)
           test -n "$source"
           JIDU6111_HOSTAPD_SOURCE="${source%/src/ap/ubus.c}" python3 -B -m unittest discover -s scripts/tests -p test_hostapd_csa.py -v
+
+      - if: inputs.bypass_cache != true
+        name: Cache exact official Go archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-downloads/prebuilt-go/*.tar.gz
+          key: native-go-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt-go.json') }}
+      - name: Verify default native optional feed configuration
+        run: |
+          snapshot="$RUNNER_TEMP/jidu-native-feed"
+          frozen="$RUNNER_TEMP/jidu-native-frozen"
+          cache="$RUNNER_TEMP/jidu-downloads"
+          python3 -B scripts/build-supplements.py --prepare-feed-only --approved-vantage-only --luci-checkout "$PWD/openwrt/feeds/luci" --output "$snapshot"
+          identity=$(python3 -B scripts/native_firmware.py identity "$snapshot")
+          flock -n "$cache" python3 -B scripts/native_firmware.py prepare "$PWD/openwrt" "$snapshot" "$frozen" "$cache" --expected "$identity"
+          python3 -B scripts/native_firmware.py configure "$PWD/openwrt" "$(cat "$frozen/go-root")"
+          grep -Fx experimental openwrt/feeds/jidu/adguardhome/engine-profile
+          for package in adguardhome luci-app-adguardhome tailscale luci-app-tailscale-community luci-theme-vantage luci-app-status-leds cake-autorate; do
+            grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config
+          done
+          if grep -Eq '^CONFIG_PACKAGE_(nicx-telemetry|luci-app-nicx-telemetry)=[ym]$' openwrt/.config; then
+            echo 'Independent monitor package selected' >&2; exit 1
+          fi
 
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual repository checks' || 'Required repository checks' }}

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
+if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local || ${1:-} == --snapshot-native-base ]]; then
     snapshot_mode=$1
     # Ignore generated files but capture downstream patches, recipe edits and untracked source.
     cd "${2:?Select a prepared OpenWrt tree}"
@@ -10,7 +10,7 @@ if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
     {
         for tree in . feeds/*/.git; do
             tree=${tree%/.git}
-            if [[ $snapshot_mode == --snapshot ]] && git -C "$tree" show-ref --verify --quiet refs/stash; then
+            if [[ $snapshot_mode != --snapshot-local ]] && git -C "$tree" show-ref --verify --quiet refs/stash; then
                 echo "Preserve stashed changes in $tree before sealing the workspace." >&2
                 exit 1
             fi
@@ -18,11 +18,23 @@ if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
             git -C "$tree" rev-parse HEAD
             git -C "$tree" for-each-ref --format="%(refname) %(objectname)" refs/heads refs/tags
             git -C "$tree" diff --cached --no-ext-diff --binary HEAD
-            git -C "$tree" diff --no-ext-diff --binary HEAD
+            if [[ $snapshot_mode == --snapshot-native-base && $tree == feeds/packages ]]; then
+                # The sole allowed unstaged Go change is verified separately by
+                # prebuilt_go_recipe against its exact reviewed original pin.
+                git -C "$tree" diff --no-ext-diff --binary HEAD -- . ':(exclude)lang/golang/golang1.27/Makefile'
+            else
+                git -C "$tree" diff --no-ext-diff --binary HEAD
+            fi
             (cd "$tree"; git ls-files -z --others --exclude-standard |
                 tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
         done
+        if [[ $snapshot_mode == --snapshot-native-base ]]; then exit 0; fi
         sha256sum feeds.conf
+        if [[ -e feeds/jidu || -L feeds/jidu ]]; then
+            [[ -d feeds/jidu && ! -L feeds/jidu ]] || exit 1
+            [[ -z $(find feeds/jidu ! -type f ! -type d -print -quit) ]] || exit 1
+            tar --sort=name --mtime=@0 --owner=0 --group=0 -cf - feeds/jidu
+        fi
         unexpected=$(find package/feeds ! -type d ! -type l -print -quit)
         [[ -z $unexpected ]] || { echo "Unexpected local recipe in generated feed link tree: $unexpected" >&2; exit 1; }
         find package/feeds -type l -printf '%P %l\n' | LC_ALL=C sort
@@ -66,10 +78,16 @@ if [[ -z $check_only && $(umask) != 0022 ]]; then
     exit 1
 fi
 if [[ -e feeds.conf || -L feeds.conf ]]; then
-    cmp -s ../sources/feeds.conf feeds.conf || {
-        echo 'openwrt/feeds.conf differs from sources/feeds.conf. Preserve your changes and move it aside before preparing pinned feeds.' >&2
-        exit 1
-    }
+    if [[ $check_only == --check && -n ${JIDU6111_NATIVE_FEED:-} ]]; then
+        { printf 'src-cpy jidu %s/feed\n' "$JIDU6111_NATIVE_FEED"; cat ../sources/feeds.conf; } |
+            cmp -s - feeds.conf || { echo 'Native feed configuration differs from its frozen snapshot.' >&2; exit 1; }
+        [[ -d feeds/jidu && ! -L feeds/jidu ]] || exit 1
+    else
+        cmp -s ../sources/feeds.conf feeds.conf || {
+            echo 'openwrt/feeds.conf differs from sources/feeds.conf. Preserve your changes and move it aside before preparing pinned feeds.' >&2
+            exit 1
+        }
+    fi
 else
     if [[ $check_only ]]; then
         echo 'Run make feeds to prepare pinned feeds.' >&2
@@ -120,7 +138,7 @@ while read -r kind name location; do
         echo "Feed $name differs from its pin. Preserve local edits and move $checkout aside." >&2
         exit 1
     fi
-done < feeds.conf
+done < ../sources/feeds.conf
 # Acquire exact missing Git pins independently. OpenWrt's update command
 # clones the default branch and indexes the unpatched feed before we can
 # apply overlays. Only index once, after every checkout and patch is ready.

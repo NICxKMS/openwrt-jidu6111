@@ -1,5 +1,6 @@
 """Profile build order and fallback policy without running a native build."""
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import subprocess
@@ -29,10 +30,18 @@ class ProfileBuildTests(unittest.TestCase):
             with patch.object(module, "SOURCE", source):
                 first = module.materialize("optimized", root / "first")
                 (source / "README.md").write_text("revised guide")
-                second = module.materialize("optimized", root / "second")
+                (source / "files").chmod(0o700)
+                (source / "files/README.md").chmod(0o600)
+                old_umask = os.umask(0o077)
+                try:
+                    second = module.materialize("optimized", root / "second")
+                finally:
+                    os.umask(old_umask)
             def inventory(folder):
                 return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
             self.assertEqual(inventory(first), inventory(second))
+            self.assertEqual({p.relative_to(first):p.stat().st_mode for p in first.rglob("*")},
+                             {p.relative_to(second):p.stat().st_mode for p in second.rglob("*")})
             self.assertFalse((first / "README.md").exists())
             self.assertEqual((first / "Makefile").read_text(), "PKG_NAME:=adguardhome")
             self.assertEqual((first / "files/README.md").read_text(), "native fixture payload")

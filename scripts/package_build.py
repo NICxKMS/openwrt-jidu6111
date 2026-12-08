@@ -17,8 +17,9 @@ import sys
 import tempfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
+from prebuilt_go import acquire_go
 from release_feed import extract_feed
-from release_storage import build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
+from release_storage import atomic_text, build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
                               channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
@@ -51,7 +52,10 @@ def configure(metadata, openwrt):
     document = json.loads(metadata.read_text())
     identity(document)
     info = safe_file(metadata.parent, document["build"]["buildinfo"])
-    config = json.loads(info.read_text())["resolved_config"]
+    saved = json.loads(info.read_text())
+    if saved.get("native_feed"):
+        raise ValueError("Native-feed firmware requires its exact retained SDK; historical reconstruction is not yet supported")
+    config = saved["resolved_config"]
     if sha256(config.encode()).hexdigest() != document["build"]["config_sha256"]:
         raise ValueError("Saved OpenWrt configuration fingerprint differs from the release")
     config = config.replace("${OPENWRT_DIR}", str(openwrt))
@@ -133,6 +137,13 @@ def capture_luci_versions(openwrt, output, *, workers=4):
                 if not path.is_file() or path.is_symlink() or not LUCI_INCLUDE.search(path.read_text(errors="replace")):
                     continue
                 paths_to_probe.append(path)
+        # The managed downstream feed is materialized rather than cloned.
+        # Native LuCI helpers still calculate version variables for its recipes.
+        local = openwrt / "feeds/jidu"
+        if local.is_dir() and local not in roots:
+            recipe_tree_digest(local)
+            paths_to_probe.extend(path for path in sorted(local.rglob("Makefile"))
+                                  if LUCI_INCLUDE.search(path.read_text(errors="replace")))
 
         def probe_version(path):
             native = command("make", "-s", "--no-print-directory", "-C", path.parent,
@@ -162,6 +173,31 @@ def validate_luci_versions(record):
         raise ValueError("Invalid frozen LuCI branch")
 
 
+LOCAL_LUCI_VERSION = "$(if $(PKG_RELEASE),$(PKG_VERSION)-r$(PKG_RELEASE),$(PKG_VERSION))"
+LOCAL_LUCI_PREFIX = (f"PKG_SRC_VERSION?=$(if $(DUMP),x,{LOCAL_LUCI_VERSION})\n"
+                     f"PKG_PO_VERSION?=$(if $(DUMP),x,{LOCAL_LUCI_VERSION})\n"
+                     "PKG_GITBRANCH?=$(if $(DUMP),x,LuCI local recipe)\n")
+
+
+def local_luci_original(text):
+    """Reverse only our exact SDK insertion immediately before the LuCI include."""
+    includes = list(LUCI_INCLUDE.finditer(text))
+    if len(includes) != 1 or text.count(LOCAL_LUCI_PREFIX) != 1:
+        return None
+    position = includes[0].start()
+    start = position - len(LOCAL_LUCI_PREFIX)
+    if start < 0 or text[start:position] != LOCAL_LUCI_PREFIX:
+        return None
+    return text[:start] + text[position:]
+
+
+def sdk_recipe_matches(directory, expected):
+    if recipe_tree_digest(directory) == expected:
+        return True
+    original = local_luci_original((directory/"Makefile").read_text())
+    return original is not None and recipe_tree_digest(directory, makefile_text=original) == expected
+
+
 def set_luci_versions(makefile, record=None):
     text = makefile.read_text()
     matches = list(LUCI_INCLUDE.finditer(text))
@@ -172,7 +208,7 @@ def set_luci_versions(makefile, record=None):
         # version is necessary because the caller may have uncommitted edits.
         if not re.search(r"^PKG_VERSION[ \t]*[:?+]?=[ \t]*[^#\s]", text, re.MULTILINE):
             raise ValueError("Updated LuCI RECIPE requires an explicit PKG_VERSION")
-        source = translations = "$(if $(PKG_RELEASE),$(PKG_VERSION)-r$(PKG_RELEASE),$(PKG_VERSION))"
+        source = translations = LOCAL_LUCI_VERSION
         branch = "LuCI local recipe"
     else:
         source, translations, branch = (record[k] for k in ("source", "translations", "branch"))
@@ -257,6 +293,48 @@ def restore_external_toolchain(source, recipes):
         raise ValueError("Archived external compiler is not usable")
 
 
+def restore_go_defaults(source):
+    """Do not inherit a firmware host's absolute external bootstrap path."""
+    config = source / "Config-build.in"
+    text = config.read_text()
+    external = re.compile(r'(?m)^(config GOLANG_EXTERNAL_BOOTSTRAP_ROOT\n\s*string\n\s*default )"([^"\n]*)"$')
+    match = external.search(text)
+    if not match or not match[2]:
+        return
+    bootstrap = re.compile(r'(?m)^(config GOLANG_BUILD_BOOTSTRAP\n\s*bool\n\s*default )n$')
+    if len(external.findall(text)) != 1 or len(bootstrap.findall(text)) != 1:
+        raise ValueError("Unexpected archived external Go bootstrap configuration")
+    text = external.sub(r'\g<1>""', text)
+    config.write_text(bootstrap.sub(r'\g<1>y', text))
+
+
+def archive_feed_paths(openwrt, scratch):
+    """Archive physical feed contents, never an external src-link pointer."""
+    paths, copied = [], []
+    for line in (openwrt / "feeds.conf").read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        kind, name, location = line.split()
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name) or name in paths or name in copied:
+            raise ValueError("Invalid or duplicate SDK feed name")
+        feed = openwrt / "feeds" / name
+        if not feed.is_dir():
+            raise ValueError(f"Missing SDK feed {name}")
+        if feed.is_symlink():
+            if name != "jidu" or kind != "src-link" or feed.resolve() != Path(location).resolve(strict=True):
+                raise ValueError(f"Unexpected linked SDK feed {name}")
+            before = recipe_tree_digest(feed)
+            dest = scratch / "feeds" / name
+            shutil.copytree(feed, dest)
+            if recipe_tree_digest(dest) != before or recipe_tree_digest(feed) != before:
+                raise ValueError("Downstream feed changed during SDK archive")
+            copied.append(name)
+        else:
+            paths.append(name)
+    return [*(f"feeds/{name}" for name in paths),
+            *(["-C", scratch, *(f"feeds/{name}" for name in copied)] if copied else [])]
+
+
 def archive_locked(openwrt, expected, root):
     # All archive writers serialize on the directory inode. Reap only staging
     # from interrupted operations that this builder explicitly marked.
@@ -282,8 +360,7 @@ def archive_locked(openwrt, expected, root):
             shutil.move(sdk, staging / "sdk.tar.zst")
             kernel_dir, = openwrt.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/.vermagic")
             builtin = kernel_dir.with_name("modules.builtin.modinfo").relative_to(openwrt)
-            feeds = [f"feeds/{line.split()[1]}" for line in (openwrt / "feeds.conf").read_text().splitlines()
-                     if line.strip() and not line.lstrip().startswith("#")]
+            feeds = archive_feed_paths(openwrt, Path(scratch))
             capture_luci_versions(openwrt, Path(scratch) / LUCI_VERSION_RECORD)
             external = external_toolchain_archive(openwrt, Path(scratch))
             subprocess.run(["tar", "-C", openwrt, "--exclude=.git", "--exclude=package/feeds",
@@ -446,15 +523,18 @@ def verify_builder_digest(expected):
 def profile_variants(args):
     """One exact SDK, one package, two independently published recipes."""
     next_profile = getattr(args, "next_profile", None)
+    if next_profile and getattr(args, "also_package", None):
+        raise ValueError("Build one AdGuard profile per multi-package collection")
     if not next_profile:
         return [args]
     if (args.package != "adguardhome" or not args.exact_base
-            or not args.recipe or args.dependency_recipe):
+            or not args.recipe):
         raise ValueError("Shared profile builds require exact-base AdGuard Home recipes")
     other = copy(args)
     other.recipe, output = next_profile
     other.output = Path(output).absolute()
     other.next_profile = None
+    other.also_package = []
     # The shared native dependency configuration must be identical. Only
     # the engine marker may differ between the two materialized snapshots.
     left, right = (validate_external_recipe(Path(path)) for path in (args.recipe, other.recipe))
@@ -586,6 +666,57 @@ def adguard_application_update(before, after):
             == adguard_common_digest(after, application_update=True))
 
 
+VANTAGE_ASSET_PACKAGES = frozenset({
+    "luci-theme-vantage", "luci-app-vantage", "luci-app-vantage-aps",
+    "luci-app-vantage-traffic", "luci-app-vantage-tailscale",
+})
+
+
+def vantage_native_contract(name, path, *, sdk=False):
+    if name not in VANTAGE_ASSET_PACKAGES:
+        return None
+    allowed = {"Makefile", "NOTICE", "root", "htdocs", "po", "ucode"}
+    recipe_tree_digest(path)
+    if any(entry.name not in allowed for entry in path.iterdir()):
+        return None
+    text = (path / "Makefile").read_text()
+    if sdk:
+        text = local_luci_original(text) or text
+    if not re.search(r"(?m)^PKG_NAME:=" + re.escape(name) + "$", text):
+        return None
+    if len(re.findall(r"(?m)^PKG_VERSION:=[0-9]+(?:\.[0-9]+)+$", text)) != 1:
+        return None
+    if len(re.findall(r"(?m)^PKG_RELEASE:=[0-9]+$", text)) != 1:
+        return None
+    return re.sub(r"(?m)^(PKG_VERSION|PKG_RELEASE):=[0-9.]+$", r"\1:=VERSION", text)
+
+
+def vantage_asset_update(name, before, after, *, sdk=False):
+    left = vantage_native_contract(name, before, sdk=sdk)
+    right = vantage_native_contract(name, after)
+    return left is not None and left == right
+
+
+def go_cache_namespace(args, expected):
+    """Do not key Go actions on output order or reviewed LuCI asset bytes."""
+    inputs = {}
+    for name, path in sorted(recipe_overrides(args.package, args.recipe, args.dependency_recipe).items()):
+        path = validate_external_recipe(path)
+        contract = vantage_native_contract(name, path)
+        if contract is not None:
+            inputs[name] = sha256(contract.encode()).hexdigest()
+        elif name == "adguardhome" and (path / "engine-profile").is_file():
+            inputs[name] = adguard_common_digest(path)
+        else:
+            inputs[name] = recipe_tree_digest(path)
+    # The exact base and compiler provenance isolate CGO/host toolchain inputs.
+    # Unknown external recipes remain conservatively included, even the primary.
+    identity = {"sdk": expected, "recipes": inputs,
+                "go": getattr(args, "bootstrap_provenance", None)}
+    return expected["build_id"] + "-native-" + sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+
+
+
 def native_cache_group(args, expected, bootstrap, cache):
     """Share the SDK when the complete recipe graph matches.
 
@@ -595,7 +726,7 @@ def native_cache_group(args, expected, bootstrap, cache):
     recipes = {}
     for name, path in sorted(recipe_overrides(args.package, args.recipe, args.dependency_recipe).items()):
         directory = validate_external_recipe(path)
-        if name == args.package == "adguardhome" and (directory / "engine-profile").is_file():
+        if name == "adguardhome" and (directory / "engine-profile").is_file():
             recipes[name] = adguard_common_digest(directory)
         else:
             recipes[name] = recipe_tree_digest(directory)
@@ -643,9 +774,46 @@ def select_native_cache(root, fingerprint, directory, args, *, paired=False):
             if previous == fingerprint:
                 exact.append((str(folder.relative_to(root)), previous))
                 continue
+            old = json.loads(previous)
+            if not isinstance(old, dict):
+                continue
+            old_recipes = old.get("recipes", {})
+            new_recipes = wanted["recipes"]
+            if ("adguardhome" in old_recipes and "adguardhome" in new_recipes
+                    and {k: v for k, v in old.items() if k != "recipes"}
+                    == {k: v for k, v in wanted.items() if k != "recipes"}
+                    and {k: v for k, v in old_recipes.items() if k != "adguardhome"}
+                    == {k: v for k, v in new_recipes.items() if k != "adguardhome"}):
+                source = folder / "openwrt"
+                existing = (source / package_recipe(source, "adguardhome")).resolve(strict=True)
+                if (existing.is_relative_to((folder / "recipes").resolve())
+                        or existing.is_relative_to((source / "package").resolve())):
+                    if ((existing / "engine-profile").is_file()
+                            and recipe_tree_digest(existing) == old_recipes["adguardhome"]
+                            and adguard_common_digest(existing) == new_recipes["adguardhome"]):
+                        compatible.append((str(folder.relative_to(root)), previous))
+                        continue
+            changed = {name for name in new_recipes if old_recipes.get(name) != new_recipes[name]}
+            if (changed and changed <= VANTAGE_ASSET_PACKAGES
+                    and set(old_recipes) == set(new_recipes)
+                    and {k: v for k, v in old.items() if k != "recipes"}
+                    == {k: v for k, v in wanted.items() if k != "recipes"}):
+                source = folder / "openwrt"
+                overrides = recipe_overrides(args.package, getattr(args, "recipe", None),
+                                             getattr(args, "dependency_recipe", []))
+                def eligible(name):
+                    existing = (source / package_recipe(source, name)).resolve(strict=True)
+                    incoming = overrides[name]
+                    return ((existing.is_relative_to((folder / "recipes").resolve())
+                             or existing.is_relative_to((source / "package").resolve()))
+                            and sdk_recipe_matches(existing, old_recipes[name])
+                            and recipe_tree_digest(incoming) == new_recipes[name]
+                            and vantage_asset_update(name, existing, incoming, sdk=True))
+                if all(eligible(name) for name in changed):
+                    compatible.append((str(folder.relative_to(root)), previous))
+                    continue
             if not application:
                 continue
-            old = json.loads(previous)
             if (not isinstance(old, dict) or set(old.get("recipes", {})) != {"adguardhome"}
                     or {k: v for k, v in old.items() if k != "recipes"}
                     != {k: v for k, v in wanted.items() if k != "recipes"}):
@@ -670,7 +838,7 @@ def select_native_cache(root, fingerprint, directory, args, *, paired=False):
     if compatible:
         # Never rename a populated SDK or forge native preparation stamps.
         selected = max(compatible, key=lambda item: (root / item[0] / "ready.json").stat().st_mtime_ns)
-        print("Reusing native SDK for an application-only AdGuard recipe update", flush=True)
+        print("Reusing native SDK for a verified application recipe transition", flush=True)
         return selected
     return directory, None
 
@@ -813,6 +981,65 @@ def external_go_bootstrap(path):
             "tree_sha256": sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()}
 
 
+# Exact official host archive and reviewed native recipe revision. Do not
+# silently substitute a newer Go release or bypass an unknown patched recipe.
+def prebuilt_go_pin():
+    return json.loads((Path(__file__).resolve().parents[1] / "sources/prebuilt-go.json").read_text())
+
+
+PREBUILT_GO_RECIPE_ADDITION = """
+# JIDU6111: verified official host distribution, native installation retained.
+ifneq ($(JIDU6111_PREBUILT_GO_ROOT),)
+$(eval $(call GoCompiler/AddProfile,$(HOST_GO_PROFILE_ID),$(JIDU6111_PREBUILT_GO_ROOT),$(HOST_GO_PREFIX),$(HOST_GO_VERSION_ID),$(GO_HOST_OS_ARCH)))
+define Host/Prepare
+\t@test -x $(JIDU6111_PREBUILT_GO_ROOT)/bin/go
+endef
+define Host/Compile
+\t$(JIDU6111_PREBUILT_GO_ROOT)/bin/go version
+\t@echo "Using verified official prebuilt Go 1.27.4 (no host compiler bootstrap)"
+endef
+endif
+"""
+
+
+def prepare_prebuilt_go(cache):
+    """Bind the verified host distribution and the native recipe contract."""
+    pin = prebuilt_go_pin()
+    root = acquire_go(cache, pin)
+    provenance = external_go_bootstrap(root)
+    if provenance["version"] != "go version " + pin["version"] + " linux/amd64":
+        raise ValueError("Official Go binary version mismatch")
+    return provenance | {"mode": "official-prebuilt-final", "archive_sha256": pin["sha256"],
+                         "recipe_sha256": pin["recipe"], "version_mk_sha256": pin["version_mk"],
+                         "bootstrap_recipe_sha256": pin["bootstrap_recipe"],
+                         "helper_sha256": pin["helpers"],
+                         "integration_sha256": sha256(PREBUILT_GO_RECIPE_ADDITION.encode()).hexdigest()}
+
+
+def prebuilt_go_recipe(recipes, provenance, *, warm, temporary_dir=None):
+    """Keep native preparation/installation, importing only the reviewed host Go."""
+    root = recipes / "feeds/packages/lang/golang"
+    pin = prebuilt_go_pin()
+    recipe = root / "golang1.27/Makefile"
+    bootstrap = root / "golang-bootstrap/Makefile"
+    version = root / "golang-version.mk"
+    if (digest(version) != pin["version_mk"] or digest(bootstrap) != pin["bootstrap_recipe"]
+            or any(digest(root / name) != checksum for name, checksum in pin["helpers"].items())
+            or any((root / name / "patches").exists() for name in ("golang1.27", "golang-bootstrap"))):
+        raise ValueError("Prebuilt Go is not qualified for these native recipes")
+    needle = "include ../golang-version.mk\n"
+    addition = PREBUILT_GO_RECIPE_ADDITION
+    original = recipe.read_text()
+    if warm or addition in original:
+        if original.count(addition) != 1 or sha256(original.replace(addition, "").encode()).hexdigest() != pin["recipe"]:
+            raise ValueError("Cached prebuilt Go recipe changed")
+    else:
+        if digest(recipe) != pin["recipe"] or original.count(needle) != 1:
+            raise ValueError("Prebuilt Go native install contract changed")
+        atomic_text(recipe, original.replace(needle, needle + addition), mode=recipe.stat().st_mode & 0o777,
+                    temporary_dir=temporary_dir)
+
+
 @contextmanager
 def locked_downloads(cache):
     fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
@@ -821,6 +1048,47 @@ def locked_downloads(cache):
         yield fd
     finally:
         os.close(fd)
+
+
+def batch_outputs(args):
+    """Additional requested packages share the primary recipe graph."""
+    if hasattr(args, "validated_outputs"):
+        result = []
+        for name, output in args.validated_outputs:
+            item = copy(args)
+            item.package, item.output = name, output
+            result.append(item)
+        return result
+    extra = getattr(args, "also_package", None) or []
+    if extra and not args.exact_base:
+        raise ValueError("Batch selection requires exact-base")
+    result = [args]
+    for name, output in sorted(extra):
+        item = copy(args)
+        item.package = name
+        path = Path(output).absolute()
+        item.output = path.parent.resolve(strict=True) / path.name
+        result.append(item)
+    names = [item.package for item in result]
+    if len(set(names)) != len(names) or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", name) for name in names):
+        raise ValueError("Batch package names must be valid and distinct")
+    return result
+
+
+def supplemental_ccache(root, cache):
+    """Use the same native Make overrides as the firmware build."""
+    default = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "jidu6111/ccache"
+    path = Path(os.environ.get("JIDU6111_CCACHE_DIR") or default).resolve()
+    project = Path(__file__).resolve().parents[1]
+    if (path == Path("/") or not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(path))
+            or any(path.is_relative_to(other) or other.is_relative_to(path)
+                   for other in (root.resolve(), cache.resolve(), project))):
+        raise ValueError("Compiler cache must be separate from checkout, build root and downloads")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.is_dir() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o022:
+        raise ValueError("Compiler cache must be owned and not writable by other accounts")
+    return path, ("CONFIG_CCACHE=y", f"CONFIG_CCACHE_DIR={path}", "CCACHE_BASEDIR=",
+                  "CCACHE_MAXSIZE=" + os.environ.get("CCACHE_MAXSIZE", "4Gi"))
 
 
 def compile_package(args):
@@ -838,9 +1106,20 @@ def compile_package(args):
         variant.output = variant.output.parent.resolve(strict=True) / variant.output.name
         if variant.output.exists() or variant.output.is_symlink() or not variant.output.parent.is_dir():
             raise ValueError("OUTPUT must name a new directory under an existing parent")
-    if len({v.output for v in variants}) != len(variants):
-        raise ValueError("Profile outputs must be distinct")
+    outputs = []
+    for variant in variants:
+        resolved = batch_outputs(variant)
+        for item in resolved:
+            if item.output.exists() or item.output.is_symlink() or not item.output.parent.is_dir():
+                raise ValueError("OUTPUT must name a new directory under an existing parent")
+        variant.validated_outputs = tuple((item.package, item.output) for item in resolved)
+        outputs.extend(resolved)
+    if len({v.output for v in outputs}) != len(outputs):
+        raise ValueError("Package outputs must be distinct")
     bootstrap = external_go_bootstrap(getattr(args, "go_bootstrap", None) or os.environ.get("JIDU6111_GO_BOOTSTRAP"))
+    use_prebuilt = getattr(args, "prebuilt_go", False) or os.environ.get("JIDU6111_PREBUILT_GO") == "1"
+    if use_prebuilt and bootstrap:
+        raise ValueError("Choose either prebuilt final Go or external bootstrap")
     for variant in variants:
         variant.bootstrap_provenance = bootstrap
     key = args.key.resolve(strict=True)
@@ -862,7 +1141,7 @@ def compile_package(args):
         raise ValueError("The build root must be private (chmod 700)")
     if not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(root)):
         raise ValueError("Choose a simple Linux path for the package workspace")
-    for path in (key, *(v.output for v in variants), *(p.resolve() for v in variants for p in recipe_overrides(v.package, v.recipe, v.dependency_recipe).values())):
+    for path in (key, *(v.output for v in outputs), *(p.resolve() for v in variants for p in recipe_overrides(v.package, v.recipe, v.dependency_recipe).values())):
         if path.is_relative_to(root):
             relative = path.relative_to(root).parts
             if relative and (relative[0] in ("current", "adguard-sdk-cache", "package-sdk-cache") or relative[0].startswith(("build.", "package."))):
@@ -873,9 +1152,21 @@ def compile_package(args):
             cleanup(root, apply=True, automatic=True)
         cache = package_download_cache(root)
         with package_workspace(root) as staging:
-            tag, manifest, document, feed = resolve_release(
-                GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(canonical_public).hexdigest(),
-                asset_cache=cache / "release-assets")
+            local = getattr(args, "local_base", None)
+            if local:
+                if not args.exact_base or args.tag:
+                    raise ValueError("Local unpublished builds require --exact-base and no --tag")
+                local = local.resolve(strict=True)
+                document = verify_local(local)
+                if document["build"]["key_sha256"] != sha256(canonical_public).hexdigest():
+                    raise ValueError("Local base signing identity differs from the requested key")
+                manifest = local / MANIFEST
+                feed = safe_file(local, document["build"]["feed"])
+                tag = "local-unpublished-" + identity(document)["build_id"]
+            else:
+                tag, manifest, document, feed = resolve_release(
+                    GitHub(REPO), args.channel, args.tag, staging, key_sha256=sha256(canonical_public).hexdigest(),
+                    asset_cache=cache / "release-assets")
             expected = identity(document)
             if args.output.exists() or args.output.is_symlink() or not args.output.parent.is_dir():
                 raise ValueError("OUTPUT must name a new directory under an existing parent")
@@ -910,8 +1201,13 @@ def compile_package(args):
             installed = buildinfo["installed_packages"]
             if installed["dual-band"] != installed["wcss-off"]:
                 raise ValueError("The release radio profiles have different package inventories")
-            if getattr(args, "exact_base", False) and args.package in installed["dual-band"]:
+            if getattr(args, "exact_base", False) and any(item.package in installed["dual-band"] for item in outputs):
                 raise ValueError("Exact-base qualification cannot replace an installed base package")
+            if use_prebuilt:
+                with locked_downloads(cache):
+                    bootstrap = prepare_prebuilt_go(cache)
+                for variant in variants:
+                    variant.bootstrap_provenance = bootstrap
             fingerprint, directory = native_cache_group(args, expected, bootstrap, cache)
             # Ordinary matching supplemental builds and isolated test builds
             # share native objects. Base-package upgrades remain disposable.
@@ -935,13 +1231,52 @@ def compile_package(args):
                         record.write_text(json.dumps({
                             re.fullmatch(r".+([ox])-r[0-9]+", v.verified_version)[1]: v.verified_version
                             for v in variants}, sort_keys=True))
-            if reuse:
+            if reuse and not getattr(args, "also_package", None):
                 # The ready marker and verified output feeds now exist. Cleanup
                 # cannot affect a failed build or an isolated qualification.
                 try:
                     retire_superseded_package_groups(root, native, fingerprint, args, variants, lock.fileno())
                 except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
                     print(f"Supplement built; cache retirement skipped: {error}", file=sys.stderr)
+
+
+def compile_collection(args):
+    """Publish a complete batch with a single same-filesystem rename."""
+    target = args.collection_output
+    target = target.parent.resolve(strict=True) / target.name
+    if target.exists() or target.is_symlink():
+        raise ValueError("Collection output must be a new directory")
+    if not getattr(args, "also_package", None) or not args.exact_base:
+        raise ValueError("Collection output requires an exact-base multi-package build")
+    def child(path):
+        path = Path(path).absolute()
+        if path.parent != target or path.name in {"", ".", ".."}:
+            raise ValueError("Each output must be an immediate child of the new collection")
+        return path.name
+    primary = child(args.output)
+    extras = [(name, child(path)) for name, path in args.also_package]
+    second = None if not args.next_profile else (args.next_profile[0], child(args.next_profile[1]))
+    names = [primary, *(name for _, name in extras), *([second[1]] if second else [])]
+    if len(set(names)) != len(names):
+        raise ValueError("Collection output names must be distinct")
+    root = build_root().resolve()
+    if target.is_relative_to(root) and target.relative_to(root).parts[0] in {"current", "package-sdk-cache", "adguard-sdk-cache", "sdk"}:
+        raise ValueError("Collection cannot be stored in native build state")
+    with tempfile.TemporaryDirectory(prefix=".jidu-collection-", dir=target.parent) as directory:
+        result = Path(directory) / "collection"
+        result.mkdir(mode=0o700)
+        build = copy(args)
+        build.output = result / primary
+        build.also_package = [(name, str(result / path)) for name, path in extras]
+        if second:
+            build.next_profile = (second[0], str(result / second[1]))
+        compile_package(build)
+        if set(p.name for p in result.iterdir()) != set(names):
+            raise ValueError("Verified collection output inventory differs")
+        subprocess.run(["mv", "-nT", "--", result, target], check=True)
+        if result.exists():
+            raise ValueError("Collection output appeared during build")
+    print(f"Complete verified collection at {target}", flush=True)
 
 
 def oom_kill_count(path=Path("/proc/vmstat")):
@@ -1008,6 +1343,8 @@ def preflight_supplement(variants, staging, feed, cache):
 
 def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None, canonical=None):
     variants = variants or [args]
+    if len(variants) > 1 and getattr(args, "also_package", None):
+        raise ValueError("Build one AdGuard profile per multi-package collection")
     native = native or staging
     source, recipes = native / "openwrt", native / "recipes"
     warm = source.is_dir()
@@ -1024,6 +1361,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                             "-C", directory, *options], check=True)
         restore_luci_versions(recipes)
         restore_external_toolchain(source, recipes)
+        restore_go_defaults(source)
         if shared or getattr(args, "exact_base", False):
             normalize_sdk_origins(source)
         # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.
@@ -1051,25 +1389,41 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         reset_signed_outputs(source, public)
 
     env = native_environment()
+    env.pop("JIDU6111_PREBUILT_GO_ROOT", None)
+    ccache_path, ccache_args = None, ()
+    if getattr(args, "ccache", False):
+        ccache_path, ccache_args = supplemental_ccache(root, cache)
+        for key_name in tuple(env):
+            if key_name.startswith("CCACHE_"):
+                env.pop(key_name)
 
     def run(*arguments):
         subprocess.run(arguments, cwd=source, env=env, umask=0o022, check=True,
                        pass_fds=() if download_fd is None else (download_fd,))
 
     def prepare_feeds():
+        # Archived native downstream recipes include native LuCI/Go helpers.
+        # Make those feed links available before scanning jidu; keep the
+        # downstream recipes authoritative over the stock overlapping names.
+        if (recipes / "feeds/jidu").is_dir():
+            run("./scripts/feeds", "update", "packages", "luci")
         run("./scripts/feeds", "update", "-a")
+        if (recipes / "feeds/jidu").is_dir():
+            run("./scripts/feeds", "install", "-a", "-p", "jidu")
         run("./scripts/feeds", "install", "-a")
         run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
 
+    prebuilt = (args.bootstrap_provenance or {}).get("mode") == "official-prebuilt-final"
+    if prebuilt:
+        if any(name.startswith("golang") for variant in variants for name in recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)):
+            raise ValueError("Prebuilt Go cannot be combined with external Go compiler recipes")
+        prebuilt_go_recipe(recipes, args.bootstrap_provenance, warm=warm)
+        env["JIDU6111_PREBUILT_GO_ROOT"] = args.bootstrap_provenance["root"]
     if not warm:
         prepare_feeds()
     # Go already checks action content, compiler and flags. The exact SDK
     # identity isolates its CGO objects from other toolchains.
-    dependency_inputs = {name: value["tree_sha256"] for name, value in args.recipe_provenance.items()
-                         if name != args.package}
-    go_namespace = expected["build_id"]
-    if dependency_inputs:
-        go_namespace += "-" + sha256(json.dumps(dependency_inputs, sort_keys=True).encode()).hexdigest()[:24]
+    go_namespace = go_cache_namespace(args, expected)
     go_cache = cache / "go-build" / go_namespace
     go_cache.mkdir(parents=True, exist_ok=True)
     cache_arg = f"GO_BUILD_CACHE_DIR={go_cache}"
@@ -1077,6 +1431,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         canonical = staging / "canonical"
         extract_feed(feed, canonical)
     previous = warm
+    batch = bool(getattr(args, "also_package", None))
+    pending = []
     for i, variant in enumerate(variants):
         print(f"Building {variant.package} recipe {variant.recipe} in {source}", flush=True)
         verify_builder_digest(variant.builder_sha256)
@@ -1100,9 +1456,9 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                 # For the second profile the complete recipe differs only by
                 # engine-profile. Native metadata is regenerated by defconfig;
                 # the linked feed list/dependency graph has not changed.
-                if shared and destination is not None and recipe_tree_digest(destination) == variant.recipe_provenance[name]["tree_sha256"]:
+                if shared and destination is not None and sdk_recipe_matches(destination, variant.recipe_provenance[name]["tree_sha256"]):
                     continue
-                if shared and name == variant.package == "adguardhome" and destination is not None and (destination / "engine-profile").is_file():
+                if shared and previous and name == "adguardhome" and destination is not None and (destination / "engine-profile").is_file():
                     if adguard_common_digest(destination) == adguard_common_digest(Path(path)):
                         copy_adguard_profile_marker(destination, Path(path))
                         (destination / "Makefile").touch()
@@ -1129,13 +1485,23 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                     for old in (source / "bin").rglob("adguardhome-*.apk"):
                         old.unlink()
                 else:
+                    if shared and warm and destination is not None and vantage_asset_update(name, destination, Path(path), sdk=True):
+                        run("make", cache_arg, f"{existing}/clean")
+                        # Native package outputs can contain translations and
+                        # split packages. Regenerate APKs, not unrelated objects.
+                        clear_packaged_outputs(source)
                     refresh |= existing is not None
                     replace_recipe(source, recipes, name, path,
                                    expected_digest=variant.recipe_provenance[name]["tree_sha256"])
             if refresh:
                 prepare_feeds()
-        symbol = f"CONFIG_PACKAGE_{variant.package}"
-        selection_changed = shared and native_selection_changed(native, variant.package)
+        requested = batch_outputs(variant)
+        # A paired batch keeps the first profile's complete configuration.
+        # Only the second AdGuard application target is compiled/exported.
+        configured = batch_outputs(args) if len(variants) == 2 else requested
+        symbols = [f"CONFIG_PACKAGE_{item.package}" for item in configured]
+        selection = "\n".join(sorted(item.package for item in configured))
+        selection_changed = shared and native_selection_changed(native, selection)
         if selection_changed:
             # Reuse native objects, never APKs produced for a different
             # effective package configuration. Make decides which dependencies
@@ -1145,7 +1511,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
             (source / ".config").write_text(
                 f"# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n"
                 f"# CONFIG_ALL_NONSHARED is not set\nCONFIG_SIGNED_PACKAGES=y\n"
-                f"CONFIG_SIGN_EACH_PACKAGE=y\n{symbol}=m\n"
+                "CONFIG_SIGN_EACH_PACKAGE=y\n" + "".join(f"{symbol}=m\n" for symbol in symbols)
                 + ("# CONFIG_AUTOREMOVE is not set\n# CONFIG_AUTOREBUILD is not set\n" if shared else ""))
             if variant.bootstrap_provenance:
                 with (source / ".config").open("a") as config_file:
@@ -1153,8 +1519,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                                       f'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="{variant.bootstrap_provenance["root"]}"\n')
         run("make", "defconfig")
         config = (source / ".config").read_text().splitlines()
-        if not ({f"{symbol}=m", f"{symbol}=y"} & set(config)):
-            raise ValueError(f"{variant.package} cannot be selected with this SDK")
+        if any(not ({f"{symbol}=m", f"{symbol}=y"} & set(config)) for symbol in symbols):
+            raise ValueError("A requested package cannot be selected with this SDK")
         if variant.bootstrap_provenance and (
                 "CONFIG_GOLANG_BUILD_BOOTSTRAP=y" in config or
                 f'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="{variant.bootstrap_provenance["root"]}"' not in config):
@@ -1163,11 +1529,17 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
             raise ValueError("Reusable SDK must preserve compiled native package state")
         for name in external_recipes:
             package_recipe(source, name)
-        recipe = package_recipe(source, variant.package)
+        targets = sorted({package_recipe(source, item.package) for item in requested})
+        # The SDK's default configuration also selects many base packages.
+        # Native subdir.mk accepts explicit root build directories; its
+        # generated dependency edges still expand all required host/target deps.
+        guard = ("--path", ccache_path) if ccache_path else ()
         def compile_jobs(jobs):
             run("python3", "-B", Path(__file__).with_name("build-space.py"),
-                "--path", source, "--path", cache, "--", "make", cache_arg,
-                f"-j{jobs}", f"V={variant.verbosity}", f"{recipe}/compile")
+                "--path", source, "--path", cache, *guard, "--", "make", cache_arg,
+                *ccache_args, f"-j{jobs}", f"V={variant.verbosity}",
+                *(("package/builddirs-compile=" + " ".join(target.removeprefix("package/") for target in targets),
+                   "package/compile") if len(requested) > 1 else (f"{targets[0]}/compile",)))
         oom_before = oom_kill_count()
         try:
             compile_jobs(variant.jobs)
@@ -1176,13 +1548,15 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                                    oom_before, oom_kill_count()):
                 raise
             print(f"OOM observed during {variant.package}; retrying with {args.retry_jobs} jobs", flush=True)
-            run("make", cache_arg, f"{recipe}/clean")
+            run("make", cache_arg, *(f"{target}/clean" for target in targets))
             compile_jobs(args.retry_jobs)
         files = sorted((source / "bin").rglob("*.apk"))
         if not files:
             raise ValueError("The package build did not produce any APKs")
-        if variant.package == "adguardhome" and variant.recipe and (Path(variant.recipe) / "engine-profile").is_file():
-            expected_profile = (Path(variant.recipe) / "engine-profile").read_text().strip()
+        adguard_recipe = external_recipes.get("adguardhome")
+        if adguard_recipe and (Path(adguard_recipe) / "engine-profile").is_file() and (
+                any(item.package in ("adguardhome", "luci-app-adguardhome") for item in requested)):
+            expected_profile = (Path(adguard_recipe) / "engine-profile").read_text().strip()
             suffix = {"optimized": "o", "experimental": "x"}[expected_profile]
             selected = [p for p in files if p.name.startswith("adguardhome-")]
             if len(selected) != 1 or not re.fullmatch(r"adguardhome-\d+(?:\.\d+)+"
@@ -1190,15 +1564,41 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                 raise ValueError("Native build did not produce the selected engine profile")
         if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(external_recipes.items())}:
             raise ValueError("Recipe provenance changed during SDK compilation")
-        if variant.bootstrap_provenance and external_go_bootstrap(Path(variant.bootstrap_provenance["root"])) != variant.bootstrap_provenance:
-            raise ValueError("External Go bootstrap changed during compilation")
-        result_staging = staging / f"profile-{i}"
-        result_staging.mkdir()
-        variant.verified_version = build_feed(variant, source, result_staging, tag, expected, feed, key, public, files,
-                   installed=installed, canonical=canonical)
+        if variant.bootstrap_provenance:
+            observed = external_go_bootstrap(Path(variant.bootstrap_provenance["root"]))
+            if any(variant.bootstrap_provenance.get(k) != v for k, v in observed.items()):
+                raise ValueError("External Go toolchain changed during compilation")
+        requested_outputs = batch_outputs(variant)
+        candidates = None
+        if batch:
+            common = staging / f"candidates-{i}"
+            common.mkdir()
+            candidates = prepare_feed_candidates(variant, source, common, expected, key, public,
+                                                 files, installed=installed, canonical=canonical)
+        phase_feeds = []
+        for j, item in enumerate(requested_outputs):
+            result_staging = staging / (f"profile-{i}" if j == 0 else f"profile-{i}-package-{j}")
+            result_staging.mkdir()
+            if batch:
+                target = item.output
+                item = copy(item)
+                item.output = result_staging / "verified"
+            options = {"candidates": candidates} if batch else {}
+            version = build_feed(item, source, result_staging, tag, expected, feed, key, public, files,
+                       installed=installed, canonical=canonical, **options)
+            if j == 0:
+                variant.verified_version = version
+            if batch:
+                phase_feeds.append(item.output)
+                pending.append((item.output, target))
+        if batch:
+            verify_collection(variant, source, staging / f"collection-{i}", expected, key, public,
+                              phase_feeds, installed, canonical)
         if shared:
-            (native / "selected-package").write_text(variant.package)
+            (native / "selected-package").write_text(selection)
         previous = True
+    if batch:
+        publish_collection(pending)
 
 
 def package_recipe(source, name, *, allow_missing=False):
@@ -1279,7 +1679,7 @@ def validate_external_recipe(replacement):
     return replacement
 
 
-def recipe_tree_digest(directory):
+def recipe_tree_digest(directory, *, makefile_text=None):
     """Bind regular recipe bytes and full file/subdirectory modes; no external links.
 
     Non-executable permission changes (e.g. public LuCI assets 0600 -> 0644)
@@ -1298,7 +1698,9 @@ def recipe_tree_digest(directory):
             continue
         if not stat.S_ISREG(mode):
             raise ValueError("RECIPE may contain only regular files and directories")
-        records.append([relative.as_posix(), stat.S_IMODE(mode), digest(path)])
+        checksum = (sha256(makefile_text.encode()).hexdigest()
+                    if relative == Path("Makefile") and makefile_text is not None else digest(path))
+        records.append([relative.as_posix(), stat.S_IMODE(mode), checksum])
     return sha256(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
@@ -1383,10 +1785,73 @@ def base_package_constraints(installed, kernel, *, exact=False):
                  for name in sorted(installed))
 
 
-def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed, canonical=None):
-    if canonical is None:
-        canonical = staging / "canonical"
-        extract_feed(feed, canonical)
+def verify_collection(args, source, staging, expected, key, public, feeds, installed, canonical):
+    staging.mkdir()
+    keys = staging / "etc/apk/keys"
+    keys.mkdir(parents=True)
+    (keys / "public-key.pem").write_bytes(getattr(args, "canonical_public", public))
+    qualification = bool(getattr(args, "qualification_public_key", None))
+    if qualification:
+        (keys / "qualification-key.pem").write_bytes(public)
+    apk = (source / "staging_dir/host/bin/apk", "--root", staging, "--keys-dir", "etc/apk/keys")
+    files = {}
+    for folder in feeds:
+        receipt = json.loads((folder / ("qualification.json" if qualification else "firmware.json")).read_text())
+        if receipt["build"] != expected or not receipt["exact_base"]:
+            raise ValueError("Collection receipt differs from exact base")
+        for name, checksum in receipt["assets"].items():
+            path = safe_file(folder, name)
+            if digest(path) != checksum:
+                raise ValueError("Collection asset changed")
+            if not name.endswith(".apk"):
+                continue
+            if name in files and digest(files[name]) != checksum:
+                raise ValueError("Conflicting bytes for a collection APK")
+            files[name] = path
+    index = staging / "packages.adb"
+    command(*apk, "verify", *files.values())
+    command(*apk, "mkndx", "--sign", key, "--output", index, *files.values())
+    command(*apk, "verify", index)
+    entries = list(package_entries(apk, index))
+    selected = {entry["name"]: entry["version"] for entry in entries}
+    if not selected or len(selected) != len(entries) or selected.keys() & installed.keys():
+        raise ValueError("Collection includes conflicting or installed base packages")
+    constraints = [f"{name}={version}" for name, version in sorted(selected.items())]
+    base = base_package_constraints(installed, expected["kernel"], exact=True)
+    result = simulate_install(apk, expected["architecture"], canonical / "packages.adb", index,
+                              constraints[0], constraints=(*base, *constraints[1:]))
+    verify_simulated_inventory(result, {name: version for name, (version, _) in installed.items()} | selected)
+    print("Verified combined exact-base package collection", flush=True)
+
+
+def publish_collection(pending):
+    """Expose no individual output until every profile and collection verifies."""
+    for _, target in pending:
+        if target.exists() or target.is_symlink():
+            raise ValueError("Collection output appeared during build")
+    # Keep the legacy CLI, whose outputs may be in different parents or on
+    # different filesystems. Stage adjacent to every destination before rename.
+    with _collection_staging(pending) as staged:
+        for result, target in staged:
+            subprocess.run(["mv", "-nT", "--", result, target], check=True)
+            if result.exists():
+                raise ValueError("Collection output appeared during publication")
+
+
+@contextmanager
+def _collection_staging(pending):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        staged = []
+        for source, target in pending:
+            temp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".jidu-collection-", dir=target.parent)))
+            result = temp / "feed"
+            shutil.copytree(source, result)
+            staged.append((result, target))
+        yield staged
+
+
+def prepare_feed_candidates(args, source, staging, expected, key, public, files, *, installed, canonical):
     root = staging / "apk-root"
     keys = root / "etc/apk/keys"
     keys.mkdir(parents=True)
@@ -1407,55 +1872,70 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
     if {entry["version"] for entry in canonical_entries if entry["name"] == "kernel"} != {expected["kernel"]}:
         raise ValueError("The canonical index doesn't match the selected release's kernel")
 
+    command(*verify_apk, "verify", *files)
+    all_index = staging / "built.adb"
+    command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
+    entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
+    exact = getattr(args, "exact_base", False)
+    if exact:
+        entries = [entry for entry in entries if entry["name"] not in installed]
+        if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
+            raise ValueError("Supplement contains a non-portable package origin")
+    # The native solver only needs the signed index. Keep one filtered
+    # candidate index for the whole profile, not one copied APK collection
+    # per requested output. Actual subset APKs are copied after resolution.
+    built = {path.name: path for path in files}
+    paths = []
+    for entry in entries:
+        name = f'{entry["name"]}-{entry["version"]}.apk'
+        if name not in built:
+            raise ValueError(f"Cannot match package metadata to {name}")
+        paths.append(built[name])
+    if not paths:
+        raise ValueError("No new compatible APKs")
+    candidate = staging / "candidates.adb"
+    command(*apk, "mkndx", "--sign", key, "--output", candidate, *sorted(paths, key=lambda p: p.name))
+    command(*verify_apk, "verify", candidate)
+    return apk, verify_apk, baseline, entries, candidate
+
+
+def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed, canonical=None, candidates=None):
+    if canonical is None:
+        canonical = staging / "canonical"
+        extract_feed(feed, canonical)
+    apk, verify_apk, baseline, entries, candidate = candidates or prepare_feed_candidates(
+        args, source, staging, expected, key, public, files, installed=installed, canonical=canonical)
+    exact = getattr(args, "exact_base", False)
+    qualification = bool(getattr(args, "qualification_public_key", None))
     with tempfile.TemporaryDirectory(prefix=".jidu6111-apk-", dir=args.output.parent) as output:
         result = Path(output) / "feed"
         result.mkdir()
-        command(*verify_apk, "verify", *files)
-        all_index = staging / "built.adb"
-        command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
-        entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
-        exact = getattr(args, "exact_base", False)
-        if exact:
-            entries = [entry for entry in entries if entry["name"] not in installed]
-            if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
-                raise ValueError("Supplement contains a non-portable package origin")
         selected = [entry for entry in entries if entry["name"] == args.package]
         if len(selected) != 1:
             raise ValueError("No new APK for the requested name. Keep the published APK or bump the recipe release.")
-        built = {path.name: path for path in files}
-        for entry in entries:
-            name = f'{entry["name"]}-{entry["version"]}.apk'
-            if name not in built:
-                raise ValueError(f"Cannot match package metadata to {name}")
-            shutil.copyfile(built[name], result / name)
-        index = result / "packages.adb"
-        command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-        command(*verify_apk, "verify", index)
         constraint = f'{args.package}={selected[0]["version"]}'
         constraints = base_package_constraints(installed, expected["kernel"], exact=exact)
         if exact:
-            simulation = simulate_install(apk, expected["architecture"], baseline, index, constraint,
+            simulation = simulate_install(apk, expected["architecture"], baseline, candidate, constraint,
                                           constraints=constraints)
             verify_simulated_inventory(simulation, {name: version for name, (version, _) in installed.items()} |
                                        {args.package: selected[0]["version"]})
             chosen = set(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$', simulation, re.MULTILINE))
-            unused = [entry for entry in entries if (entry["name"], entry["version"]) not in chosen]
+            subset = [entry for entry in entries if (entry["name"], entry["version"]) in chosen]
         else:
-            simulate_install(apk, expected["architecture"], baseline, index, constraint)
-            resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
-            unused = [entry for entry in entries
-                      if (entry["name"], entry["version"], entry["arch"]) not in resolved]
-        if selected[0] in unused:
+            simulate_install(apk, expected["architecture"], baseline, candidate, constraint)
+            resolved = resolved_packages(apk, expected["architecture"], baseline, candidate, constraint)
+            subset = [entry for entry in entries
+                      if (entry["name"], entry["version"], entry["arch"]) in resolved]
+        if selected[0] not in subset:
             raise ValueError("APK dependency solver omitted the requested package")
-        if unused:
-            for entry in unused:
-                (result / f'{entry["name"]}-{entry["version"]}.apk').unlink()
-            # Regenerate and reverify the actual published subset, not just the
-            # larger temporary candidate index.
-            command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-            command(*verify_apk, "verify", index)
-            if not exact:
-                simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
+        built = {path.name: path for path in files}
+        for entry in subset:
+            name = f'{entry["name"]}-{entry["version"]}.apk'
+            shutil.copyfile(built[name], result / name)
+        index = result / "packages.adb"
+        command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
+        command(*verify_apk, "verify", index)
         # The final subset must coexist with the entire base image, not just
         # resolve in an empty root. Allow compatible upgrades, but never a
         # different kernel or removal of a base package. A deliberate update
@@ -1621,7 +2101,9 @@ def main():
     prune = subs.add_parser("prune-retired")
     prune.add_argument("--apply", action="store_true")
     build = subs.add_parser("build")
-    build.add_argument("--channel", choices=("stable", "development"), required=True)
+    base = build.add_mutually_exclusive_group(required=True)
+    base.add_argument("--channel", choices=("stable", "development"))
+    base.add_argument("--local-base", type=Path, help="Verified unpublished local firmware directory; exact-base only")
     build.add_argument("--tag")
     build.add_argument("--jobs", default="4")
     build.add_argument("--verbosity", choices=("w", "s"), default="w")
@@ -1631,6 +2113,12 @@ def main():
     build.add_argument("--recipe")
     build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
                        help="Additional trusted recipe for a dependency; repeat as needed")
+    build.add_argument("--collection-output", type=lambda value: Path(value).absolute(),
+                       help="Atomically publish all feeds under this new directory")
+    build.add_argument("--also-package", action="append", nargs=2, metavar=("NAME", "OUTPUT"),
+                       help="Select and compile another package in the same native batch; exact-base only")
+    build.add_argument("--ccache", action="store_true", help="Enable shared native compiler cache")
+    build.add_argument("--prebuilt-go", action="store_true", help="Opt in to verified official final host Go for the reviewed pinned recipe")
     build.add_argument("--go-bootstrap", type=Path, help="Use a trusted precompiled Go tree for native host bootstrap")
     build.add_argument("--next-profile", nargs=2, metavar=("RECIPE", "OUTPUT"), help="Build the other AdGuard profile in the same SDK")
     build.add_argument("--retry-jobs", choices=("4",), help="Retry native compilation with four jobs after an observed OOM kill")
@@ -1646,7 +2134,10 @@ def main():
             for path in prune_retired_sdks(build_root(), GitHub(REPO), apply=args.apply):
                 print(("Removed" if args.apply else "Would remove") + f" {path}")
         else:
-            compile_package(args)
+            if args.collection_output:
+                compile_collection(args)
+            else:
+                compile_package(args)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -8,6 +8,9 @@ export CCACHE_MAXSIZE
 OPTIONAL_PACKAGES ?= 1
 # Native release caching qualified against independent uncached and warm builds.
 RELEASE_CCACHE ?= 1
+# Normal releases compile maintained optional modules with experimental AdGuard.
+NATIVE_FEED ?= auto
+NATIVE_ADGUARD_PROFILE ?= experimental
 # Show native warnings without retaining verbose per-package logs.
 V ?= w
 # Prefer native incremental compilation; avoid duplicating both root filesystems by default.
@@ -37,7 +40,7 @@ configure local-configure: export JIDU6111_OPTIONAL_PACKAGES := $(OPTIONAL_PACKA
 
 .PHONY: help host-deps source feeds configure menuconfig check download build package package-index
 
-source local-source feeds configure menuconfig download build package package-index build-firmware local-check local-menuconfig local-download local-build local-package local-package-index local-feeds local-configure local-clean: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
+source local-source feeds configure menuconfig download build package package-index build-firmware update-package local-check local-menuconfig local-download local-build local-package local-package-index local-feeds local-configure local-clean: export PATH := $(shell printf '%s' "$$PATH" | awk -v RS=: '/^\// && !/[[:space:]]/ { printf "%s%s", separator, $$0; separator = ":" }')
 
 help:
 	@printf '%s\n' \
@@ -53,8 +56,10 @@ help:
 	  'make build           Build the configured images and packages (JOBS=8 by default)' \
 	  'make package PACKAGE=<name> CHANNEL=stable|development SIGNING_KEY=<file> OUTPUT=<new-dir>' \
 	  '                     Without CHANNEL, compile a selected package in the local checkout.' \
+	  'make update-package PACKAGE=<name> RECIPE=<updated-recipe> SIGNING_KEY=<file> OUTPUT=<new-dir>' \
+	  '                     Prefer native compatible updates; fall back to the exact SDK (PACKAGE_BASE overrides default).' \
 	  'make package-index   Rebuild the signed APK index' \
-	  'make build-firmware SIGNING_KEY=<file> OUTPUT=<new-dir>  Build both release variants from COMMIT (default HEAD)' \
+	  'make build-firmware SIGNING_KEY=<file> OUTPUT=<new-dir>  Build both variants and optional APKs (default experimental AdGuard; NATIVE_FEED=0 legacy)' \
 	  'make release-dev     Stage a Development candidate and request publication' \
 	  'make promote         Stage the tested candidate and request Stable approval' \
 	  'make verify-router   Read the installed firmware identity over SSH' \
@@ -178,14 +183,38 @@ export JIDU_OP_COMMIT := $(COMMIT)
 export JIDU_OP_TAG := $(TAG)
 export JIDU_OP_OUTPUT := $(OUTPUT)
 export JIDU_OP_SIGNING_KEY := $(SIGNING_KEY)
+export JIDU_OP_NATIVE_FEED := $(NATIVE_FEED)
+export JIDU_OP_NATIVE_ADGUARD_PROFILE := $(NATIVE_ADGUARD_PROFILE)
+PACKAGE_BASE ?= $(STATE_DIR)/jidu6111/outputs/firmware
+export JIDU_OP_PACKAGE_BASE := $(PACKAGE_BASE)
+export JIDU_OP_PACKAGE := $(PACKAGE)
+export JIDU_OP_RECIPE := $(RECIPE)
 export JIDU_OP_ROUTER := $(ROUTER)
 export JIDU_OP_DEV := $(DEV)
 export JIDU_OP_EVIDENCE := $(EVIDENCE)
 export JIDU_OP_NOTES := $(NOTES)
 
 build-firmware:
-	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
-	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)"
+	@set -eu; set --; \
+	  if [ "$$JIDU_OP_NATIVE_FEED" = auto ]; then \
+	    test "$$JIDU_OP_COMMIT" = "$$(git rev-parse HEAD)"; \
+	    test -z "$$(git status --porcelain --untracked-files=all)"; \
+	    feed=$$(python3 -B scripts/resolve-native-feed.py --adguard-profile "$$JIDU_OP_NATIVE_ADGUARD_PROFILE"); \
+	    set -- --native-feed "$$feed"; \
+	  elif [ -n "$$JIDU_OP_NATIVE_FEED" ] && [ "$$JIDU_OP_NATIVE_FEED" != 0 ]; then \
+	    set -- --native-feed "$$JIDU_OP_NATIVE_FEED"; \
+	  fi; \
+	  bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
+	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)" "$$@"
+
+# Exact local-base updates prefer the qualified native path; otherwise use the SDK.
+.PHONY: update-package
+update-package:
+	@set -eu; set --; \
+	  if [ -n "$$JIDU_OP_RECIPE" ]; then set -- "$$@" --recipe "$$JIDU_OP_RECIPE"; fi; \
+	  python3 -B scripts/update-package.py --local-base "$$JIDU_OP_PACKAGE_BASE" \
+	    --jobs "$(JOBS)" --verbosity "$(V)" \
+	    --key "$$JIDU_OP_SIGNING_KEY" --output "$$JIDU_OP_OUTPUT" "$$@" "$$JIDU_OP_PACKAGE"
 
 .PHONY: install-packages
 ADGUARD_PROFILE ?= auto

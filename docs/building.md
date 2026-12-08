@@ -6,7 +6,7 @@ This guide is for developers. To install a published image, use the [installatio
 
 ## Requirements
 
-Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python 3.10+ and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo.
+Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python with tarfile.data_filter support (3.10.12+, 3.11.4+, or 3.12+) for native feeds and prebuilt Go, and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo.
 
 Check host free space, available RAM and CPU before starting. The existing [local space advisory](../scripts/local-space.sh) uses these estimates of free disk space, not hard minimums or total workspace sizes:
 
@@ -94,6 +94,42 @@ make storage-report
 ```
 
 The build-space guard checks free space and available inodes during compilation, including the actual configured local compiler-cache filesystem. `make storage-report` also warns below 20 GiB of available build-filesystem space; this is advisory only. Corrupt, account-owned regular official-layer cache entries are reacquired once per invocation and replaced only after matching the pinned size and SHA-256. Unexpected cache entry types or ownership are refused. Its default reserve is 1536 MiB; set `JIDU6111_RESERVE_MIB` to a value from 256 through 16384 to override it. A reserve violation terminates the guarded build. SDK archive creation uses zstd level 8 with two compression threads. Exact LuCI recipe-version capture uses up to four independent native Make probes after compilation, preserving the same deterministic metadata and limiting additional host CPU use. The log timestamps describe when output arrives; parallel tasks overlap.
+
+## Native optional feed (default release mode)
+
+The combined native buildroot was qualified with 269 APK package names
+and the same 199 installed packages, kernel configuration and ABI as the
+256-package baseline. The managed Makefile discovers latest stable Vantage, requires its checked-in exact source approval, and automatically
+prepares a content-addressed native feed. Experimental AdGuard is selected
+by default; use NATIVE_ADGUARD_PROFILE=optimized for the other engine.
+A reviewed frozen snapshot can also be supplied explicitly:
+
+    python3 -B scripts/build-supplements.py --prepare-feed-only --output /private/native-feed
+    make build-firmware COMMIT=FULL_SHA SIGNING_KEY=/private/key.pem \
+        OUTPUT=/private/new-firmware NATIVE_FEED=/private/native-feed
+
+Use the current committed launcher revision. For qualification, set
+JIDU6111_BUILD_ROOT to a new private workspace and use a test-only key;
+the existing shared downloads and ccache remain available. The frozen
+snapshot stays outside the build root and is copied using native src-cpy.
+The launcher checks recipe identity, preserves all existing module and
+installed selections, uses verified prebuilt Go, runs native download, and
+records the downstream recipe and compiler provenance in build information.
+
+Retain the exact SDK archive: it contains physical downstream recipes and
+frozen LuCI version metadata. Its restored native Go configuration does not
+inherit an obsolete build-host path. Reconstructing a missing native-feed
+SDK from release metadata alone is not supported yet. Existing firmware
+release mode remains available with NATIVE_FEED=0; changing launcher
+inputs or the frozen native feed requires an independently qualified
+workspace rather than rewriting the old compatibility seal.
+
+The experimental AdGuard engine is the default canonical optional package.
+Optimized remains a separately selectable alternative. This is the owner’s
+profile choice, not a claim that independent experimental runtime qualification
+has passed. Never put both daemon versions into one canonical update feed.
+The standard Make entrypoint defaults to native; historical reconstruction
+continues to use the explicit low-level launcher and retained exact SDK.
 
 ## Incremental compilation
 
