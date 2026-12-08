@@ -69,11 +69,14 @@ class VantageMaterializationTests(unittest.TestCase):
                 normal = materializer.materialize(root / 'normal', repo)
                 for path in output.rglob('*'):
                     if path.is_dir():
+                        self.assertEqual(path.stat().st_mode & 0o777, 0o755)
                         self.assertEqual(path.stat().st_mode & 0o777, (normal / path.relative_to(output)).stat().st_mode & 0o777)
                 for name in materializer.PACKAGES:
-                    self.assertEqual((output / name / 'Makefile').read_text(), 'PKG_VERSION:=1.3.1\nPKG_RELEASE:=2\n')
+                    self.assertEqual((output / name / 'Makefile').read_text(), 'PKG_VERSION:=1.3.1\nPKG_RELEASE:=4\n')
                 self.assertEqual((output / 'LICENSE').read_text(), 'license fixture\n')
-                self.assertEqual(json.loads((output / 'vantage-source.json').read_text())['archive_sha256'], checksum)
+                provenance = json.loads((output / 'vantage-source.json').read_text())
+                self.assertEqual(provenance['archive_sha256'], checksum)
+                self.assertEqual(provenance['local_package_release'], 4)
                 self.assertEqual((output / 'luci-theme-vantage/NOTICE').read_text(), 'attribution fixture\n')
                 with self.assertRaisesRegex(ValueError, 'new directory'):
                     materializer.materialize(output, repo)

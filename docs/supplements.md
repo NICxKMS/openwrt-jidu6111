@@ -19,7 +19,7 @@ These are the maintained recipes at the current source revision. The recipe vers
 | AdGuard Home LuCI | [Pinned materializer and guide](../sources/supplements/luci-adguardhome/README.md) | 26.329.37301~8d1aecd-r1 |
 | CAKE autorate | [Native recipe and guide](../sources/supplements/cake-autorate/README.md) | 3.2.2-r7 |
 | Status LEDs + optional LuCI editor | [Configurable LED policy guide](../sources/supplements/status-leds/README.md) | 0.1.0-r4 |
-| Vantage core, theme, traffic, optional APS and Tailscale tiles | [Latest stable materializer and guide](../sources/supplements/vantage/README.md) | Resolved upstream version, local r2 |
+| Vantage core, theme, traffic, optional APS and Tailscale tiles | [Latest stable materializer and guide](../sources/supplements/vantage/README.md) | Resolved upstream version, local r4 |
 | DNS enforcement operator helper | [Operator guide](../scripts/router/README.md) and [script](../scripts/router/dns-enforcement) | Source revision |
 
 The [patch catalog](patches.md) distinguishes supplemental AdGuard patches from the base feed recipe. Never reuse an installable or published package version for changed bytes. Test-key qualification may use the production recipe version, but its differently signed artifacts are never installable. Select only needed Vantage packages; APS and Tailscale are optional. No permanent external feed or new signing trust is required.

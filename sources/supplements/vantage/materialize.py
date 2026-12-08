@@ -12,6 +12,9 @@ from urllib.request import Request, urlopen
 
 URL = 'https://github.com/anothaDev/luci-theme-vantage.git'
 API = 'https://api.github.com/repos/anothaDev/luci-theme-vantage'
+# r2 had noncanonical directory modes; r3 was used by a local cache fixture.
+# Keep corrected production candidates distinct from both old identities.
+LOCAL_RELEASE = 4
 PACKAGES = ('luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-tailscale',
             'luci-app-vantage-traffic', 'luci-theme-vantage')
 
@@ -99,10 +102,11 @@ def materialize(output, source=None):
             text = makefile.read_text()
             if not re.search(r'^PKG_VERSION:=' + re.escape(version) + r'$', text, re.MULTILINE) or len(re.findall(r'^PKG_RELEASE:=1$', text, re.MULTILINE)) != 1:
                 raise ValueError(f'Unexpected recipe version: {package}')
-            # Rebuilt outputs cannot reuse the upstream/previous local r1 identity.
-            makefile.write_text(re.sub(r'^PKG_RELEASE:=1$', 'PKG_RELEASE:=2', text, flags=re.MULTILINE))
+            # Keep the corrected package metadata under a fresh local APK release.
+            makefile.write_text(re.sub(r'^PKG_RELEASE:=1$', f'PKG_RELEASE:={LOCAL_RELEASE}', text, flags=re.MULTILINE))
         if not (result / 'luci-theme-vantage/NOTICE').is_file() or not (result / 'luci-theme-vantage/htdocs/luci-static/vantage/fonts/OFL.txt').is_file():
             raise ValueError('Vantage font attribution missing')
+        release['local_package_release'] = LOCAL_RELEASE
         (result / 'vantage-source.json').write_text(json.dumps(release, sort_keys=True, indent=2) + '\n')
         subprocess.run(['mv', '-nT', '--', result, output], check=True)
         if result.exists():

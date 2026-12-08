@@ -1785,14 +1785,29 @@ def prepare_feed_candidates(args, source, staging, expected, key, public, files,
         entries = [entry for entry in entries if entry["name"] not in installed]
         if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
             raise ValueError("Supplement contains a non-portable package origin")
-    return apk, verify_apk, baseline, entries
+    # The native solver only needs the signed index. Keep one filtered
+    # candidate index for the whole profile, not one copied APK collection
+    # per requested output. Actual subset APKs are copied after resolution.
+    built = {path.name: path for path in files}
+    paths = []
+    for entry in entries:
+        name = f'{entry["name"]}-{entry["version"]}.apk'
+        if name not in built:
+            raise ValueError(f"Cannot match package metadata to {name}")
+        paths.append(built[name])
+    if not paths:
+        raise ValueError("No new compatible APKs")
+    candidate = staging / "candidates.adb"
+    command(*apk, "mkndx", "--sign", key, "--output", candidate, *sorted(paths, key=lambda p: p.name))
+    command(*verify_apk, "verify", candidate)
+    return apk, verify_apk, baseline, entries, candidate
 
 
 def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed, canonical=None, candidates=None):
     if canonical is None:
         canonical = staging / "canonical"
         extract_feed(feed, canonical)
-    apk, verify_apk, baseline, entries = candidates or prepare_feed_candidates(
+    apk, verify_apk, baseline, entries, candidate = candidates or prepare_feed_candidates(
         args, source, staging, expected, key, public, files, installed=installed, canonical=canonical)
     exact = getattr(args, "exact_base", False)
     qualification = bool(getattr(args, "qualification_public_key", None))
@@ -1802,40 +1817,29 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
         selected = [entry for entry in entries if entry["name"] == args.package]
         if len(selected) != 1:
             raise ValueError("No new APK for the requested name. Keep the published APK or bump the recipe release.")
-        built = {path.name: path for path in files}
-        for entry in entries:
-            name = f'{entry["name"]}-{entry["version"]}.apk'
-            if name not in built:
-                raise ValueError(f"Cannot match package metadata to {name}")
-            shutil.copyfile(built[name], result / name)
-        index = result / "packages.adb"
-        command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-        command(*verify_apk, "verify", index)
         constraint = f'{args.package}={selected[0]["version"]}'
         constraints = base_package_constraints(installed, expected["kernel"], exact=exact)
         if exact:
-            simulation = simulate_install(apk, expected["architecture"], baseline, index, constraint,
+            simulation = simulate_install(apk, expected["architecture"], baseline, candidate, constraint,
                                           constraints=constraints)
             verify_simulated_inventory(simulation, {name: version for name, (version, _) in installed.items()} |
                                        {args.package: selected[0]["version"]})
             chosen = set(re.findall(r'^\(\s*\d+/\s*\d+\) Installing (\S+) \(([^)\n]+)\)$', simulation, re.MULTILINE))
-            unused = [entry for entry in entries if (entry["name"], entry["version"]) not in chosen]
+            subset = [entry for entry in entries if (entry["name"], entry["version"]) in chosen]
         else:
-            simulate_install(apk, expected["architecture"], baseline, index, constraint)
-            resolved = resolved_packages(apk, expected["architecture"], baseline, index, constraint)
-            unused = [entry for entry in entries
-                      if (entry["name"], entry["version"], entry["arch"]) not in resolved]
-        if selected[0] in unused:
+            simulate_install(apk, expected["architecture"], baseline, candidate, constraint)
+            resolved = resolved_packages(apk, expected["architecture"], baseline, candidate, constraint)
+            subset = [entry for entry in entries
+                      if (entry["name"], entry["version"], entry["arch"]) in resolved]
+        if selected[0] not in subset:
             raise ValueError("APK dependency solver omitted the requested package")
-        if unused:
-            for entry in unused:
-                (result / f'{entry["name"]}-{entry["version"]}.apk').unlink()
-            # Regenerate and reverify the actual published subset, not just the
-            # larger temporary candidate index.
-            command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
-            command(*verify_apk, "verify", index)
-            if not exact:
-                simulate_install(apk, expected["architecture"], baseline, index, constraint, initialize=False)
+        built = {path.name: path for path in files}
+        for entry in subset:
+            name = f'{entry["name"]}-{entry["version"]}.apk'
+            shutil.copyfile(built[name], result / name)
+        index = result / "packages.adb"
+        command(*apk, "mkndx", "--sign", key, "--output", index, *sorted(result.glob("*.apk")))
+        command(*verify_apk, "verify", index)
         # The final subset must coexist with the entire base image, not just
         # resolve in an empty root. Allow compatible upgrades, but never a
         # different kernel or removal of a base package. A deliberate update

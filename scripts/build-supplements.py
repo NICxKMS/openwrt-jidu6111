@@ -25,14 +25,18 @@ def native_feed(result, overrides, optimized):
     feed.mkdir()
     for name, recipe in sorted(dict(overrides, adguardhome=optimized).items()):
         shutil.copytree(recipe, feed / name, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-    # The upstream LuCI recipe normally lives two levels below luci.mk.
-    # Native src-link feeds have their own root, so use the native LuCI
-    # feed include explicitly. Do not change the separate SDK recipe.
-    makefile = feed / "luci-app-adguardhome/Makefile"
-    text = makefile.read_text()
-    if text.count("include ../../luci.mk\n") != 1:
-        raise ValueError("Unreviewed AdGuard LuCI include layout")
-    makefile.write_text(text.replace("include ../../luci.mk\n", "include $(TOPDIR)/feeds/luci/luci.mk\n"))
+    # Both recipes normally live in the upstream feed hierarchy. Keep
+    # their native helpers, but address them from the downstream feed root.
+    for name, relative, native in (
+        ("luci-app-adguardhome", "../../luci.mk", "luci/luci.mk"),
+        ("adguardhome", "../../lang/golang/golang-package.mk", "packages/lang/golang/golang-package.mk"),
+    ):
+        makefile = feed / name / "Makefile"
+        text = makefile.read_text()
+        include = "include " + relative + "\n"
+        if text.count(include) != 1:
+            raise ValueError(f"Unreviewed native helper include layout: {name}")
+        makefile.write_text(text.replace(include, "include $(TOPDIR)/feeds/" + native + "\n"))
 
 
 def build(args):

@@ -44,7 +44,9 @@ class CollectionLauncherTests(unittest.TestCase):
                     (destination/name/"Makefile").write_text("native fixture")
                 (destination/"vantage-source.json").write_text("{}")
             else:
-                (destination/"Makefile").write_text("include ../../luci.mk\n" if "luci-" in script else "native fixture")
+                (destination/"Makefile").write_text(
+                    "include ../../luci.mk\n" if "luci-" in script else
+                    "include ../../lang/golang/golang-package.mk\n")
         return run
 
     def test_standard_collection_defaults_and_atomic_output(self):
@@ -88,6 +90,10 @@ class CollectionLauncherTests(unittest.TestCase):
             self.assertTrue((args.output/"recipes/adguard-experimental/Makefile").is_file())
             self.assertEqual((feed/"luci-app-adguardhome/Makefile").read_text(),
                              "include $(TOPDIR)/feeds/luci/luci.mk\n")
+            self.assertEqual((feed/"adguardhome/Makefile").read_text(),
+                             "include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk\n")
+            self.assertEqual((args.output/"recipes/adguard-optimized/Makefile").read_text(),
+                             "include ../../lang/golang/golang-package.mk\n")
 
 
 if __name__ == "__main__":

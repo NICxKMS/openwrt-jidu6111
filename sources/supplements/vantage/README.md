@@ -10,8 +10,11 @@ The materializer retains the GPL-3.0-or-later license, theme NOTICE and OFL-1.1
 font attribution. It does not run upstream installers or import their keys.
 
 All five recipes must match the resolved release version. The materializer
-changes upstream `PKG_RELEASE:=1` to local `PKG_RELEASE:=2`; an unexpected recipe
-layout or release number fails closed for review. Upstream defaults,
+changes upstream `PKG_RELEASE:=1` to local `PKG_RELEASE:=4`; an unexpected recipe
+layout or release number fails closed for review. Local r4 distinguishes the
+corrected directory permissions from earlier r2 APKs and the local-only r3
+cache qualification fixture. The upstream version still follows latest stable.
+Upstream defaults,
 including `/etc/config/vantage` and `/etc/config/vantage_theme`, remain intact.
 
 ## Prepare recipes
@@ -52,7 +55,7 @@ A first install with new theme registration selects Vantage by upstream
 default. Upgrades and reinstalls preserve the administrator's chosen theme.
 Materialization and compilation do not change router configuration.
 
-Preserve existing r1 artifacts and settings for authorized migration or
-recovery. Do not reuse r1 for a new build or infer exact installed bytes from
+Preserve earlier artifacts and settings for authorized migration or
+recovery. Do not reuse an earlier release for changed bytes or infer exact installed bytes from
 a matching version. Recipe preparation does not prove APK reproducibility or
 runtime acceptance.
