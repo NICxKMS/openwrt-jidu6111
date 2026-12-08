@@ -135,8 +135,9 @@ solver preserve installed base versions. ccache is enabled, and known Go
 packages use verified prebuilt Go. The recipe must assign a fresh package
 version/release unless it is a distinct engine alternative. The output is
 a signed supplemental feed, not a new firmware image or an installation.
-In-place native recipe updates are not yet qualified; this command uses
-the exact retained SDK. Independent monitor release policy is unchanged.
+The command uses the qualified native path when the recipe and exact base
+match; otherwise it uses the retained exact SDK. Independent monitor
+release policy is unchanged.
 
 ### Native asset-only updates (qualified)
 
@@ -163,9 +164,12 @@ durable journal; recover it explicitly with:
 
 Recovery refuses to overwrite unrecognized recipe edits or ignore modified
 canonical APKs. Do not remove the journal before recovering the original.
-The existing make update-package target remains SDK-based for now:
-the complete Makefile is part of the current firmware workspace identity,
-so altering that entrypoint would force an unrelated workspace rebuild.
+The make update-package target now calls this same dispatcher. For the
+previously built workspace, scripts/reconcile-update-entrypoint.py verifies
+the exact old and new input identities and permits only the reviewed
+host-only Makefile transition. Its default mode is read-only; --apply
+records the transition and replaces the identity markers under build locks.
+It does not authorize other source, feed, compiler or configuration changes.
 
 ## Maintained supplemental collection
 

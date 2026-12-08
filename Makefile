@@ -57,7 +57,7 @@ help:
 	  'make package PACKAGE=<name> CHANNEL=stable|development SIGNING_KEY=<file> OUTPUT=<new-dir>' \
 	  '                     Without CHANNEL, compile a selected package in the local checkout.' \
 	  'make update-package PACKAGE=<name> RECIPE=<updated-recipe> SIGNING_KEY=<file> OUTPUT=<new-dir>' \
-	  '                     Update against the verified local firmware SDK (PACKAGE_BASE overrides default).' \
+	  '                     Prefer native compatible updates; fall back to the exact SDK (PACKAGE_BASE overrides default).' \
 	  'make package-index   Rebuild the signed APK index' \
 	  'make build-firmware SIGNING_KEY=<file> OUTPUT=<new-dir>  Build both variants and optional APKs (default experimental AdGuard; NATIVE_FEED=0 legacy)' \
 	  'make release-dev     Stage a Development candidate and request publication' \
@@ -207,15 +207,13 @@ build-firmware:
 	  bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
 	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)" "$$@"
 
-# Exact local-base updates do not rebuild firmware. The retained SDK remains
-# the safe fallback until in-place recipe transitions are qualified.
+# Exact local-base updates prefer the qualified native path; otherwise use the SDK.
 .PHONY: update-package
 update-package:
-	@set -eu; set -- --ccache; \
-	  case "$$JIDU_OP_PACKAGE" in adguardhome|tailscale) set -- "$$@" --prebuilt-go ;; esac; \
+	@set -eu; set --; \
 	  if [ -n "$$JIDU_OP_RECIPE" ]; then set -- "$$@" --recipe "$$JIDU_OP_RECIPE"; fi; \
-	  python3 -B scripts/package_build.py build --local-base "$$JIDU_OP_PACKAGE_BASE" \
-	    --exact-base --jobs "$(JOBS)" --retry-jobs 4 --verbosity "$(V)" \
+	  python3 -B scripts/update-package.py --local-base "$$JIDU_OP_PACKAGE_BASE" \
+	    --jobs "$(JOBS)" --verbosity "$(V)" \
 	    --key "$$JIDU_OP_SIGNING_KEY" --output "$$JIDU_OP_OUTPUT" "$$@" "$$JIDU_OP_PACKAGE"
 
 .PHONY: install-packages
