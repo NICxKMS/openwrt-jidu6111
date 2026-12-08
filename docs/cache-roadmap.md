@@ -19,6 +19,11 @@ Update this table alongside implementation or decision. The initial permission
 fixes and reliability work are consolidated in [PR #40](https://github.com/NICxKMS/openwrt-jidu6111/pull/40), including the former #41 changes.
 A test result is not a substitute for actual APK/firmware qualification.
 
+The current handoff and remaining work after PR #43, including measured CI
+bottlenecks and free-tier constraints, are maintained in [CI architecture
+roadmap](ci-roadmap.md). Historical paired-profile qualification records below
+are evidence only; compiling both AdGuard profiles is no longer planned.
+
 ## Correctness and reliability
 
 | ID | Work | Status | Acceptance / reason |
