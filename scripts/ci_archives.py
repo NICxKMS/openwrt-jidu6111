@@ -13,6 +13,7 @@ import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "sources/ci/patch-archives.json"
+MAC80211_FIRMWARE = ROOT / "sources/ci/mac80211-firmware.json"
 
 
 def sha256(path):
@@ -25,7 +26,11 @@ def sha256(path):
 
 def eligible(tree, entries):
     result = {}
-    for name, digest, recipe, field in entries:
+    for entry in entries:
+        if len(entry) not in (4, 5):
+            raise ValueError("Invalid archive manifest entry")
+        name, digest, recipe, field = entry[:4]
+        recipe_hash = entry[4] if len(entry) == 5 else None
         if (not re.fullmatch(r"[A-Za-z0-9_.~+-]+", name)
                 or name in {".", ".."} or name in result
                 or not re.fullmatch(r"[a-f0-9]{64}", digest)):
@@ -34,9 +39,18 @@ def eligible(tree, entries):
         if not path.is_file():
             print(f"Native source missing: {recipe}; not caching {name}")
             continue
-        values = re.findall(r"(?m)^" + re.escape(field) + r"\s*:?=\s*([a-f0-9]{64})\s*$",
+        values = re.findall(r"(?m)^[ \t]*" + re.escape(field) + r"[ \t]*:?=[ \t]*([a-f0-9]{64})[ \t]*$",
                             path.read_text())
-        if values != [digest]:
+        # Conditional download definitions can have several hashes. Admit
+        # the reviewed archive only when the entire native recipe matches
+        # its pinned bytes, not merely because a hash occurs in the file.
+        if recipe_hash is not None:
+            if not re.fullmatch(r"[a-f0-9]{64}", recipe_hash):
+                raise ValueError("Invalid conditional archive recipe identity")
+            matches = sha256(path) == recipe_hash and values.count(digest) == 1
+        else:
+            matches = values == [digest]
+        if not matches:
             print(f"Native hash changed: {recipe}; not caching {name}")
             continue
         result[name] = digest
@@ -83,6 +97,8 @@ def main():
     args = parser.parse_args()
     try:
         entries = json.loads(MANIFEST.read_text())[args.group]
+        if args.group == "mac80211":
+            entries += json.loads(MAC80211_FIRMWARE.read_text())
         transfer(args.mode, args.tree, args.cache, args.downloads, entries)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")

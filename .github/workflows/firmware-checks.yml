@@ -268,7 +268,7 @@ jobs:
             grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config
           done
       - if: matrix.group != 'config'
-        name: Configure independent patch workspace
+        name: Configure independent native workspace
         run: /usr/bin/time -v make configure CCACHE=0
       - name: Verify pinned official host tools and cross-toolchain without Docker
         run: |
@@ -277,14 +277,14 @@ jobs:
           /usr/bin/time -v flock -n "$cache" make -C openwrt -j"$(nproc)" DL_DIR="$cache" toolchain/install
           du -sh "$cache/.jidu6111-prebuilt"
           openwrt/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc --version
-      - if: matrix.group != 'config' && inputs.bypass_cache != true
+      - if: matrix.group != 'config' && matrix.group != 'native' && inputs.bypass_cache != true
         name: Restore exact native patch source archives
         id: patch-archives
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/jidu-patch-cache
-          key: patch-archives-v1-${{ matrix.group }}-${{ hashFiles('sources/openwrt.commit', 'sources/ci/patch-archives.json') }}
-      - if: matrix.group != 'config'
+          key: patch-archives-v1-${{ matrix.group }}-${{ hashFiles('sources/openwrt.commit', 'sources/ci/patch-archives.json') }}${{ matrix.group == 'mac80211' && format('-{0}', hashFiles('sources/ci/mac80211-firmware.json')) || '' }}
+      - if: matrix.group != 'config' && matrix.group != 'native'
         name: Verify and prepare selected native patch targets
         env:
           GROUP: ${{ matrix.group }}
@@ -330,21 +330,21 @@ jobs:
           test -n "$source"
           JIDU6111_HOSTAPD_SOURCE="${source%/src/ap/ubus.c}" python3 -B -m unittest discover -s scripts/tests -p test_hostapd_csa.py -v
 
-      - if: matrix.group != 'config' && inputs.bypass_cache != true && steps.patch-archives.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      - if: matrix.group != 'config' && matrix.group != 'native' && inputs.bypass_cache != true && steps.patch-archives.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         name: Save verified patch source archives
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/jidu-patch-cache
-          key: patch-archives-v1-${{ matrix.group }}-${{ hashFiles('sources/openwrt.commit', 'sources/ci/patch-archives.json') }}
+          key: patch-archives-v1-${{ matrix.group }}-${{ hashFiles('sources/openwrt.commit', 'sources/ci/patch-archives.json') }}${{ matrix.group == 'mac80211' && format('-{0}', hashFiles('sources/ci/mac80211-firmware.json')) || '' }}
 
-      - if: matrix.group == 'config' && inputs.bypass_cache != true
+      - if: matrix.group == 'native' && inputs.bypass_cache != true
         name: Restore exact official Go archive
         id: go-archive
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/jidu-downloads/prebuilt-go/*.tar.gz
           key: native-go-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt-go.json') }}
-      - if: matrix.group == 'config'
+      - if: matrix.group == 'native'
         name: Verify default native optional feed configuration
         run: |
           snapshot="$RUNNER_TEMP/jidu-native-feed"
@@ -394,7 +394,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/jidu-downloads/.jidu6111-prebuilt/*.tar.gz
           key: prebuilt-layers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt.json') }}
-      - if: matrix.group == 'config' && inputs.bypass_cache != true && steps.go-archive.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      - if: matrix.group == 'native' && inputs.bypass_cache != true && steps.go-archive.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         name: Save exact official Go archive
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -417,10 +417,10 @@ jobs:
           [[ "$SCOPE" == success && "$TESTS" == success ]] || exit 1
           python3 -c 'import json, os
           groups = json.loads(os.environ["VERIFY_GROUPS"])
-          known = ["config", "kernel", "mac80211", "hostapd", "networking", "system"]
+          known = ["config", "native", "kernel", "mac80211", "hostapd", "networking", "system"]
           assert isinstance(groups, list)
           assert groups == [group for group in known if group in groups]
-          assert not groups or groups[0] == "config"
+          assert not groups or groups[:2] == ["config", "native"]
           assert os.environ["EXPECT_FEED"] == str(bool(groups)).lower()'
           case "$EXPECT_FEED:$FEED" in
             true:success|false:skipped) ;;

@@ -430,3 +430,72 @@ verification, and optional defconfig separately using GNU time, with
 the same verification assertions. Evaluate splitting independent
 configuration checks only after measured timing evidence; do not alter
 the firmware build identity or relax native checks merely for speed.
+
+## PR #44 merged and default-branch cache qualification
+
+PR #44 at 3d60049 passed full PR 48074201048 (269 s), host-only
+48074197095 (123 s), and configuration-only 48074203731 (206 s).
+Repository tests: 435 total, 429 passed, six prepared-source tests
+covered separately; ccache regression passed. Both review threads
+resolved. Squash merge ab7d914 has the exact tested tree.
+
+Main run 48077198728 passed all checks (680 s), with six new cache
+entries saved. Its cold mac80211 preparation took 553.39 s; hostapd
+154.47 s. The main warm manual run 48081912911 passed (339 s),
+24/24 exact cache restores with zero misses, all eight previously
+listed source archives restored, and the same exact pinned feed
+checkouts. mac80211 still spent 214.91 s in native preparation.
+Hostapd took 3.97 s, networking four targets 7.47 s combined,
+procd 3.48 s, kernel 17.82 s. Main cache entries are usable.
+
+After confirming the warm run, all old PRs 21/22/43/44 were merged,
+no active/queued/waiting/requested run existed, and each non-main
+candidate had an exact duplicate key on main. Deleted 13 explicitly
+identified historical Actions caches (2,029,291,216 bytes). Preserved
+all nine main cache IDs, totaling 856,849,842 bytes. The deletion
+plan and resulting inventory are in local logs/ci44-audit.
+No local compiler cache, firmware workspace, SDK or release artifact
+was removed.
+
+## Follow-up experiment: configuration split and missing archive
+
+The configuration profiling (materialize 0.69–0.71 s, prepare
+41.42–42.54 s, resolve 6.07–6.20 s) shows no benefit in adding
+another Vantage source cache. Native installation and metadata
+scanning dominate. The CI-only follow-up splits config and native
+optional-feed verification into independent matrix groups, keeping
+all existing native preparation/toolchain checks. Config scope
+requires both groups; full and patch scopes include both. The
+required gate rejects missing or malformed group plans. Shared
+cache writer remains config; native group owns the Go cache.
+No production build script or workspace fingerprint changes.
+Measure full PR and manual config timings before accepting the
+split; duplicated setup may offset the elapsed-time improvement.
+
+The warm main mac80211 log restored 8,346,980 bytes of backports
+source successfully but still took 214.91 s. The native
+package/kernel/mac80211/broadcom.mk also declares Download/b43
+unconditionally, even when the b43 module is not selected.
+Its default broadcom-wl-4.150.10.5.tar.bz2 (3,888,794 bytes)
+was missing from the cache manifest. The retained native download
+matches the exact upstream SHA-256. Add the secondary source
+using a conditional-recipe entry bound to the full reviewed
+broadcom.mk SHA-256 and its specific hash assignment; an unrelated
+recipe edit disables cache reuse. Both real mac80211 archives
+round-tripped locally, 12,235,774 bytes total. Only the mac80211
+cache key receives the additional manifest hash; the other four
+patch group keys remain unchanged. Do not change the upstream
+download definition or enable the unselected driver. A new cache
+population and subsequent full warm qualification are still needed.
+The missing secondary input is the strongest explanation for
+the variable warm mac80211 duration, not yet a controlled hosted
+before/after result.
+
+Monitor initial read-only audit: normal integration run 47802160006
+passed in 162 s, desktop browser 152 s (113 s browser fixtures),
+mobile 141 s (100 s fixtures), native runtime 128 s (87 s tests).
+Preview preparation 47802159765 passed in 203 s, of which 170 s
+was waiting for exact integration CI. Current monitor cache usage
+4,572,246,249 bytes across 47 entries. Do not modify the historical
+monitor branch or active redesign; audit actual successor workflow
+with its agents. MON-01/02 remain separate outstanding work.
