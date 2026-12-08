@@ -28,6 +28,7 @@ Start with the release notes for the image you installed. Documentation at the r
 | Contribute changes | [Contributor guide](../CONTRIBUTING.md) |
 | Compile firmware locally | [Building](building.md) |
 | Track build-cache improvements and qualification | [Build cache roadmap](cache-roadmap.md) |
+| CI performance audit and outstanding engineering work | [CI architecture roadmap](ci-roadmap.md) |
 | Compile additional APKs and verify package trust | [Package development](packages.md) |
 | Understand downstream patches and board support | [Patch catalog](patches.md) · [Platform provenance](../sources/jidu6111-driver-audit.md) |
 | Inspect Linux and service accounting | [Observability](observability.md) |

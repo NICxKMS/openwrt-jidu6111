@@ -79,7 +79,12 @@ config_list_foreach() {
             ('PATH=/usr/sbin:/usr/bin:/sbin:/bin', f'PATH={self.bin}:/usr/sbin:/usr/bin:/sbin:/bin'),
             ('/usr/sbin/cake-autorate-health', str(health)),
             ('[ "$(stat -c \'%u:%a\' "$STATE" 2>/dev/null)" = 0:700 ]', '[ -d "$STATE" ]'),
-            ('sleep "$interval" &', 'sleep 0.02 &'),
+            # A real sysfs trigger read returns a bracketed active option;
+            # regular files cannot emulate it. Observe one complete policy
+            # iteration at a barrier, not during another mocked file write.
+            ('sleep "$interval" &', 'sleep 60 &'),
+            # Publish only after the TERM trap can see the sleeper PID.
+            ('    sleeper=$!\n', '    sleeper=$!\n    : > "$STATE/fixture-ready"\n'),
         ):
             self.assertIn(old, text)
             text = text.replace(old, new)
@@ -93,11 +98,14 @@ config_list_foreach() {
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
             record = self.root / 'state' / 'red:status.rule'
-            for _ in range(100):
-                if record.exists():
+            for _ in range(200):
+                if (record.parent / 'fixture-ready').is_file():
+                    self.assertTrue(record.is_file(), 'policy did not publish a rule')
                     return (record.read_text().strip(),
                             (self.led / 'trigger').read_text().strip(),
                             (self.led / 'brightness').read_text().strip())
+                if proc.poll() is not None:
+                    self.fail('LED engine exited before finishing its first iteration')
                 time.sleep(0.03)
             self.fail('no LED rule applied')
         finally:
