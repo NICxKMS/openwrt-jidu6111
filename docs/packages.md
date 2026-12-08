@@ -138,6 +138,32 @@ a signed supplemental feed, not a new firmware image or an installation.
 In-place native recipe updates are not yet qualified; this command uses
 the exact retained SDK. Independent monitor release policy is unchanged.
 
+### Native asset-only updates (qualified)
+
+For changed Vantage recipes whose native Makefile contract is unchanged
+except the version/release, use the native-first dispatcher:
+
+    python3 -B scripts/update-package.py --recipe /trusted/updated-recipe \
+        --key /private/firmware.pem --output /private/new-package-feed luci-theme-vantage
+
+The exact matching current firmware buildroot is reused. A higher package
+version/release is required. Compilation and packaging use native OpenWrt
+targets and an isolated APK output directory. The original recipe, source
+seal, resolved configuration and original APK hashes must verify again
+before the separate signed update feed is exposed. No firmware images or SDK
+archives are regenerated. Other recipe/build contracts use the exact-base
+SDK, or select --sdk explicitly. An unsuccessful native attempt never
+silently falls back to another builder. An interrupted update leaves a
+durable journal; recover it explicitly with:
+
+    python3 -B scripts/update-package.py --recover
+
+Recovery refuses to overwrite unrecognized recipe edits or ignore modified
+canonical APKs. Do not remove the journal before recovering the original.
+The existing make update-package target remains SDK-based for now:
+the complete Makefile is part of the current firmware workspace identity,
+so altering that entrypoint would force an unrelated workspace rebuild.
+
 ## Maintained supplemental collection
 
 Build the entire maintained optional collection with one command:

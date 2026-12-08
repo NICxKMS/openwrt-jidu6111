@@ -1,0 +1,93 @@
+"""Native update interruption recovery must not delete unexpected edits."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SCRIPTS=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(SCRIPTS))
+spec=importlib.util.spec_from_file_location("native_update",SCRIPTS/"update-package.py")
+updater=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(updater)
+
+
+class NativeUpdateTests(unittest.TestCase):
+    def fixture(self, root):
+        workspace=root/"current"
+        tree=workspace/"source/openwrt"
+        recipe=tree/"feeds/jidu/luci-theme-vantage"
+        recipe.mkdir(parents=True)
+        (tree/"bin").mkdir()
+        (tree/"bin/canonical.apk").write_text("signed fixture")
+        (workspace/"completed-build").write_text("fixture\n")
+        (workspace/"native-input").mkdir()
+        (workspace/"native-input/go-root").write_text("/verified/go\n")
+        (recipe/"Makefile").write_text("PKG_NAME:=luci-theme-vantage\nPKG_VERSION:=1.3.1\nPKG_RELEASE:=4\n")
+        transaction=workspace/"native-update"
+        transaction.mkdir()
+        backup=transaction/"original"
+        shutil.copytree(recipe,backup)
+        before=updater.pb.recipe_tree_digest(backup)
+        (recipe/"Makefile").write_text((recipe/"Makefile").read_text().replace(":=4",":=5"))
+        record={"package":"luci-theme-vantage","build_id":"fixture","before":before,
+                "incoming":updater.pb.recipe_tree_digest(recipe),"apks":updater.apk_hashes(tree)}
+        (transaction/"transaction.json").write_text(json.dumps(record))
+        return workspace,transaction,recipe,record
+
+    def test_restore_replaces_only_matching_temporary_recipe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w,t,recipe,record=self.fixture(Path(directory))
+            with patch.object(updater,"run_native"),patch.object(updater,"verify_primary") as verify:
+                updater.restore(w,t)
+                verify.assert_called_once_with(w)
+                self.assertEqual(updater.pb.recipe_tree_digest(recipe),record["before"])
+                self.assertFalse((t/"original").exists())
+                updater.restore(w,t) # interrupted after restore is idempotent
+
+    def test_restore_missing_replacement_after_interrupted_rename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w,t,recipe,record=self.fixture(Path(directory))
+            shutil.rmtree(recipe)
+            with patch.object(updater,"run_native"),patch.object(updater,"verify_primary"):
+                updater.restore(w,t)
+            self.assertEqual(updater.pb.recipe_tree_digest(recipe),record["before"])
+
+    def test_restore_refuses_unknown_edits_and_changed_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w,t,recipe,record=self.fixture(Path(directory))
+            (recipe/"new-file").write_text("user edit")
+            with self.assertRaisesRegex(ValueError,"Unexpected recipe edits"):
+                updater.restore(w,t)
+            self.assertTrue((t/"original").is_dir())
+            self.assertTrue((recipe/"new-file").is_file())
+            (recipe/"new-file").unlink()
+            (t/"original/Makefile").write_text("changed backup")
+            with self.assertRaisesRegex(ValueError,"backup changed"):
+                updater.restore(w,t)
+            self.assertTrue(recipe.is_dir())
+
+    def test_changed_canonical_apk_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w,t,recipe,record=self.fixture(Path(directory))
+            (w/"source/openwrt/bin/canonical.apk").write_text("changed")
+            with patch.object(updater,"run_native"),patch.object(updater,"verify_primary"):
+                with self.assertRaisesRegex(ValueError,"Canonical APK output changed"):
+                    updater.restore(w,t)
+            self.assertTrue(t.is_dir())
+
+    def test_unqualified_recipe_and_historical_base_use_sdk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for name in ("adguardhome","luci-app-nicx-telemetry","luci-theme-vantage"):
+                args=SimpleNamespace(package=name)
+                self.assertFalse(updater.native_update(args,root,{"build_id":"historical"},{},root,root))
+                self.assertFalse(updater.native_update(args,root,{"build_id":"historical"},{},root,None))
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -103,3 +103,23 @@ production signing, publication, installation or merge is implied by this plan.
 - The monitor adapter still pins the older firmware public fingerprint;
   its independent release trust must be reconciled explicitly rather than
   bypassed. No monitor repository or router changes were made.
+
+
+### Native incremental package update qualification
+
+- Experimental remains the single default canonical daemon. Building
+  both AdGuard profiles in one buildroot is removed from planned work.
+- A local-only Vantage r99 fixture compiled in the sealed current tree:
+  15.76 s native targeted preparation/compile, 22.97 s end-to-end trial.
+  The exact-base solver passed, source seal and original APK hashes were
+  restored, and the synthetic package was discarded.
+- The actual scripts/update-package.py dispatcher repeated the real
+  qualification successfully, with native guarded compilation 12.0 s.
+  The journal enables interrupted-swap recovery; five focused tests pass.
+  This deliberately qualifies asset-only Vantage changes, not arbitrary
+  native dependencies or monitor recipes. The Makefile and firmware-critical
+  build inputs remain unchanged to preserve the current workspace.
+- Read-only router identification confirmed the installed WCSS-off firmware
+  is e7be6d873f06d7422dcf7b0d036ab656 and trusts the current production key.
+  Its exact archive remains retained. The monitor's older pin can now be
+  reconciled against this directly observed trust rather than bypassed.
