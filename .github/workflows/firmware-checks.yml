@@ -37,6 +37,7 @@ jobs:
       patches: ${{ steps.paths.outputs.patches }}
       prebuilt: ${{ steps.paths.outputs.prebuilt }}
       native: ${{ steps.paths.outputs.native }}
+      groups: ${{ steps.paths.outputs.groups }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -82,6 +83,11 @@ jobs:
     needs: scope
     if: needs.scope.outputs.feed == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.scope.outputs.groups) }}
     # A fresh Git fetch may start detached automatic maintenance that inherits
     # the checkout flock. Disposable CI repositories need no automatic GC.
     env:
@@ -101,6 +107,7 @@ jobs:
           df -h "$RUNNER_TEMP"
           mkdir -m 700 "$RUNNER_TEMP/jidu-source" "$RUNNER_TEMP/jidu-downloads"
           mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt" "$RUNNER_TEMP/jidu-downloads/prebuilt-go"
+          mkdir -m 700 "$RUNNER_TEMP/jidu-patch-cache" "$RUNNER_TEMP/jidu-patch-downloads"
       - if: inputs.bypass_cache != true
         name: Cache exact OpenWrt Git objects
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -174,11 +181,13 @@ jobs:
           du -h "$JIDU6111_OPENWRT_BUNDLE"
       - name: Prepare pinned feeds and index patched recipes
         run: /usr/bin/time -v make feeds
-      - name: Test prepared DHCP renewal hook
+      - if: matrix.group == 'config'
+        name: Test prepared DHCP renewal hook
         run: |
           test -f openwrt/package/network/config/netifd/files/lib/netifd/dhcp.script
           python3 -B -m unittest discover -s scripts/tests -p test_dhcp_renew.py -v
-      - name: Verify canonical GCC and radio configurations
+      - if: matrix.group == 'config'
+        name: Verify canonical GCC and radio configurations
         run: |
           /usr/bin/time -v make configure JIDU6111_CCACHE_DIR="$RUNNER_TEMP/jidu-ccache"
           grep -Fx 'CONFIG_CCACHE=y' openwrt/.config
@@ -238,21 +247,48 @@ jobs:
           for package in ca-bundle jshn jsonfilter ubus uci rpcd; do
             grep -Eq "^CONFIG_PACKAGE_${package}=[ym]$" openwrt/.config
           done
-      - if: needs.scope.outputs.prebuilt == 'true' || needs.scope.outputs.patches == 'true' || inputs.patch_apply
-        name: Verify pinned official host tools and cross-toolchain without Docker
+      - if: matrix.group != 'config'
+        name: Configure independent patch workspace
+        run: /usr/bin/time -v make configure CCACHE=0
+      - name: Verify pinned official host tools and cross-toolchain without Docker
         run: |
           cache="$RUNNER_TEMP/jidu-downloads"
           /usr/bin/time -v flock -n "$cache" python3 -B scripts/prebuilt.py openwrt "$cache" sources/prebuilt.json
           /usr/bin/time -v flock -n "$cache" make -C openwrt -j"$(nproc)" DL_DIR="$cache" toolchain/install
           du -sh "$cache/.jidu6111-prebuilt"
           openwrt/staging_dir/jidu6111-external-toolchain/bin/aarch64-openwrt-linux-musl-gcc --version
-      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
-        name: Apply kernel, procd and networking package patches
-        run: >-
-          /usr/bin/time -v make -C openwrt target/linux/prepare package/system/procd/prepare package/kernel/mac80211/prepare
-          package/network/services/hostapd/prepare package/network/utils/iw/prepare
-          package/network/utils/iwinfo/prepare package/network/services/dnsmasq/prepare package/libs/libubox/prepare
-      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+      - if: matrix.group != 'config' && inputs.bypass_cache != true
+        name: Restore exact native patch source archives
+        id: patch-archives
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-patch-cache
+          key: patch-archives-v1-${{ matrix.group }}-${{ hashFiles('sources/openwrt.commit', 'sources/ci/patch-archives.json') }}
+      - if: matrix.group != 'config'
+        name: Verify and prepare selected native patch targets
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          cache="$RUNNER_TEMP/jidu-patch-cache"
+          downloads="$RUNNER_TEMP/jidu-patch-downloads"
+          python3 -B scripts/ci_archives.py restore "$GROUP" openwrt "$cache" "$downloads"
+          case "$GROUP" in
+            kernel) targets=(target/linux);;
+            mac80211) targets=(package/kernel/mac80211);;
+            hostapd) targets=(package/network/services/hostapd);;
+            networking) targets=(package/network/services/dnsmasq package/network/utils/iw package/network/utils/iwinfo package/libs/libubox);;
+            system) targets=(package/system/procd);;
+            *) exit 1;;
+          esac
+          for target in "${targets[@]}"; do
+            echo "::group::Native prepare $target"
+            /usr/bin/time -v make -C openwrt -j"$(nproc)" DL_DIR="$downloads" "$target/prepare"
+            echo "::endgroup::"
+          done
+          python3 -B scripts/ci_archives.py save "$GROUP" openwrt "$cache" "$downloads"
+          du -sh "$cache" "$downloads"
+      - if: matrix.group == 'networking'
         name: Test prepared dnsmasq lease parser
         run: |
           source=$(find openwrt/build_dir -path '*/dnsmasq-*/src/ubus.c' -print)
@@ -261,26 +297,34 @@ jobs:
           libubox=$(find openwrt/build_dir -path '*/libubox-*/blobmsg.c' -print)
           test -f "$libubox" || { echo "Expected exactly one prepared libubox source"; exit 1; }
           JIDU6111_DNSMASQ_SOURCE="${source%/src/ubus.c}" JIDU6111_LIBUBOX_SOURCE="${libubox%/blobmsg.c}" python3 -B -m unittest discover -s scripts/tests -p test_dnsmasq_lease_reply.py -v
-      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+      - if: matrix.group == 'mac80211'
         name: Test prepared ath11k CE crash guard
         run: |
           source=$(find openwrt/build_dir -path '*/backports-*/drivers/net/wireless/ath/ath11k/ce.c' -print -quit)
           test -n "$source"
           JIDU6111_ATH11K_SOURCE="${source%/drivers/net/wireless/ath/ath11k/ce.c}" python3 -B -m unittest discover -s scripts/tests -p test_ath11k_ce_recovery.py -v
-      - if: inputs.patch_apply || needs.scope.outputs.patches == 'true'
+      - if: matrix.group == 'hostapd'
         name: Test prepared hostapd channel-switch validation
         run: |
           source=$(find openwrt/build_dir -path '*/hostapd-*/src/ap/ubus.c' -print -quit)
           test -n "$source"
           JIDU6111_HOSTAPD_SOURCE="${source%/src/ap/ubus.c}" python3 -B -m unittest discover -s scripts/tests -p test_hostapd_csa.py -v
 
-      - if: inputs.bypass_cache != true
+      - if: matrix.group != 'config' && inputs.bypass_cache != true && steps.patch-archives.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        name: Save verified patch source archives
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-patch-cache
+          key: patch-archives-v1-${{ matrix.group }}-${{ hashFiles('sources/openwrt.commit', 'sources/ci/patch-archives.json') }}
+
+      - if: matrix.group == 'config' && inputs.bypass_cache != true
         name: Cache exact official Go archive
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/jidu-downloads/prebuilt-go/*.tar.gz
           key: native-go-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt-go.json') }}
-      - name: Verify default native optional feed configuration
+      - if: matrix.group == 'config'
+        name: Verify default native optional feed configuration
         run: |
           snapshot="$RUNNER_TEMP/jidu-native-feed"
           frozen="$RUNNER_TEMP/jidu-native-frozen"
@@ -307,9 +351,17 @@ jobs:
       TESTS: ${{ needs.repository-tests.result }}
       FEED: ${{ needs.verify-feed.result }}
       EXPECT_FEED: ${{ needs.scope.outputs.feed }}
+      GROUPS: ${{ needs.scope.outputs.groups }}
     steps:
       - run: |
           [[ "$SCOPE" == success && "$TESTS" == success ]] || exit 1
+          python3 -c 'import json, os
+          groups = json.loads(os.environ["GROUPS"])
+          known = ["config", "kernel", "mac80211", "hostapd", "networking", "system"]
+          assert isinstance(groups, list)
+          assert groups == [group for group in known if group in groups]
+          assert not groups or groups[0] == "config"
+          assert os.environ["EXPECT_FEED"] == str(bool(groups)).lower()'
           case "$EXPECT_FEED:$FEED" in
             true:success|false:skipped) ;;
             *) exit 1 ;;
