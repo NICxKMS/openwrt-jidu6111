@@ -1,6 +1,6 @@
 # Observability parser samples
 
-Read-only captures from a JIDU6111 running Linux 6.18.60. The interface guides describe the pinned 6.18.65 source. These samples are parser fixtures, not performance benchmarks or expected counter values. Station addresses are replaced with locally administered placeholders, and only selected nonidentifying station fields are retained. Trailing alignment spaces are removed. No SSIDs, IP addresses or credentials are included.
+Read-only captures from a JIDU6111 running Linux 6.18.60. The interface guides describe the pinned 6.18.66 source. These samples are parser fixtures, not performance benchmarks or expected counter values. Station addresses are replaced with locally administered placeholders, and only selected nonidentifying station fields are retained. Trailing alignment spaces are removed. No SSIDs, IP addresses or credentials are included.
 
 - ppe.txt and edma.txt concatenate separately read files with explicit delimiter headers; those headers are not emitted by the driver.
 - ethtool-wan.txt preserves duplicate names and ordering (first EDMA, then MAC).
