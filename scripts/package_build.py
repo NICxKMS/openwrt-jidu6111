@@ -52,7 +52,10 @@ def configure(metadata, openwrt):
     document = json.loads(metadata.read_text())
     identity(document)
     info = safe_file(metadata.parent, document["build"]["buildinfo"])
-    config = json.loads(info.read_text())["resolved_config"]
+    saved = json.loads(info.read_text())
+    if saved.get("native_feed"):
+        raise ValueError("Native-feed firmware requires its exact retained SDK; historical reconstruction is not yet supported")
+    config = saved["resolved_config"]
     if sha256(config.encode()).hexdigest() != document["build"]["config_sha256"]:
         raise ValueError("Saved OpenWrt configuration fingerprint differs from the release")
     config = config.replace("${OPENWRT_DIR}", str(openwrt))
@@ -134,6 +137,13 @@ def capture_luci_versions(openwrt, output, *, workers=4):
                 if not path.is_file() or path.is_symlink() or not LUCI_INCLUDE.search(path.read_text(errors="replace")):
                     continue
                 paths_to_probe.append(path)
+        # The managed downstream feed is materialized rather than cloned.
+        # Native LuCI helpers still calculate version variables for its recipes.
+        local = openwrt / "feeds/jidu"
+        if local.is_dir() and local not in roots:
+            recipe_tree_digest(local)
+            paths_to_probe.extend(path for path in sorted(local.rglob("Makefile"))
+                                  if LUCI_INCLUDE.search(path.read_text(errors="replace")))
 
         def probe_version(path):
             native = command("make", "-s", "--no-print-directory", "-C", path.parent,
@@ -258,6 +268,48 @@ def restore_external_toolchain(source, recipes):
         raise ValueError("Archived external compiler is not usable")
 
 
+def restore_go_defaults(source):
+    """Do not inherit a firmware host's absolute external bootstrap path."""
+    config = source / "Config-build.in"
+    text = config.read_text()
+    external = re.compile(r'(?m)^(config GOLANG_EXTERNAL_BOOTSTRAP_ROOT\n\s*string\n\s*default )"([^"\n]*)"$')
+    match = external.search(text)
+    if not match or not match[2]:
+        return
+    bootstrap = re.compile(r'(?m)^(config GOLANG_BUILD_BOOTSTRAP\n\s*bool\n\s*default )n$')
+    if len(external.findall(text)) != 1 or len(bootstrap.findall(text)) != 1:
+        raise ValueError("Unexpected archived external Go bootstrap configuration")
+    text = external.sub(r'\g<1>""', text)
+    config.write_text(bootstrap.sub(r'\g<1>y', text))
+
+
+def archive_feed_paths(openwrt, scratch):
+    """Archive physical feed contents, never an external src-link pointer."""
+    paths, copied = [], []
+    for line in (openwrt / "feeds.conf").read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        kind, name, location = line.split()
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name) or name in paths or name in copied:
+            raise ValueError("Invalid or duplicate SDK feed name")
+        feed = openwrt / "feeds" / name
+        if not feed.is_dir():
+            raise ValueError(f"Missing SDK feed {name}")
+        if feed.is_symlink():
+            if name != "jidu" or kind != "src-link" or feed.resolve() != Path(location).resolve(strict=True):
+                raise ValueError(f"Unexpected linked SDK feed {name}")
+            before = recipe_tree_digest(feed)
+            dest = scratch / "feeds" / name
+            shutil.copytree(feed, dest)
+            if recipe_tree_digest(dest) != before or recipe_tree_digest(feed) != before:
+                raise ValueError("Downstream feed changed during SDK archive")
+            copied.append(name)
+        else:
+            paths.append(name)
+    return [*(f"feeds/{name}" for name in paths),
+            *(["-C", scratch, *(f"feeds/{name}" for name in copied)] if copied else [])]
+
+
 def archive_locked(openwrt, expected, root):
     # All archive writers serialize on the directory inode. Reap only staging
     # from interrupted operations that this builder explicitly marked.
@@ -283,8 +335,7 @@ def archive_locked(openwrt, expected, root):
             shutil.move(sdk, staging / "sdk.tar.zst")
             kernel_dir, = openwrt.glob("build_dir/target-*/linux-qualcommbe_ipq95xx/linux-*/.vermagic")
             builtin = kernel_dir.with_name("modules.builtin.modinfo").relative_to(openwrt)
-            feeds = [f"feeds/{line.split()[1]}" for line in (openwrt / "feeds.conf").read_text().splitlines()
-                     if line.strip() and not line.lstrip().startswith("#")]
+            feeds = archive_feed_paths(openwrt, Path(scratch))
             capture_luci_versions(openwrt, Path(scratch) / LUCI_VERSION_RECORD)
             external = external_toolchain_archive(openwrt, Path(scratch))
             subprocess.run(["tar", "-C", openwrt, "--exclude=.git", "--exclude=package/feeds",
@@ -949,7 +1000,7 @@ def prebuilt_go_recipe(recipes, provenance, *, warm):
     needle = "include ../golang-version.mk\n"
     addition = PREBUILT_GO_RECIPE_ADDITION
     original = recipe.read_text()
-    if warm:
+    if warm or addition in original:
         if original.count(addition) != 1 or sha256(original.replace(addition, "").encode()).hexdigest() != pin["recipe"]:
             raise ValueError("Cached prebuilt Go recipe changed")
     else:
@@ -1267,6 +1318,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                             "-C", directory, *options], check=True)
         restore_luci_versions(recipes)
         restore_external_toolchain(source, recipes)
+        restore_go_defaults(source)
         if shared or getattr(args, "exact_base", False):
             normalize_sdk_origins(source)
         # The native SDK ships modules.builtin but the virtual kernel recipe also reads modinfo.

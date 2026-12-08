@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' 'Usage: scripts/build-firmware.sh --commit FULL_SHA --output NEW_DIR --signing-key FILE' \
-        '       [--jobs N] [--verbosity w|s] [--ccache 0|1] (default 1; historical SDK reconstruction defaults to 0)' \
+        '       [--jobs N] [--verbosity w|s] [--ccache 0|1] [--native-feed SNAPSHOT]' \
         'JIDU6111_BUILD_ROOT controls the persistent workspace. Choose an output on the same disk.' \
         'Use CLEAN=1 for an independent build. Failed persistent builds can be resumed with the same inputs.'
 }
@@ -15,11 +15,11 @@ PATH=$(printf '%s' "$PATH" | command -p awk -v RS=: '/^\// && !/[[:space:]]/ { p
 export PATH
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-commit= output= key= jobs=8 package_metadata= verbosity=w ccache=
+commit= output= key= jobs=8 package_metadata= verbosity=w ccache= native_feed=
 while (( $# )); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
-        --commit|--output|--signing-key|--jobs|--package-metadata|--verbosity|--ccache)
+        --commit|--output|--signing-key|--jobs|--package-metadata|--verbosity|--ccache|--native-feed)
             (( $# >= 2 )) || fail "Missing value for $1"
             case "$1" in
                 --commit) commit=$2 ;;
@@ -29,6 +29,7 @@ while (( $# )); do
                 --verbosity) verbosity=$2 ;;
                 --ccache) [[ $2 == 0 || $2 == 1 ]] || fail 'Release ccache must be 0 or 1.'; ccache=$2 ;;
                 --package-metadata) package_metadata=$(realpath -e -- "$2") ;;
+                --native-feed) native_feed=$(realpath -e -- "$2") ;;
             esac
             shift 2 ;;
         *) fail "Unknown build argument: $1" ;;
@@ -43,6 +44,10 @@ if [[ -z $ccache ]]; then
 fi
 [[ $ccache == 0 || $ccache == 1 ]] || fail 'Release ccache must be 0 or 1.'
 [[ -z $package_metadata || $ccache == 0 ]] || fail 'Historical SDK reconstruction must use its original configuration.'
+unset JIDU6111_NATIVE_FEED JIDU6111_PREBUILT_GO_ROOT
+if [[ -n $native_feed && -n $package_metadata ]]; then
+    fail 'Historical SDK reconstruction requires its exact retained native SDK.'
+fi
 export V="$verbosity"
 [[ ! -e $output && ! -L $output ]] || fail "Output already exists: $output"
 output_parent=$(realpath -e -- "$(dirname -- "$output")")
@@ -84,10 +89,24 @@ umask 022
 for program in gcc ld make; do
     command -v "$program" >/dev/null || fail "Missing build dependency: $program"
 done
+native_identity=
+if [[ -n $native_feed ]]; then
+    case "$native_feed/" in "$scratch/"*) fail 'Native feed snapshot must stay outside the build root.' ;; esac
+    [[ $native_feed =~ ^/[A-Za-z0-9_./+-]+$ ]] || fail 'Use a simple native feed snapshot path.'
+    [[ $commit == "$(git -C "$project" rev-parse HEAD)" ]] || fail 'Native feed mode requires the current reviewed launcher revision.'
+    [[ -z $(git -C "$project" status --porcelain --untracked-files=all) ]] || fail 'Commit native build integration before qualification.'
+    native_identity=$(python3 -B "$project/scripts/native_firmware.py" identity "$native_feed")
+fi
 build_inputs=$(
     printf '%s\n' "$fingerprint" "$(uname -sm)" "$(getconf GNU_LIBC_VERSION)"
     git -C "$project" ls-tree "$commit" -- Makefile sources/feeds.conf sources/feeds scripts/bootstrap-source.sh scripts/source_transition.py scripts/prepare-feeds.sh scripts/configure.sh scripts/prebuilt.py sources/prebuilt.json .gitignore .gitattributes
     if [[ -n $package_metadata ]]; then sha256sum < "$package_metadata"; fi
+    if [[ -n $native_feed ]]; then
+        printf '%s\n' "$native_identity"
+        for input in scripts/native_firmware.py scripts/package_build.py scripts/prebuilt_go.py sources/prebuilt-go.json; do
+            sha256sum < "$project/$input"
+        done
+    fi
     sha256sum /etc/os-release
     for program in gcc ld make; do "$program" --version; done
     # Packaging, dashboard, promotion and publication tooling do not change
@@ -145,6 +164,7 @@ if [[ -f $workspace/inputs ]]; then
         fail "Build source, tooling, host or key changed. Preview cleanup with PRIMARY=1, or use CLEAN=1."
     if [[ $(<"$workspace/inputs") != "$identity" || -e $workspace/config-refresh.json ]]; then
         [[ $disposable == 0 ]] || fail 'Unexpected disposable workspace configuration change.'
+        [[ -z $native_feed ]] || fail 'Native feed source/configuration transitions require separate qualification. Use an independent workspace.'
         refresh=1
     fi
 elif [[ -n $(find "$workspace" -mindepth 1 -maxdepth 1 ! -name .jidu6111-owned ! -name .jidu6111-transient ! -name inputs.tmp ! -name base-inputs ! -name base-inputs.tmp -print -quit) ]]; then
@@ -263,9 +283,20 @@ openwrt="$source/openwrt"
 "${guard[@]}" make -C "$source" source
 if [[ ! -f $workspace/prepared ]]; then
     "${guard[@]}" make -C "$source" feeds
+    if [[ -n $native_feed ]]; then
+        export JIDU6111_NATIVE_FEED="$workspace/native-input"
+        "${guard[@]}" python3 -B "$project/scripts/native_firmware.py" prepare \
+            "$openwrt" "$native_feed" "$JIDU6111_NATIVE_FEED" "$downloads" --expected "$native_identity"
+        export JIDU6111_PREBUILT_GO_ROOT="$(<"$JIDU6111_NATIVE_FEED/go-root")"
+    fi
     prepared=$(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt")
     printf '%s\n' "$prepared" > "$workspace/prepared.tmp"
     mv -T -- "$workspace/prepared.tmp" "$workspace/prepared"
+elif [[ -n $native_feed ]]; then
+    export JIDU6111_NATIVE_FEED="$workspace/native-input"
+    "${guard[@]}" python3 -B "$project/scripts/native_firmware.py" prepare \
+        "$openwrt" "$native_feed" "$JIDU6111_NATIVE_FEED" "$downloads" --expected "$native_identity" --warm
+    export JIDU6111_PREBUILT_GO_ROOT="$(<"$JIDU6111_NATIVE_FEED/go-root")"
 fi
 bash "$source/scripts/prepare-feeds.sh" --check
 [[ $(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt") == "$(<"$workspace/prepared")" ]] ||
@@ -320,6 +351,9 @@ else
         python3 -B "$project/scripts/package_build.py" configure "$package_metadata" "$openwrt"
     else
         "${guard[@]}" make -C "$source" configure BUILD_RADIO=both CCACHE=0 OPTIONAL_PACKAGES=1
+        if [[ -n $native_feed ]]; then
+            "${guard[@]}" python3 -B "$project/scripts/native_firmware.py" configure "$openwrt" "$JIDU6111_PREBUILT_GO_ROOT"
+        fi
     fi
     sha256sum < "$openwrt/.config" | cut -d' ' -f1 > "$workspace/config.sha256.tmp"
     mv -T -- "$workspace/config.sha256.tmp" "$workspace/config.sha256"
@@ -342,6 +376,9 @@ else
 if grep -Eq '^CONFIG_(CCACHE|BUILD_LOG)=y$' "$openwrt/.config"; then
     fail 'The selected source enables a compiler cache or per-package log files.'
 fi
+if [[ -n $native_feed ]]; then
+    "${guard[@]}" make -C "$openwrt" -j"$jobs" V="$verbosity" GO_BUILD_CACHE_DIR="$go_cache" download
+fi
 if [[ $ccache == 1 ]]; then
     for variable in ${!CCACHE_@}; do unset "$variable"; done
 fi
@@ -354,6 +391,10 @@ fi
 export CCACHE_DISABLE=1
 [[ $(sha256sum < "$openwrt/.config" | cut -d' ' -f1) == "$(<"$workspace/config.sha256")" ]] ||
     fail 'OpenWrt changed the resolved configuration during the build.'
+if [[ -n $native_feed ]]; then
+    [[ $(bash "$project/scripts/prepare-feeds.sh" --snapshot "$openwrt") == "$(<"$workspace/prepared")" ]] ||
+        fail 'Native feed or prepared source changed during compilation.'
+fi
 
 shopt -s nullglob
 if grep -Fqx CONFIG_EXTERNAL_TOOLCHAIN=y "$openwrt/.config"; then

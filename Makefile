@@ -178,14 +178,16 @@ export JIDU_OP_COMMIT := $(COMMIT)
 export JIDU_OP_TAG := $(TAG)
 export JIDU_OP_OUTPUT := $(OUTPUT)
 export JIDU_OP_SIGNING_KEY := $(SIGNING_KEY)
+export JIDU_OP_NATIVE_FEED := $(NATIVE_FEED)
 export JIDU_OP_ROUTER := $(ROUTER)
 export JIDU_OP_DEV := $(DEV)
 export JIDU_OP_EVIDENCE := $(EVIDENCE)
 export JIDU_OP_NOTES := $(NOTES)
 
 build-firmware:
-	@bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
-	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)"
+	@set --; if [ -n "$$JIDU_OP_NATIVE_FEED" ]; then set -- --native-feed "$$JIDU_OP_NATIVE_FEED"; fi; \
+	  bash scripts/build-firmware.sh --commit "$$JIDU_OP_COMMIT" --output "$$JIDU_OP_OUTPUT" \
+	    --signing-key "$$JIDU_OP_SIGNING_KEY" --jobs "$(JOBS)" --verbosity "$(V)" --ccache "$(RELEASE_CCACHE)" "$$@"
 
 .PHONY: install-packages
 ADGUARD_PROFILE ?= auto

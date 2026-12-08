@@ -95,6 +95,38 @@ make storage-report
 
 The build-space guard checks free space and available inodes during compilation, including the actual configured local compiler-cache filesystem. `make storage-report` also warns below 20 GiB of available build-filesystem space; this is advisory only. Corrupt, account-owned regular official-layer cache entries are reacquired once per invocation and replaced only after matching the pinned size and SHA-256. Unexpected cache entry types or ownership are refused. Its default reserve is 1536 MiB; set `JIDU6111_RESERVE_MIB` to a value from 256 through 16384 to override it. A reserve violation terminates the guarded build. SDK archive creation uses zstd level 8 with two compression threads. Exact LuCI recipe-version capture uses up to four independent native Make probes after compilation, preserving the same deterministic metadata and limiting additional host CPU use. The log timestamps describe when output arrives; parallel tasks overlap.
 
+## Native optional feed (qualification mode)
+
+The combined native buildroot was qualified with 269 APK package names
+and the same 199 installed packages, kernel configuration and ABI as the
+256-package baseline. For the new managed launcher, prepare a frozen feed
+snapshot first, then select it explicitly:
+
+    python3 -B scripts/build-supplements.py --prepare-feed-only --output /private/native-feed
+    make build-firmware COMMIT=FULL_SHA SIGNING_KEY=/private/key.pem \
+        OUTPUT=/private/new-firmware NATIVE_FEED=/private/native-feed
+
+Use the current committed launcher revision. For qualification, set
+JIDU6111_BUILD_ROOT to a new private workspace and use a test-only key;
+the existing shared downloads and ccache remain available. The frozen
+snapshot stays outside the build root and is copied using native src-cpy.
+The launcher checks recipe identity, preserves all existing module and
+installed selections, uses verified prebuilt Go, runs native download, and
+records the downstream recipe and compiler provenance in build information.
+
+Retain the exact SDK archive: it contains physical downstream recipes and
+frozen LuCI version metadata. Its restored native Go configuration does not
+inherit an obsolete build-host path. Reconstructing a missing native-feed
+SDK from release metadata alone is not supported yet. Existing firmware
+release mode remains available without NATIVE_FEED; changing launcher
+inputs or the frozen native feed requires an independently qualified
+workspace rather than rewriting the old compatibility seal.
+
+The optimized AdGuard engine is the native canonical optional package.
+The experimental engine remains a separate supplemental build. Native
+feed selection is opt-in until the managed launcher and its SDK update
+workflow have passed qualification.
+
 ## Incremental compilation
 
 Use native Make stamps and the persistent compiler cache instead of deleting generated objects on every run.

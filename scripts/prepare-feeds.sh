@@ -23,6 +23,11 @@ if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
                 tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
         done
         sha256sum feeds.conf
+        if [[ -e feeds/jidu || -L feeds/jidu ]]; then
+            [[ -d feeds/jidu && ! -L feeds/jidu ]] || exit 1
+            [[ -z $(find feeds/jidu ! -type f ! -type d -print -quit) ]] || exit 1
+            tar --sort=name --mtime=@0 --owner=0 --group=0 -cf - feeds/jidu
+        fi
         unexpected=$(find package/feeds ! -type d ! -type l -print -quit)
         [[ -z $unexpected ]] || { echo "Unexpected local recipe in generated feed link tree: $unexpected" >&2; exit 1; }
         find package/feeds -type l -printf '%P %l\n' | LC_ALL=C sort
@@ -66,10 +71,16 @@ if [[ -z $check_only && $(umask) != 0022 ]]; then
     exit 1
 fi
 if [[ -e feeds.conf || -L feeds.conf ]]; then
-    cmp -s ../sources/feeds.conf feeds.conf || {
-        echo 'openwrt/feeds.conf differs from sources/feeds.conf. Preserve your changes and move it aside before preparing pinned feeds.' >&2
-        exit 1
-    }
+    if [[ $check_only == --check && -n ${JIDU6111_NATIVE_FEED:-} ]]; then
+        { printf 'src-cpy jidu %s/feed\n' "$JIDU6111_NATIVE_FEED"; cat ../sources/feeds.conf; } |
+            cmp -s - feeds.conf || { echo 'Native feed configuration differs from its frozen snapshot.' >&2; exit 1; }
+        [[ -d feeds/jidu && ! -L feeds/jidu ]] || exit 1
+    else
+        cmp -s ../sources/feeds.conf feeds.conf || {
+            echo 'openwrt/feeds.conf differs from sources/feeds.conf. Preserve your changes and move it aside before preparing pinned feeds.' >&2
+            exit 1
+        }
+    fi
 else
     if [[ $check_only ]]; then
         echo 'Run make feeds to prepare pinned feeds.' >&2
@@ -120,7 +131,7 @@ while read -r kind name location; do
         echo "Feed $name differs from its pin. Preserve local edits and move $checkout aside." >&2
         exit 1
     fi
-done < feeds.conf
+done < ../sources/feeds.conf
 # Acquire exact missing Git pins independently. OpenWrt's update command
 # clones the default branch and indexes the unpatched feed before we can
 # apply overlays. Only index once, after every checkout and patch is ready.

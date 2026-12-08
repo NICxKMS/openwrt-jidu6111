@@ -448,7 +448,14 @@ def collect(args):
     buildinfo = 'jidu6111-buildinfo.json'
     tool_versions = dict(args.tool_version or [])
 
+    native_inputs = args.openwrt.parent.parent / 'native-input/native-inputs.json'
+    native_metadata = ({'native_feed': json.loads(native_inputs.read_text())}
+                       if native_inputs.is_file() else {})
+
     def portable(text):
+        if native_metadata:
+            go = (native_inputs.parent / 'go-root').read_text().strip()
+            text = text.replace(str(native_inputs.parent), '${NATIVE_INPUT}').replace(go, '${GO_ROOT}')
         return (text.replace(f'file://{args.openwrt.parent}', 'https://github.com/NICxKMS/openwrt-jidu6111.git')
                 .replace(str(args.openwrt), '${OPENWRT_DIR}'))
 
@@ -470,6 +477,7 @@ def collect(args):
                      '--', 'config', 'sources', text=True).splitlines()
     input_hashes = {name: sha256(source / name) for name in inputs}
     output_json(args.output / buildinfo, {
+        **native_metadata,
         'source_commit': args.commit,
         'openwrt_commit': command('git', '-C', args.openwrt, 'rev-parse', 'HEAD', text=True).strip(),
         'feed_revisions': {path.name: command('git', '-C', path, 'rev-parse', 'HEAD', text=True).strip()
