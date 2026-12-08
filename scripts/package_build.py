@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
-from hashlib import sha256
+from hashlib import sha256, file_digest
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tarfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from release_feed import extract_feed
@@ -813,6 +814,130 @@ def external_go_bootstrap(path):
             "tree_sha256": sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()}
 
 
+# Exact official host archive and reviewed native recipe revision. Do not
+# silently substitute a newer Go release or bypass an unknown patched recipe.
+PREBUILT_GO = {
+    "version": "go1.27.4",
+    "archive": "go1.27.4.linux-amd64.tar.gz",
+    "size": 70680823,
+    "sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+    "recipe": "108138308e7c8d39729b3802a1c7697b19fa061d9376b8f7937e49f71b7288e1",
+    "version_mk": "b82ae1137f9970faea9545b41d1d1134498f628b0af87c8eb49b27d5f107d7b1",
+    "bootstrap_recipe": "150aa8d4b5e6747af57a1e651d31353ef7514389c0ff5c267cef52db5e229ddd",
+}
+
+
+def prepare_prebuilt_go(cache):
+    """Acquire the verified official host distribution under the download lock."""
+    if (os.uname().sysname, os.uname().machine) != ("Linux", "x86_64"):
+        raise ValueError("Prebuilt Go requires a Linux x86-64 build host")
+    pin = PREBUILT_GO
+    folder = cache / "prebuilt-go"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+        raise ValueError("Use a private owned Go toolchain cache")
+    archive = folder / pin["archive"]
+    def valid(path):
+        return (path.is_file() and not path.is_symlink()
+                and path.stat().st_uid == os.getuid()
+                and path.stat().st_size == pin["size"] and digest(path) == pin["sha256"])
+    if archive.is_symlink() or (archive.exists() and not archive.is_file()):
+        raise ValueError("Unexpected Go archive cache entry")
+    if not valid(archive):
+        with tempfile.TemporaryDirectory(prefix=".go-download-", dir=folder) as tmp:
+            candidate = Path(tmp) / pin["archive"]
+            subprocess.run(["curl", "--fail", "--location", "--retry", "3",
+                            "--connect-timeout", "15", "--output", candidate,
+                            "https://go.dev/dl/" + pin["archive"]], check=True)
+            if not valid(candidate):
+                raise ValueError("Official Go archive checksum or size mismatch")
+            candidate.replace(archive)
+    root = folder / pin["version"]
+    # Compare each cached file against the pinned archive before executing Go.
+    # Only normal files and directories are supported for this distribution.
+    def verify_tree(tree):
+        if tree.is_symlink() or not tree.is_dir() or tree.stat().st_uid != os.getuid():
+            raise ValueError("Unexpected Go distribution directory")
+        files = set()
+        dirs = {Path(".")}
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar:
+                path = Path(member.name)
+                if path.is_absolute() or not path.parts or path.parts[0] != "go" or ".." in path.parts:
+                    raise ValueError("Unexpected path in official Go archive")
+                rel = Path(*path.parts[1:])
+                target = tree / rel
+                if target.is_symlink():
+                    raise ValueError("Unexpected link in Go distribution")
+                dirs.update(rel.parents)
+                if member.isdir():
+                    dirs.add(rel)
+                    if not target.is_dir():
+                        raise ValueError("Missing Go distribution directory")
+                elif member.isfile():
+                    if rel in files or not target.is_file() or target.stat().st_size != member.size:
+                        raise ValueError("Unexpected Go distribution file")
+                    with tar.extractfile(member) as stream:
+                        if digest(target) != file_digest(stream, "sha256").hexdigest():
+                            raise ValueError("Go distribution content mismatch")
+                    if target.stat().st_mode & 0o777 != member.mode & 0o777:
+                        raise ValueError("Go distribution mode mismatch")
+                    files.add(rel)
+                else:
+                    raise ValueError("Unsupported Go archive member")
+        for entry in tree.rglob("*"):
+            rel = entry.relative_to(tree)
+            if entry.is_symlink() or (entry.is_dir() and rel not in dirs) or (not entry.is_dir() and rel not in files):
+                raise ValueError("Unexpected Go distribution entry")
+    if not root.exists():
+        with tempfile.TemporaryDirectory(prefix=".go-extract-", dir=folder) as tmp:
+            with tarfile.open(archive, "r:gz") as tar:
+                tar.extractall(tmp, filter="data")
+            candidate = Path(tmp) / "go"
+            verify_tree(candidate)
+            candidate.rename(root)
+    else:
+        verify_tree(root)
+    provenance = external_go_bootstrap(root)
+    if provenance["version"] != "go version " + pin["version"] + " linux/amd64":
+        raise ValueError("Official Go binary version mismatch")
+    return provenance | {"mode": "official-prebuilt-final", "archive_sha256": pin["sha256"],
+                         "recipe_sha256": pin["recipe"], "version_mk_sha256": pin["version_mk"],
+                         "bootstrap_recipe_sha256": pin["bootstrap_recipe"],
+                         "integration_sha256": digest(Path(__file__))}
+
+
+def prebuilt_go_recipe(recipes, provenance, *, warm):
+    """Keep native preparation/installation, importing only the reviewed host Go."""
+    root = recipes / "feeds/packages/lang/golang"
+    pin = PREBUILT_GO
+    recipe = root / "golang1.27/Makefile"
+    bootstrap = root / "golang-bootstrap/Makefile"
+    version = root / "golang-version.mk"
+    if (digest(version) != pin["version_mk"] or digest(bootstrap) != pin["bootstrap_recipe"]
+            or any((root / name / "patches").exists() for name in ("golang1.27", "golang-bootstrap"))):
+        raise ValueError("Prebuilt Go is not qualified for these native recipes")
+    needle = "include ../golang-version.mk\n"
+    addition = """
+# JIDU6111: verified official host distribution, native installation retained.
+ifneq ($(JIDU6111_PREBUILT_GO_ROOT),)
+$(eval $(call GoCompiler/AddProfile,$(HOST_GO_PROFILE_ID),$(JIDU6111_PREBUILT_GO_ROOT),$(HOST_GO_PREFIX),$(HOST_GO_VERSION_ID),$(GO_HOST_OS_ARCH)))
+define Host/Compile
+\t$(JIDU6111_PREBUILT_GO_ROOT)/bin/go version
+\t@echo "Using verified official prebuilt Go 1.27.4 (no host compiler bootstrap)"
+endef
+endif
+"""
+    original = recipe.read_text()
+    if warm:
+        if original.count(addition) != 1 or sha256(original.replace(addition, "").encode()).hexdigest() != pin["recipe"]:
+            raise ValueError("Cached prebuilt Go recipe changed")
+    else:
+        if digest(recipe) != pin["recipe"] or original.count(needle) != 1:
+            raise ValueError("Prebuilt Go native install contract changed")
+        recipe.write_text(original.replace(needle, needle + addition))
+
+
 @contextmanager
 def locked_downloads(cache):
     fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
@@ -841,6 +966,9 @@ def compile_package(args):
     if len({v.output for v in variants}) != len(variants):
         raise ValueError("Profile outputs must be distinct")
     bootstrap = external_go_bootstrap(getattr(args, "go_bootstrap", None) or os.environ.get("JIDU6111_GO_BOOTSTRAP"))
+    use_prebuilt = getattr(args, "prebuilt_go", False) or os.environ.get("JIDU6111_PREBUILT_GO") == "1"
+    if use_prebuilt and bootstrap:
+        raise ValueError("Choose either prebuilt final Go or external bootstrap")
     for variant in variants:
         variant.bootstrap_provenance = bootstrap
     key = args.key.resolve(strict=True)
@@ -912,6 +1040,11 @@ def compile_package(args):
                 raise ValueError("The release radio profiles have different package inventories")
             if getattr(args, "exact_base", False) and args.package in installed["dual-band"]:
                 raise ValueError("Exact-base qualification cannot replace an installed base package")
+            if use_prebuilt:
+                with locked_downloads(cache):
+                    bootstrap = prepare_prebuilt_go(cache)
+                for variant in variants:
+                    variant.bootstrap_provenance = bootstrap
             fingerprint, directory = native_cache_group(args, expected, bootstrap, cache)
             # Ordinary matching supplemental builds and isolated test builds
             # share native objects. Base-package upgrades remain disposable.
@@ -1051,6 +1184,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         reset_signed_outputs(source, public)
 
     env = native_environment()
+    env.pop("JIDU6111_PREBUILT_GO_ROOT", None)
 
     def run(*arguments):
         subprocess.run(arguments, cwd=source, env=env, umask=0o022, check=True,
@@ -1061,6 +1195,12 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         run("./scripts/feeds", "install", "-a")
         run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
 
+    prebuilt = (args.bootstrap_provenance or {}).get("mode") == "official-prebuilt-final"
+    if prebuilt:
+        if any(name.startswith("golang") for variant in variants for name in recipe_overrides(variant.package, variant.recipe, variant.dependency_recipe)):
+            raise ValueError("Prebuilt Go cannot be combined with external Go compiler recipes")
+        prebuilt_go_recipe(recipes, args.bootstrap_provenance, warm=warm)
+        env["JIDU6111_PREBUILT_GO_ROOT"] = args.bootstrap_provenance["root"]
     if not warm:
         prepare_feeds()
     # Go already checks action content, compiler and flags. The exact SDK
@@ -1190,8 +1330,10 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                 raise ValueError("Native build did not produce the selected engine profile")
         if variant.recipe_provenance != {name: recipe_provenance(path) for name, path in sorted(external_recipes.items())}:
             raise ValueError("Recipe provenance changed during SDK compilation")
-        if variant.bootstrap_provenance and external_go_bootstrap(Path(variant.bootstrap_provenance["root"])) != variant.bootstrap_provenance:
-            raise ValueError("External Go bootstrap changed during compilation")
+        if variant.bootstrap_provenance:
+            observed = external_go_bootstrap(Path(variant.bootstrap_provenance["root"]))
+            if any(variant.bootstrap_provenance.get(k) != v for k, v in observed.items()):
+                raise ValueError("External Go toolchain changed during compilation")
         result_staging = staging / f"profile-{i}"
         result_staging.mkdir()
         variant.verified_version = build_feed(variant, source, result_staging, tag, expected, feed, key, public, files,
@@ -1631,6 +1773,7 @@ def main():
     build.add_argument("--recipe")
     build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
                        help="Additional trusted recipe for a dependency; repeat as needed")
+    build.add_argument("--prebuilt-go", action="store_true", help="Opt in to verified official final host Go for the reviewed pinned recipe")
     build.add_argument("--go-bootstrap", type=Path, help="Use a trusted precompiled Go tree for native host bootstrap")
     build.add_argument("--next-profile", nargs=2, metavar=("RECIPE", "OUTPUT"), help="Build the other AdGuard profile in the same SDK")
     build.add_argument("--retry-jobs", choices=("4",), help="Retry native compilation with four jobs after an observed OOM kill")

@@ -122,6 +122,26 @@ one inactive group. This leaves exact SDK archives, feeds and downloads intact.
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
+## Official prebuilt host Go (opt-in qualification)
+
+For the reviewed Go 1.27.4 Linux AMD64 native recipe, set
+`JIDU6111_PREBUILT_GO=1` when using the managed supplemental build command
+(or pass `--prebuilt-go` directly to `scripts/package_build.py build`).
+The official distribution is pinned by SHA-256 and byte length, cached under
+the shared download directory, and its extracted files are checked against
+the archive before executing the compiler. Native OpenWrt preparation,
+installation, compiler helpers, cross-compilation and APK verification
+remain in use. The historical bootstrap chain and final host compiler
+compilation are skipped. The external distribution is a read-only build
+input; a native SDK still stages its own installed host tools.
+
+Prebuilt mode has a separate compatibility identity, binds the actual
+reviewed Go recipe and integration, and refuses unreviewed recipe versions.
+Do not combine it with `JIDU6111_GO_BOOTSTRAP` or external Go recipes.
+Unset `JIDU6111_PREBUILT_GO` to use the existing source build path.
+This option is not yet the default; qualify real Go packages before
+promoting it. It does not change the firmware's resolved configuration.
+
 ## AdGuard Home first-run setup
 
 The [user setup guide](user/packages.md#adguard-home-first-run-setup) covers the loopback wizard, secure access, resolver configuration and recovery. See [supplement lifecycle](supplements.md#adguard-home) and the recipe for the exact service contract.
