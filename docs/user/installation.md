@@ -84,7 +84,7 @@ Replace the example filename with the actual download. Compare the entire hash a
 
 ## First installation from stock
 
-The [pinned board-support commit and its installation instructions](https://github.com/openwrt/openwrt/commit/727ed7916a1df588a5a325119e837fec5483c062) by Sahil Bakshi are the reference for this source baseline. The [upstream PR](https://github.com/openwrt/openwrt/pull/26498) may change independently. Follow the procedure for **JIDU6111**, not another model.
+The [pinned board-support commit and its installation instructions](https://github.com/openwrt/openwrt/commit/a8d69a54fd3d0b129a6eb8b29baff55197efebb3) by Sahil Bakshi are the reference for this source baseline. The [upstream PR](https://github.com/openwrt/openwrt/pull/26498) may change independently. Follow the procedure for **JIDU6111**, not another model.
 
 First installation is an advanced hardware operation using UART (serial console), TFTP (local file transfer) and a compatible RAM-boot image. The normal sysupgrade image is not a stock web-interface installation package.
 

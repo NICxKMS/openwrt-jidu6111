@@ -11,7 +11,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 | Input | Role |
 | --- | --- |
 | [OpenWrt pin](../sources/openwrt.commit) | Exact base source and board-support integration |
-| [Main overlay](../sources/openwrt.patch) | Kernel pin, board profile, networking, diagnostics and build integration |
+| [Main overlay](../sources/openwrt.patch) | Board profile, networking, diagnostics and build integration |
 | [Device and package additions](../sources/openwrt/) | Driver patches, board data, device tree and hotplug script |
 | [Feed pins](../sources/feeds.conf) | Exact packages, LuCI and routing revisions |
 | [Packages overlay](../sources/feeds/packages.patch) | Collectd and AdGuard Home recipe fixes |
@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **62 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **59 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -28,7 +28,7 @@ Each row links to the exact repository patch. The catalog includes all **62 inve
 | --- | --- |
 | [003-allow-compiler-command-arguments.patch](../sources/openwrt/package/libs/argp-standalone/patches/003-allow-compiler-command-arguments.patch) | Expand CC as a compiler command in the version probe, including wrapper arguments. |
 | [900-service-memory-accounting-opt-in.patch](../sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch) | Opt in to native service memory charging before the existing cgroup join; preserve startup on accounting failure. |
-| [openwrt.patch](../sources/openwrt.patch) | Integrate device profile, kernel pin, networking, Wi-Fi control, diagnostics and native build policy; see overlay section below. |
+| [openwrt.patch](../sources/openwrt.patch) | Integrate device profile, networking, Wi-Fi control, diagnostics and native build policy; see overlay section below. |
 
 ### Qualcomm Wi-Fi driver: ath11k
 
@@ -63,8 +63,6 @@ Each row links to the exact repository patch. The catalog includes all **62 inve
 | [0364-net-ethernet-qualcomm-ppe-fix-port-unwind-in-ppe_port_mac_init.patch](../sources/openwrt/target/linux/qualcommbe/patches-6.18/0364-net-ethernet-qualcomm-ppe-fix-port-unwind-in-ppe_port_mac_init.patch) | Unwind only initialized Ethernet ports and clocks on setup failure; avoid negative array indexes. |
 | [0365-net-ethernet-qualcomm-ppe-edma-rx-do-not-reuse-a-freed-skb.patch](../sources/openwrt/target/linux/qualcommbe/patches-6.18/0365-net-ethernet-qualcomm-ppe-edma-rx-do-not-reuse-a-freed-skb.patch) | Refresh the next skb for every RX descriptor so a dropped frame cannot be processed again after free. |
 | [0366-net-ethernet-qualcomm-ppe-prevent-tx-error-counter-underflow.patch](../sources/openwrt/target/linux/qualcommbe/patches-6.18/0366-net-ethernet-qualcomm-ppe-prevent-tx-error-counter-underflow.patch) | Clamp XGMAC TX total-minus-good errors at zero to prevent unsigned counter wrap; does not correct hardware counter offsets. |
-| [0368-net-ethernet-qualcomm-edma-spread-Rx-ring-interrupts-over-cores.patch](../sources/openwrt/target/linux/qualcommbe/patches-6.18/0368-net-ethernet-qualcomm-edma-spread-Rx-ring-interrupts-over-cores.patch) | Set EDMA RX ring IRQ affinity and hints per core; userspace may override affinity. |
-| [0370-net-ethernet-qualcomm-edma-wake-the-Tx-queue-of-the-completed-ring.patch](../sources/openwrt/target/linux/qualcommbe/patches-6.18/0370-net-ethernet-qualcomm-edma-wake-the-Tx-queue-of-the-completed-ring.patch) | Wake the TX queue corresponding to the completed ring rather than the executing CPU. |
 | [0371-net-ethernet-qualcomm-ppe-fix-multicast-queue-config.patch](../sources/openwrt/target/linux/qualcommbe/patches-6.18/0371-net-ethernet-qualcomm-ppe-fix-multicast-queue-config.patch) | Index multicast queue configuration relative to the multicast range and access its three-word entries. |
 
 ### Generic networking
@@ -80,20 +78,18 @@ Each row links to the exact repository patch. The catalog includes all **62 inve
 
 | Patch | Purpose |
 | --- | --- |
-| [076-nl80211-do-not-drop-DFS-state-events-for-a-BSS-without-a-frequency.patch](../sources/openwrt/package/network/services/hostapd/patches/076-nl80211-do-not-drop-DFS-state-events-for-a-BSS-without-a-frequency.patch) | Retain DFS state events for a BSS without a known frequency. |
-| [890-Do-not-show-a-hidden-SSID-in-unsolicited-broadcast-P.patch](../sources/openwrt/package/network/services/hostapd/patches/890-Do-not-show-a-hidden-SSID-in-unsolicited-broadcast-P.patch) | Do not expose a hidden SSID in unsolicited broadcast probe responses. |
-| [891-ACS-Fall-back-to-the-BSS-based-study-when-the-survey.patch](../sources/openwrt/package/network/services/hostapd/patches/891-ACS-Fall-back-to-the-BSS-based-study-when-the-survey.patch) | Use BSS-based ACS when the survey-based study yields no channel. |
-| [892-VLAN-Open-the-link-event-socket-only-for-a-BSS-that-.patch](../sources/openwrt/package/network/services/hostapd/patches/892-VLAN-Open-the-link-event-socket-only-for-a-BSS-that-.patch) | Open the VLAN link-event socket only for a BSS configured with VLANs. |
-| [893-Leave-a-control-interface-directory-without-permissi.patch](../sources/openwrt/package/network/services/hostapd/patches/893-Leave-a-control-interface-directory-without-permissi.patch) | Allow control-interface directory cleanup to tolerate missing removal permission. |
-| [895-hostapd-add-VHT160-for-a-channel-switch-to-160-MHz.patch](../sources/openwrt/package/network/services/hostapd/patches/895-hostapd-add-VHT160-for-a-channel-switch-to-160-MHz.patch) | Include VHT160 capability when switching a supported radio to 160 MHz. |
-| [896-ft-defer-PTK-installation-for-unassociated-AP-clients.patch](../sources/openwrt/package/network/services/hostapd/patches/896-ft-defer-PTK-installation-for-unassociated-AP-clients.patch) | Defer FT pairwise key installation for clients that have not associated. |
+| [9999-01-eloop-do-not-busy-loop-with-epoll-when-no-timeout-is-registered.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-01-eloop-do-not-busy-loop-with-epoll-when-no-timeout-is-registered.patch) | Avoid idle event-loop busy spinning. |
+| [9999-06-FT-Set-RSNXE-Used-only-when-the-AP-advertises-an-RSNXE.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-06-FT-Set-RSNXE-Used-only-when-the-AP-advertises-an-RSNXE.patch) | Set RSNXE Used only when advertised. |
+| [9999-02-ACS-Fall-back-to-the-BSS-based-study-when-the-survey.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-02-ACS-Fall-back-to-the-BSS-based-study-when-the-survey.patch) | Use BSS-based ACS when the survey-based study yields no channel. |
+| [9999-03-Leave-a-control-interface-directory-without-permissi.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-03-Leave-a-control-interface-directory-without-permissi.patch) | Allow control-interface directory cleanup to tolerate missing removal permission. |
+| [9999-04-hostapd-add-VHT160-for-a-channel-switch-to-160-MHz.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-04-hostapd-add-VHT160-for-a-channel-switch-to-160-MHz.patch) | Include VHT160 capability when switching a supported radio to 160 MHz. |
+| [9999-05-ft-defer-PTK-installation-for-unassociated-AP-clients.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-05-ft-defer-PTK-installation-for-unassociated-AP-clients.patch) | Defer FT pairwise key installation for clients that have not associated. |
 
 ### Wireless inspection tools
 
 | Patch | Purpose |
 | --- | --- |
 | [100-iw-util-fix-the-EHT-PHY-capabilities-buffer-size.patch](../sources/openwrt/package/network/utils/iw/patches/100-iw-util-fix-the-EHT-PHY-capabilities-buffer-size.patch) | Correct the EHT PHY capability buffer size in iw; not an enablement of EHT on this device. |
-| [900-add-ipq9574-device-id.patch](../sources/openwrt/package/network/utils/iwinfo/patches/900-add-ipq9574-device-id.patch) | Recognize IPQ9574 in iwinfo device metadata. |
 
 ### Optional package recipes
 
@@ -130,8 +126,8 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 
 | Component | Effective behavior |
 | --- | --- |
-| Linux 6.18.65 | Pin the kernel archive and checksum; maintain generic kernel patch compatibility and the mac80211 sysfs namespace guard. |
-| Kernel patch integration | Align generic networking, bridge/switchdev, PPPoE GRO/GSO, flowtable, IPv6, SMB, USB/PCI, crypto, MTD/block, LEDs and kernel tooling patch context with the pinned kernel. Not every context adjustment adds functionality. |
+| Linux 6.18.66 | Native upstream kernel and generic patch set; no local kernel version override. |
+| Generic kernel patch integration | Use the official 6.18.66 patch set; historical 6.18.65 refresh removed. |
 | WCSS-off profile | Add a 5 GHz-only profile using the JIDU6111 board identifier and its dedicated DTS. |
 | netifd handler utility | Stop line reading at end of output; avoid spinning on EOF. |
 | Wi-Fi regulatory handling | Only active radios contribute country configuration. |
@@ -140,8 +136,6 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | AP bridge and VLAN | Honor isolation and multicast-to-unicast settings, including inherited VLAN settings; avoid duplicate AP bridge setup paths. |
 | HE spatial reuse | Advertise spatial-reuse restrictions when BSS coloring is unavailable. |
 | Fast transition | Use the configured RADIUS shared secret or personal-network key for FT key derivation as applicable. |
-| hostapd 824 | Wait indefinitely in epoll when no timeout exists, rather than busy-loop while idle. |
-| hostapd 897 | Set RSNXE Used only when the AP advertises an RSNXE. |
 | hostapd ubus | Guard allocation failures, retain requested channel across restart and validate supported 160 MHz channel switches. |
 | Kernel diagnostics | Expose interrupt CPU-time accounting, running kernel configuration, optional scheduler statistics and allocation profiling configuration controls. |
 | Build preparation | Include relevant build configuration in package preparation stamps to prevent incompatible object reuse. |
@@ -149,7 +143,7 @@ The following changes live together in [sources/openwrt.patch](../sources/openwr
 | Image assembly | Allow skipping the duplicate rootfs cache while maintaining the root filesystems needed by image assembly. |
 | SDK assembly | Support bounded SDK archive compression; the release/package builder uses two zstd threads at level 8. |
 
-The generic kernel patch changes include context maintenance and removal of redundant patch hunks; they should not be counted as independent runtime features. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is excluded from the normal build; the mapping is retained for deliberate developer experiments. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
+The EDMA RX interrupt and TX queue fixes and iwinfo device ID are now native upstream; their duplicate local patches were removed. The canonical configuration enables pressure-stall information, process page monitoring, IRQ-time accounting and SLUB debugging support (without enabling SLUB debugging by default). Allocation profiling is excluded from the normal build; the mapping is retained for deliberate developer experiments. See [kernel observability](observability.md) for the capability contract, runtime activation and limitations.
 
 ## Device-specific files
 

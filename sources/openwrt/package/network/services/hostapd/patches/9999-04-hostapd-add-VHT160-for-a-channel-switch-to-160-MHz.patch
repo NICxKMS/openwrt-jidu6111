@@ -16,14 +16,12 @@ or when the switch fails, so nothing advertises 160 MHz support while the
 radio runs narrower.
 
 Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
----
- src/ap/hostapd.c | 58 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++--
- src/ap/hostapd.h |  2 ++
- 2 files changed, 58 insertions(+), 2 deletions(-)
 
+Rebased onto the channel-switch start path; defer mutations until the switch begins.
+---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -6155,19 +6155,68 @@ void hostapd_chan_switch_config(struct h
+@@ -7281,22 +7281,70 @@
  }
  
  
@@ -69,10 +67,10 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
 +	return true;
 +}
 +
-+
- int hostapd_switch_channel(struct hostapd_data *hapd,
- 			   struct csa_settings *settings)
+ static int hostapd_switch_channel_start(struct hostapd_data *hapd,
+ 					struct csa_settings *settings)
  {
+ 	struct hostapd_switch_crit_update crit_update;
  	int ret;
 +	u32 previous_vht_capab;
 +	bool previous_csa_vht160_added;
@@ -81,20 +79,22 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
  		wpa_printf(MSG_INFO, "CSA is not supported");
  		return -1;
  	}
- 
++
 +	previous_vht_capab = hapd->iface->conf->vht_capab;
 +	previous_csa_vht160_added = hapd->iface->csa_vht160_added;
 +	hostapd_csa_vht160(hapd->iface, settings);
-+
+ 
+ 	hostapd_switch_crit_update_start(hapd, &crit_update, true);
  	ret = hostapd_fill_csa_settings(hapd, settings);
- 	if (ret)
+ 	if (ret) {
+ 		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
 -		return ret;
 +		goto undo_vht160;
+ 	}
  
  	ret = hostapd_drv_switch_channel(hapd, settings);
- 	free_beacon_data(&settings->beacon_csa);
-@@ -6179,11 +6225,16 @@ int hostapd_switch_channel(struct hostap
- 	if (ret) {
+@@ -7311,7 +7359,7 @@
+ 		hostapd_switch_refused(hapd, "channel switch", ret);
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
 -		return ret;
@@ -102,6 +102,9 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
  	}
  
  	hapd->csa_in_progress = 1;
+@@ -7320,6 +7368,11 @@
+ #endif /* CONFIG_IEEE80211BE */
+ 	hostapd_switch_crit_update_end(hapd, &crit_update, 0);
  	return 0;
 +
 +undo_vht160:
@@ -113,11 +116,11 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
  
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -639,6 +639,8 @@ struct hostapd_mld {
+@@ -757,6 +757,8 @@
   */
  struct hostapd_iface {
  	struct hapd_interfaces *interfaces;
-+	/* [VHT160] was added to conf->vht_capab for a channel switch to 160 MHz */
++	/* VHT160 was added for a channel switch. */
 +	bool csa_vht160_added;
  	struct hostapd_ucode_iface ucode;
  	void *owner;

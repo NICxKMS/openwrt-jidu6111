@@ -34,9 +34,10 @@ class ChannelSwitchTests(unittest.TestCase):
 #include "common/hw_features_common.h"
 #include <assert.h>
 #define UBUS_STATUS_INVALID_ARGUMENT 2
-#define hostapd_get_punct_bitmap(hapd) 0
+#define hostapd_get_punct_bitmap(hapd, ...) 0
 static int validate(struct hostapd_freq_params *p) {
     struct csa_settings css = {.freq_params = *p};
+    struct hostapd_channel_info info;
     struct { int hw_mode, enable_edmg; u8 edmg_channel; u32 vht_capab; } conf =
         {HOSTAPD_MODE_IEEE80211A, 0, 0, 0};
     typeof(conf) *iconf = &conf;
