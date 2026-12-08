@@ -350,10 +350,16 @@ jobs:
           snapshot="$RUNNER_TEMP/jidu-native-feed"
           frozen="$RUNNER_TEMP/jidu-native-frozen"
           cache="$RUNNER_TEMP/jidu-downloads"
-          python3 -B scripts/build-supplements.py --prepare-feed-only --approved-vantage-only --luci-checkout "$PWD/openwrt/feeds/luci" --output "$snapshot"
+          echo "::group::Materialize approved optional recipes"
+          /usr/bin/time -v python3 -B scripts/build-supplements.py --prepare-feed-only --approved-vantage-only --luci-checkout "$PWD/openwrt/feeds/luci" --output "$snapshot"
           identity=$(python3 -B scripts/native_firmware.py identity "$snapshot")
-          flock -n "$cache" python3 -B scripts/native_firmware.py prepare "$PWD/openwrt" "$snapshot" "$frozen" "$cache" --expected "$identity"
-          python3 -B scripts/native_firmware.py configure "$PWD/openwrt" "$(cat "$frozen/go-root")"
+          echo "::endgroup::"
+          echo "::group::Verify Go and prepare native optional feed"
+          /usr/bin/time -v flock -n "$cache" python3 -B scripts/native_firmware.py prepare "$PWD/openwrt" "$snapshot" "$frozen" "$cache" --expected "$identity"
+          echo "::endgroup::"
+          echo "::group::Resolve native optional configuration"
+          /usr/bin/time -v python3 -B scripts/native_firmware.py configure "$PWD/openwrt" "$(cat "$frozen/go-root")"
+          echo "::endgroup::"
           grep -Fx experimental openwrt/feeds/jidu/adguardhome/engine-profile
           for package in adguardhome luci-app-adguardhome tailscale luci-app-tailscale-community luci-theme-vantage luci-app-status-leds cake-autorate; do
             grep -Fx "CONFIG_PACKAGE_${package}=m" openwrt/.config

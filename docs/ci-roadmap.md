@@ -408,3 +408,25 @@ verified; further configuration/index optimization and representative
 host/config dispatch, main population, repeated benchmarks and CI-06
 remain open. No firmware build, AdGuard compile, router modification,
 paid runner, or billing change.
+
+### Follow-up: native configuration profiling and LED fixture cleanup
+
+The af8c55e PR run 48072919961 passed the repository, kernel, networking,
+mac80211, system and config jobs; hostapd was still acquiring cold source
+at the last observation. Its branch-local warm archive caches were not
+available to the PR merge ref. Default-branch population remains required.
+
+CodeRabbit correctly noted that the LED fixture published its completion
+marker before the background sleep PID was assigned. Publish the marker
+after sleeper=$! instead, so TERM cleanup can reap the sleeping child.
+No production daemon change. Another 40 repeated five-test suites passed.
+
+The pinned upstream include/scan.mk explicitly uses .NOTPARALLEL and
+scripts/feeds invokes per-feed update_index serially. A blanket -j4
+setting does not solve this phase. Keep native indexing, avoid caching
+mutable indexes or introducing concurrent writes into a shared tree.
+Instrument optional recipe materialization, native preparation/Go
+verification, and optional defconfig separately using GNU time, with
+the same verification assertions. Evaluate splitting independent
+configuration checks only after measured timing evidence; do not alter
+the firmware build identity or relax native checks merely for speed.

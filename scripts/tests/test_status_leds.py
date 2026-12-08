@@ -82,7 +82,9 @@ config_list_foreach() {
             # A real sysfs trigger read returns a bracketed active option;
             # regular files cannot emulate it. Observe one complete policy
             # iteration at a barrier, not during another mocked file write.
-            ('sleep "$interval" &', ': > "$STATE/fixture-ready"; sleep 60 &'),
+            ('sleep "$interval" &', 'sleep 60 &'),
+            # Publish only after the TERM trap can see the sleeper PID.
+            ('    sleeper=$!\n', '    sleeper=$!\n    : > "$STATE/fixture-ready"\n'),
         ):
             self.assertIn(old, text)
             text = text.replace(old, new)
