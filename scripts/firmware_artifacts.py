@@ -280,9 +280,16 @@ def inspect_fit(path, temp, radio, linux, recovery_marker=None):
         raise ValueError(f'Wrong embedded board in {path.name}')
     pci = '/soc@0/pcie@10000000'
     qcn = f'{pci}/pcie@0/wifi@0,0'
+    # ath11k prefers the current binding and falls back to the legacy
+    # binding. Retain compatibility with historical release verification,
+    # while rejecting absent, incorrect or conflicting board identities.
+    properties = command('fdtget', '-p', dtb, qcn, text=True).split()
+    variants = [fit_property(dtb, qcn, prop) for prop in
+                ('qcom,calibration-variant', 'qcom,ath11k-calibration-variant')
+                if prop in properties]
     if (fit_property(dtb, pci, 'status') != 'okay'
             or fit_property(dtb, qcn, 'compatible') != 'pci17cb,1104'
-            or fit_property(dtb, qcn, 'qcom,ath11k-calibration-variant') != 'JIDU6111'):
+            or not variants or any(variant != 'JIDU6111' for variant in variants)):
         raise ValueError(f'5 GHz PCI radio or calibration differs in {path.name}')
     for node in (f'{pci}/pcie@0', qcn):
         properties = command('fdtget', '-p', dtb, node, text=True).split()

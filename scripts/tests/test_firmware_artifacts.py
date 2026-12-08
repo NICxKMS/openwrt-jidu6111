@@ -290,6 +290,32 @@ config@1 { kernel = "kernel-1"; fdt = "fdt-1"; };
 ''')
             subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
             inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+            # Accept the renamed binding and historical binding, but never
+            # a missing or mismatched calibration variant.
+            radio_node = '/soc@0/pcie@10000000/pcie@0/wifi@0,0'
+            legacy = 'qcom,ath11k-calibration-variant'
+            current = 'qcom,calibration-variant'
+            for properties, valid in (
+                    ({current: 'JIDU6111'}, True),
+                    ({current: 'JIDU6111', legacy: 'JIDU6111'}, True),
+                    ({current: 'WRONG'}, False),
+                    ({legacy: 'WRONG'}, False),
+                    ({current: 'WRONG', legacy: 'JIDU6111'}, False),
+                    ({current: 'JIDU6111', legacy: 'WRONG'}, False),
+                    ({}, False)):
+                with self.subTest(calibration=properties):
+                    subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', dtb, dts], check=True)
+                    subprocess.run(['fdtput', '-d', dtb, radio_node, legacy], check=True)
+                    for prop, value in properties.items():
+                        subprocess.run(['fdtput', '-t', 's', dtb, radio_node, prop, value], check=True)
+                    subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
+                    if valid:
+                        inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'calibration differs'):
+                            inspect_fit(image, directory, 'wcss-off', '6.18.65', marker)
+            subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', dtb, dts], check=True)
+            subprocess.run(['mkimage', '-f', its, image], check=True, capture_output=True)
             with self.assertRaisesRegex(ValueError, 'does not match dual-band'):
                 inspect_fit(image, directory, 'dual-band', '6.18.65')
             with self.assertRaisesRegex(ValueError, 'recovery identity differs'):
