@@ -100,7 +100,7 @@ jobs:
           free -h
           df -h "$RUNNER_TEMP"
           mkdir -m 700 "$RUNNER_TEMP/jidu-source" "$RUNNER_TEMP/jidu-downloads"
-          mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt"
+          mkdir -m 700 "$RUNNER_TEMP/jidu-downloads/.jidu6111-prebuilt" "$RUNNER_TEMP/jidu-downloads/prebuilt-go"
       - if: inputs.bypass_cache != true
         name: Cache exact OpenWrt Git objects
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -274,6 +274,12 @@ jobs:
           test -n "$source"
           JIDU6111_HOSTAPD_SOURCE="${source%/src/ap/ubus.c}" python3 -B -m unittest discover -s scripts/tests -p test_hostapd_csa.py -v
 
+      - if: inputs.bypass_cache != true
+        name: Cache exact official Go archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/jidu-downloads/prebuilt-go/*.tar.gz
+          key: native-go-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sources/prebuilt-go.json') }}
       - name: Verify default native optional feed configuration
         run: |
           snapshot="$RUNNER_TEMP/jidu-native-feed"

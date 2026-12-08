@@ -44,7 +44,7 @@ class EntrypointTransitionTests(unittest.TestCase):
             (root/"Makefile").write_bytes((SCRIPTS.parent/"Makefile").read_bytes())
             result=subprocess.check_output(["make","-n","update-package","PACKAGE=luci-theme-vantage",
                                             "RECIPE=/tmp/recipe","SIGNING_KEY=/tmp/key",
-                                            "OUTPUT=/tmp/output","JOBS=4","V=s"],
+                                            "OUTPUT=/tmp/output","JOBS=4","V=s","COMMIT="+"1"*40],
                                            cwd=root,text=True)
             self.assertIn("scripts/update-package.py",result)
             self.assertIn('--jobs "4" --verbosity "s"',result)

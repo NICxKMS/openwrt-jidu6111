@@ -151,3 +151,29 @@ production signing, publication, installation or merge is implied by this plan.
   e7be6d873f06d7422dcf7b0d036ab656 completed in 643.39 s and passed
   the exact pair verifier. This is a non-installable qualification only;
   independent monitor native compilation and remote CI remain unqualified.
+
+### Native-first Make entrypoint transition
+
+- The Makefile now routes normal update-package invocations through the
+  qualified dispatcher. The exact legacy base and full input hashes were
+  reproduced from the completed source commit, frozen native feed,
+  production signer and current host tools.
+- The reviewed Makefile help and update-package rule were the only changed
+  firmware identity inputs. Reconciliation was applied under package,
+  workspace and download locks. Both new identity markers independently
+  matched the unchanged firmware launcher's shell calculation. The
+  completed build remains f93d2a6cccc2f998f205821b58af89c8, with original
+  source commit 316625f and Vantage 1.3.1 frozen inputs.
+- Actual make update-package rebuilt the Vantage 1.3.2-r4 theme in
+  38.46 s (22.0 s guarded native stage); its APK was byte-identical to
+  the already verified five-package collection. No firmware image,
+  AdGuard compilation or installation took place. The duplicate test
+  output was discarded after verification.
+- The CI classifier now runs native configuration checks for changes
+  to package_build.py, native feed preparation and Go acquisition inputs;
+  host-only updater/reconciliation tests retain a host scope. The
+  configuration job caches the exact pinned Go archive (not extracted
+  executables), and acquisition still verifies every byte before use.
+- A newly resolved feed still differs from the current frozen full-build
+  input. A normal warm full build must explicitly select its matching
+  snapshot until a compatible full-feed transition is qualified.

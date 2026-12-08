@@ -8,15 +8,26 @@ from pathlib import Path
 HOST_FILES = {
     "scripts/install-packages.py", "scripts/package_dashboard.py",
     "scripts/package_transactions.py", "scripts/release-operator.sh",
-    "scripts/package_build.py", "scripts/release_feed.py",
+    "scripts/release_feed.py", "scripts/update-package.py",
+    "scripts/reconcile-update-entrypoint.py",
     "scripts/promotion.py", "scripts/release_workflow.py",
 }
 HOST_TESTS = {
     "test_install_packages.py", "test_package_dashboard.py",
     "test_package_build.py", "test_release_feed.py",
     "test_release_workflow.py", "test_firmware_channels.py",
-    "test_hardware_evidence.py",
+    "test_hardware_evidence.py", "test_native_update.py",
+    "test_reconcile_update_entrypoint.py",
 }
+
+# These helpers now participate in normal firmware preparation, rather
+# than only running host-side supplemental package commands.
+NATIVE_CONFIG_FILES = {
+    "scripts/package_build.py", "scripts/native_firmware.py",
+    "scripts/prebuilt_go.py", "sources/prebuilt-go.json",
+    "scripts/build-supplements.py", "scripts/resolve-native-feed.py",
+}
+
 
 def classify(changes):
     """Only known host/docs/config paths may avoid full patch preparation."""
@@ -33,7 +44,7 @@ def classify(changes):
                 or path in {"scripts/tests/" + t for t in HOST_TESTS}):
             if scope == "docs":
                 scope = "host"
-        elif path.startswith("config/") or path == "sources/prebuilt.json":
+        elif path.startswith("config/") or path == "sources/prebuilt.json" or path in NATIVE_CONFIG_FILES:
             scope = "config"
         else:
             return "full"
