@@ -123,3 +123,31 @@ production signing, publication, installation or merge is implied by this plan.
   is e7be6d873f06d7422dcf7b0d036ab656 and trusts the current production key.
   Its exact archive remains retained. The monitor's older pin can now be
   reconciled against this directly observed trust rather than bypassed.
+
+### Grouped native updates and single-profile default
+
+- The standard native feed and collection launcher now materialize only the
+  selected AdGuard profile, experimental by default. Dual-profile
+  compilation is no longer planned; explicit alternatives remain optional.
+- Vantage upstream v1.3.2 (7d29dc33f12070b9df1ebeb52ed855b17cdadd63)
+  changed the five reviewed Vantage recipes without changing AdGuard,
+  CAKE, status LEDs or the AdGuard LuCI recipe. All five compatible
+  recipes compiled in one native dependency graph against
+  f93d2a6cccc2f998f205821b58af89c8. Guarded compilation took 17.2 s;
+  total elapsed time was 35.71 s. Five unique production-signed r4 APKs
+  and all five feeds passed the combined exact-base solver and independent
+  asset verification. The canonical firmware, kernel configuration, source
+  seal and exact SDK archives were preserved. No firmware or AdGuard
+  compilation or installation was performed.
+- Grouped recovery validates all recipe backups before restoring any.
+  The updater's full regression run passed 406 tests, with seven skipped.
+  The separate updater command is qualified; the existing Makefile entry
+  remains SDK-based until a compatible workspace transition is qualified.
+  A changed latest-feed snapshot still requires an explicit full-build
+  workspace compatibility transition rather than silently changing its seal.
+- The monitor trust reconciliation (monitor commit 3092a0258fa142545bc998e02c78f13e1975d1ac)
+  pins the directly observed current production public key. A separate
+  offline test-key build of v2.1.0-alpha.1 against the installed firmware
+  e7be6d873f06d7422dcf7b0d036ab656 completed in 643.39 s and passed
+  the exact pair verifier. This is a non-installable qualification only;
+  independent monitor native compilation and remote CI remain unqualified.

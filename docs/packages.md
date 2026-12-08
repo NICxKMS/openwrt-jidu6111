@@ -150,7 +150,10 @@ The exact matching current firmware buildroot is reused. A higher package
 version/release is required. Compilation and packaging use native OpenWrt
 targets and an isolated APK output directory. The original recipe, source
 seal, resolved configuration and original APK hashes must verify again
-before the separate signed update feed is exposed. No firmware images or SDK
+before the separate signed update feed is exposed. For related packages,
+repeat --also-package NAME=RECIPE. All selected compatible native roots build
+in one native dependency graph; all subset and combined solver checks must
+pass before the collection directory is published. No firmware images or SDK
 archives are regenerated. Other recipe/build contracts use the exact-base
 SDK, or select --sdk explicitly. An unsuccessful native attempt never
 silently falls back to another builder. An interrupted update leaves a

@@ -71,6 +71,35 @@ class NativeUpdateTests(unittest.TestCase):
                 updater.restore(w,t)
             self.assertTrue(recipe.is_dir())
 
+    def test_group_recovery_checks_all_recipes_before_restoring_any(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w,t,theme,old=self.fixture(Path(directory))
+            group=t/"backup-group"
+            group.mkdir()
+            (t/"original").rename(group/theme.name)
+            group.rename(t/"original")
+            app=theme.parent/"luci-app-vantage"
+            shutil.copytree(theme,app)
+            (app/"Makefile").write_text("fixture new app")
+            backup=t/"original"/app.name
+            shutil.copytree(app,backup)
+            (backup/"Makefile").write_text("fixture original app")
+            record={"build_id":old["build_id"],"apks":old["apks"],
+                    "recipes":{theme.name:{"before":old["before"],"incoming":old["incoming"]},
+                               app.name:{"before":updater.pb.recipe_tree_digest(backup),
+                                         "incoming":updater.pb.recipe_tree_digest(app)}}}
+            (t/"transaction.json").write_text(json.dumps(record))
+            (theme/"unexpected").write_text("preserve")
+            with self.assertRaisesRegex(ValueError,"Unexpected recipe edits"):
+                updater.restore(w,t)
+            self.assertTrue(backup.is_dir())
+            self.assertTrue((t/"original"/theme.name).is_dir())
+            (theme/"unexpected").unlink()
+            with patch.object(updater,"run_native"),patch.object(updater,"verify_primary"):
+                updater.restore(w,t)
+            for name,entry in record["recipes"].items():
+                self.assertEqual(updater.pb.recipe_tree_digest(theme.parent/name),entry["before"])
+
     def test_changed_canonical_apk_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             w,t,recipe,record=self.fixture(Path(directory))
