@@ -116,5 +116,25 @@ int main(void) {
                         self.assertEqual("mld_ap" in body, be)
 
 
+    @unittest.skipUnless(shutil.which("cc"), "Native C compiler required")
+    def test_ft_mld_response_feature_guard(self):
+        source = self.prepared_source()
+        text = (source / "src/ap/wpa_auth_ft.c").read_text()
+        text = re.sub(r"^\s*#\s*include[^\n]*", "", text, flags=re.M)
+        for be in (False, True):
+            with self.subTest(be=be):
+                flags = ["-DCONFIG_IEEE80211R_AP"]
+                if be:
+                    flags.append("-DCONFIG_IEEE80211BE")
+                result = subprocess.run(
+                    ["cc", "-E", "-P", "-x", "c", *flags, "-"],
+                    input=text, text=True, capture_output=True, check=True).stdout
+                match = re.search(r"\bwpa_ft_send_rrb_auth_resp\([^;{}]*\)\s*\{", result)
+                self.assertIsNotNone(match)
+                body = result[match.end():].split("\n}", 1)[0]
+                self.assertEqual("ft_ds_resp_mld" in body, be)
+                self.assertIn("wpa_ft_rrb_send", body)
+
+
 if __name__ == "__main__":
     unittest.main()
