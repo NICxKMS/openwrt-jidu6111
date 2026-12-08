@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
-from prebuilt import acquire_go
+from prebuilt_go import acquire_go
 from release_feed import extract_feed
 from release_storage import build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
@@ -594,25 +594,46 @@ VANTAGE_ASSET_PACKAGES = frozenset({
 })
 
 
-def vantage_asset_update(name, before, after):
+def vantage_native_contract(name, path):
     if name not in VANTAGE_ASSET_PACKAGES:
-        return False
+        return None
     allowed = {"Makefile", "NOTICE", "root", "htdocs", "po", "ucode"}
-    for path in (before, after):
-        recipe_tree_digest(path)
-        if any(entry.name not in allowed for entry in path.iterdir()):
-            return False
-    def contract(path):
-        text = (path / "Makefile").read_text()
-        if not re.search(r"(?m)^PKG_NAME:=" + re.escape(name) + "$", text):
-            return None
-        if len(re.findall(r"(?m)^PKG_VERSION:=[0-9]+(?:\.[0-9]+)+$", text)) != 1:
-            return None
-        if len(re.findall(r"(?m)^PKG_RELEASE:=[0-9]+$", text)) != 1:
-            return None
-        return re.sub(r"(?m)^(PKG_VERSION|PKG_RELEASE):=[0-9.]+$", r"\1:=VERSION", text)
-    left, right = contract(before), contract(after)
+    recipe_tree_digest(path)
+    if any(entry.name not in allowed for entry in path.iterdir()):
+        return None
+    text = (path / "Makefile").read_text()
+    if not re.search(r"(?m)^PKG_NAME:=" + re.escape(name) + "$", text):
+        return None
+    if len(re.findall(r"(?m)^PKG_VERSION:=[0-9]+(?:\.[0-9]+)+$", text)) != 1:
+        return None
+    if len(re.findall(r"(?m)^PKG_RELEASE:=[0-9]+$", text)) != 1:
+        return None
+    return re.sub(r"(?m)^(PKG_VERSION|PKG_RELEASE):=[0-9.]+$", r"\1:=VERSION", text)
+
+
+def vantage_asset_update(name, before, after):
+    left, right = (vantage_native_contract(name, path) for path in (before, after))
     return left is not None and left == right
+
+
+def go_cache_namespace(args, expected):
+    """Do not key Go actions on output order or reviewed LuCI asset bytes."""
+    inputs = {}
+    for name, path in sorted(recipe_overrides(args.package, args.recipe, args.dependency_recipe).items()):
+        path = validate_external_recipe(path)
+        contract = vantage_native_contract(name, path)
+        if contract is not None:
+            inputs[name] = sha256(contract.encode()).hexdigest()
+        elif name == "adguardhome" and (path / "engine-profile").is_file():
+            inputs[name] = adguard_common_digest(path)
+        else:
+            inputs[name] = recipe_tree_digest(path)
+    # The exact base and compiler provenance isolate CGO/host toolchain inputs.
+    # Unknown external recipes remain conservatively included, even the primary.
+    identity = {"sdk": expected, "recipes": inputs,
+                "go": getattr(args, "bootstrap_provenance", None)}
+    return expected["build_id"] + "-native-" + sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+
 
 
 def native_cache_group(args, expected, bootstrap, cache):
@@ -881,7 +902,8 @@ def external_go_bootstrap(path):
 
 # Exact official host archive and reviewed native recipe revision. Do not
 # silently substitute a newer Go release or bypass an unknown patched recipe.
-PREBUILT_GO = json.loads((Path(__file__).resolve().parents[1] / "sources/prebuilt-go.json").read_text())
+def prebuilt_go_pin():
+    return json.loads((Path(__file__).resolve().parents[1] / "sources/prebuilt-go.json").read_text())
 
 
 PREBUILT_GO_RECIPE_ADDITION = """
@@ -901,7 +923,7 @@ endif
 
 def prepare_prebuilt_go(cache):
     """Bind the verified host distribution and the native recipe contract."""
-    pin = PREBUILT_GO
+    pin = prebuilt_go_pin()
     root = acquire_go(cache, pin)
     provenance = external_go_bootstrap(root)
     if provenance["version"] != "go version " + pin["version"] + " linux/amd64":
@@ -916,7 +938,7 @@ def prepare_prebuilt_go(cache):
 def prebuilt_go_recipe(recipes, provenance, *, warm):
     """Keep native preparation/installation, importing only the reviewed host Go."""
     root = recipes / "feeds/packages/lang/golang"
-    pin = PREBUILT_GO
+    pin = prebuilt_go_pin()
     recipe = root / "golang1.27/Makefile"
     bootstrap = root / "golang-bootstrap/Makefile"
     version = root / "golang-version.mk"
@@ -1126,6 +1148,45 @@ def compile_package(args):
                     print(f"Supplement built; cache retirement skipped: {error}", file=sys.stderr)
 
 
+def compile_collection(args):
+    """Publish a complete batch with a single same-filesystem rename."""
+    target = args.collection_output
+    target = target.parent.resolve(strict=True) / target.name
+    if target.exists() or target.is_symlink():
+        raise ValueError("Collection output must be a new directory")
+    if not getattr(args, "also_package", None) or not args.exact_base:
+        raise ValueError("Collection output requires an exact-base multi-package build")
+    def child(path):
+        path = Path(path).absolute()
+        if path.parent != target or path.name in {"", ".", ".."}:
+            raise ValueError("Each output must be an immediate child of the new collection")
+        return path.name
+    primary = child(args.output)
+    extras = [(name, child(path)) for name, path in args.also_package]
+    second = None if not args.next_profile else (args.next_profile[0], child(args.next_profile[1]))
+    names = [primary, *(name for _, name in extras), *([second[1]] if second else [])]
+    if len(set(names)) != len(names):
+        raise ValueError("Collection output names must be distinct")
+    root = build_root().resolve()
+    if target.is_relative_to(root) and target.relative_to(root).parts[0] in {"current", "package-sdk-cache", "adguard-sdk-cache", "sdk"}:
+        raise ValueError("Collection cannot be stored in native build state")
+    with tempfile.TemporaryDirectory(prefix=".jidu-collection-", dir=target.parent) as directory:
+        result = Path(directory) / "collection"
+        result.mkdir(mode=0o700)
+        build = copy(args)
+        build.output = result / primary
+        build.also_package = [(name, str(result / path)) for name, path in extras]
+        if second:
+            build.next_profile = (second[0], str(result / second[1]))
+        compile_package(build)
+        if set(p.name for p in result.iterdir()) != set(names):
+            raise ValueError("Verified collection output inventory differs")
+        subprocess.run(["mv", "-nT", "--", result, target], check=True)
+        if result.exists():
+            raise ValueError("Collection output appeared during build")
+    print(f"Complete verified collection at {target}", flush=True)
+
+
 def oom_kill_count(path=Path("/proc/vmstat")):
     """Linux cumulative OOM kills, or None when evidence is unavailable."""
     try:
@@ -1260,11 +1321,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         prepare_feeds()
     # Go already checks action content, compiler and flags. The exact SDK
     # identity isolates its CGO objects from other toolchains.
-    dependency_inputs = {name: value["tree_sha256"] for name, value in args.recipe_provenance.items()
-                         if name != args.package}
-    go_namespace = expected["build_id"]
-    if dependency_inputs:
-        go_namespace += "-" + sha256(json.dumps(dependency_inputs, sort_keys=True).encode()).hexdigest()[:24]
+    go_namespace = go_cache_namespace(args, expected)
     go_cache = cache / "go-build" / go_namespace
     go_cache.mkdir(parents=True, exist_ok=True)
     cache_arg = f"GO_BUILD_CACHE_DIR={go_cache}"
@@ -1272,6 +1329,9 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
         canonical = staging / "canonical"
         extract_feed(feed, canonical)
     previous = warm
+    batch = bool(getattr(args, "also_package", None))
+    pending = []
+    first_feeds = []
     for i, variant in enumerate(variants):
         print(f"Building {variant.package} recipe {variant.recipe} in {source}", flush=True)
         verify_builder_digest(variant.builder_sha256)
@@ -1407,14 +1467,42 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
             observed = external_go_bootstrap(Path(variant.bootstrap_provenance["root"]))
             if any(variant.bootstrap_provenance.get(k) != v for k, v in observed.items()):
                 raise ValueError("External Go toolchain changed during compilation")
-        for j, item in enumerate(batch_outputs(variant)):
+        requested_outputs = batch_outputs(variant)
+        candidates = None
+        if batch:
+            common = staging / f"candidates-{i}"
+            common.mkdir()
+            candidates = prepare_feed_candidates(variant, source, common, expected, key, public,
+                                                 files, installed=installed, canonical=canonical)
+        phase_feeds = []
+        for j, item in enumerate(requested_outputs):
             result_staging = staging / (f"profile-{i}" if j == 0 else f"profile-{i}-package-{j}")
             result_staging.mkdir()
-            item.verified_version = build_feed(item, source, result_staging, tag, expected, feed, key, public, files,
-                       installed=installed, canonical=canonical)
+            if batch:
+                target = item.output
+                item = copy(item)
+                item.output = result_staging / "verified"
+            options = {"candidates": candidates} if batch else {}
+            version = build_feed(item, source, result_staging, tag, expected, feed, key, public, files,
+                       installed=installed, canonical=canonical, **options)
+            if j == 0:
+                variant.verified_version = version
+            if batch:
+                phase_feeds.append(item.output)
+                pending.append((item.output, target))
+        if batch:
+            # For the alternative engine, combine the verified earlier feeds
+            # with the second engine, never both conflicting package versions.
+            combined = phase_feeds if i == 0 else first_feeds + phase_feeds
+            verify_collection(variant, source, staging / f"collection-{i}", expected, key, public,
+                              combined, installed, canonical, alternative=i > 0)
+            if i == 0:
+                first_feeds = phase_feeds
         if shared:
             (native / "selected-package").write_text(selection)
         previous = True
+    if batch:
+        publish_collection(pending)
 
 
 def package_recipe(source, name, *, allow_missing=False):
@@ -1599,10 +1687,75 @@ def base_package_constraints(installed, kernel, *, exact=False):
                  for name in sorted(installed))
 
 
-def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed, canonical=None):
-    if canonical is None:
-        canonical = staging / "canonical"
-        extract_feed(feed, canonical)
+def verify_collection(args, source, staging, expected, key, public, feeds, installed, canonical, *, alternative=False):
+    staging.mkdir()
+    keys = staging / "etc/apk/keys"
+    keys.mkdir(parents=True)
+    (keys / "public-key.pem").write_bytes(getattr(args, "canonical_public", public))
+    qualification = bool(getattr(args, "qualification_public_key", None))
+    if qualification:
+        (keys / "qualification-key.pem").write_bytes(public)
+    apk = (source / "staging_dir/host/bin/apk", "--root", staging, "--keys-dir", "etc/apk/keys")
+    files = {}
+    for folder in feeds:
+        receipt = json.loads((folder / ("qualification.json" if qualification else "firmware.json")).read_text())
+        if receipt["build"] != expected or not receipt["exact_base"]:
+            raise ValueError("Collection receipt differs from exact base")
+        if alternative and folder == feeds[-1]:
+            files = {name: path for name, path in files.items() if not name.startswith("adguardhome-")}
+        for name, checksum in receipt["assets"].items():
+            path = safe_file(folder, name)
+            if digest(path) != checksum:
+                raise ValueError("Collection asset changed")
+            if not name.endswith(".apk"):
+                continue
+            if name in files and digest(files[name]) != checksum:
+                raise ValueError("Conflicting bytes for a collection APK")
+            files[name] = path
+    index = staging / "packages.adb"
+    command(*apk, "verify", *files.values())
+    command(*apk, "mkndx", "--sign", key, "--output", index, *files.values())
+    command(*apk, "verify", index)
+    entries = list(package_entries(apk, index))
+    selected = {entry["name"]: entry["version"] for entry in entries}
+    if not selected or len(selected) != len(entries) or selected.keys() & installed.keys():
+        raise ValueError("Collection includes conflicting or installed base packages")
+    constraints = [f"{name}={version}" for name, version in sorted(selected.items())]
+    base = base_package_constraints(installed, expected["kernel"], exact=True)
+    result = simulate_install(apk, expected["architecture"], canonical / "packages.adb", index,
+                              constraints[0], constraints=(*base, *constraints[1:]))
+    verify_simulated_inventory(result, {name: version for name, (version, _) in installed.items()} | selected)
+    print("Verified combined exact-base package collection", flush=True)
+
+
+def publish_collection(pending):
+    """Expose no individual output until every profile and collection verifies."""
+    for _, target in pending:
+        if target.exists() or target.is_symlink():
+            raise ValueError("Collection output appeared during build")
+    # Keep the legacy CLI, whose outputs may be in different parents or on
+    # different filesystems. Stage adjacent to every destination before rename.
+    with _collection_staging(pending) as staged:
+        for result, target in staged:
+            subprocess.run(["mv", "-nT", "--", result, target], check=True)
+            if result.exists():
+                raise ValueError("Collection output appeared during publication")
+
+
+@contextmanager
+def _collection_staging(pending):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        staged = []
+        for source, target in pending:
+            temp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".jidu-collection-", dir=target.parent)))
+            result = temp / "feed"
+            shutil.copytree(source, result)
+            staged.append((result, target))
+        yield staged
+
+
+def prepare_feed_candidates(args, source, staging, expected, key, public, files, *, installed, canonical):
     root = staging / "apk-root"
     keys = root / "etc/apk/keys"
     keys.mkdir(parents=True)
@@ -1623,18 +1776,29 @@ def build_feed(args, source, staging, tag, expected, feed, key, public, files, *
     if {entry["version"] for entry in canonical_entries if entry["name"] == "kernel"} != {expected["kernel"]}:
         raise ValueError("The canonical index doesn't match the selected release's kernel")
 
+    command(*verify_apk, "verify", *files)
+    all_index = staging / "built.adb"
+    command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
+    entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
+    exact = getattr(args, "exact_base", False)
+    if exact:
+        entries = [entry for entry in entries if entry["name"] not in installed]
+        if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
+            raise ValueError("Supplement contains a non-portable package origin")
+    return apk, verify_apk, baseline, entries
+
+
+def build_feed(args, source, staging, tag, expected, feed, key, public, files, *, installed, canonical=None, candidates=None):
+    if canonical is None:
+        canonical = staging / "canonical"
+        extract_feed(feed, canonical)
+    apk, verify_apk, baseline, entries = candidates or prepare_feed_candidates(
+        args, source, staging, expected, key, public, files, installed=installed, canonical=canonical)
+    exact = getattr(args, "exact_base", False)
+    qualification = bool(getattr(args, "qualification_public_key", None))
     with tempfile.TemporaryDirectory(prefix=".jidu6111-apk-", dir=args.output.parent) as output:
         result = Path(output) / "feed"
         result.mkdir()
-        command(*verify_apk, "verify", *files)
-        all_index = staging / "built.adb"
-        command(*apk, "mkndx", "--sign", key, "--output", all_index, *files)
-        entries = list(compatible_entries(package_entries(apk, all_index), canonical_entries, expected))
-        exact = getattr(args, "exact_base", False)
-        if exact:
-            entries = [entry for entry in entries if entry["name"] not in installed]
-            if any(not isinstance(entry.get("origin"), str) or entry["origin"].startswith("/") for entry in entries):
-                raise ValueError("Supplement contains a non-portable package origin")
         selected = [entry for entry in entries if entry["name"] == args.package]
         if len(selected) != 1:
             raise ValueError("No new APK for the requested name. Keep the published APK or bump the recipe release.")
@@ -1849,6 +2013,8 @@ def main():
     build.add_argument("--recipe")
     build.add_argument("--dependency-recipe", action="append", default=[], metavar="NAME=PATH",
                        help="Additional trusted recipe for a dependency; repeat as needed")
+    build.add_argument("--collection-output", type=lambda value: Path(value).absolute(),
+                       help="Atomically publish all feeds under this new directory")
     build.add_argument("--also-package", action="append", nargs=2, metavar=("NAME", "OUTPUT"),
                        help="Select and compile another package in the same native batch; exact-base only")
     build.add_argument("--ccache", action="store_true", help="Enable shared native compiler cache")
@@ -1868,7 +2034,10 @@ def main():
             for path in prune_retired_sdks(build_root(), GitHub(REPO), apply=args.apply):
                 print(("Removed" if args.apply else "Would remove") + f" {path}")
         else:
-            compile_package(args)
+            if args.collection_output:
+                compile_collection(args)
+            else:
+                compile_package(args)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 1

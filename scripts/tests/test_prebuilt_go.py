@@ -19,7 +19,7 @@ class PrebuiltGoTests(unittest.TestCase):
             cache = Path(directory)
             folder = cache / "prebuilt-go"
             folder.mkdir(mode=0o700)
-            archive = folder / pb.PREBUILT_GO["archive"]
+            archive = folder / pb.prebuilt_go_pin()["archive"]
             with tarfile.open(archive, "w:gz") as tar:
                 for name, data, mode in (
                     ("go/bin/go", b"fixture executable", 0o755),
@@ -30,14 +30,14 @@ class PrebuiltGoTests(unittest.TestCase):
                     member.size = len(data)
                     member.mode = mode
                     tar.addfile(member, io.BytesIO(data))
-            pin = pb.PREBUILT_GO | {
+            pin = pb.prebuilt_go_pin() | {
                 "size": archive.stat().st_size,
                 "sha256": pb.digest(archive),
             }
             root = folder / pin["version"]
             result = {"root": str(root), "version": "go version go1.27.4 linux/amd64",
                       "tree_sha256": "fixture"}
-            with patch.object(pb, "PREBUILT_GO", pin), \
+            with patch.object(pb, "prebuilt_go_pin", return_value=pin), \
                     patch.object(pb.os, "uname", return_value=os.uname()), \
                     patch.object(pb, "external_go_bootstrap", return_value=result) as version:
                 first = pb.prepare_prebuilt_go(cache)
@@ -55,7 +55,7 @@ class PrebuiltGoTests(unittest.TestCase):
             cache = Path(directory)
             folder = cache / "prebuilt-go"
             folder.mkdir(mode=0o700)
-            archive = folder / pb.PREBUILT_GO["archive"]
+            archive = folder / pb.prebuilt_go_pin()["archive"]
             archive.write_bytes(b"old corrupt archive")
             def download(argv, **kwargs):
                 candidate = Path(argv[argv.index("--output") + 1])
@@ -75,7 +75,7 @@ class PrebuiltGoTests(unittest.TestCase):
             folder.mkdir(mode=0o700)
             target = cache / "untrusted"
             target.write_bytes(b"untrusted archive")
-            (folder / pb.PREBUILT_GO["archive"]).symlink_to(target)
+            (folder / pb.prebuilt_go_pin()["archive"]).symlink_to(target)
             with patch.object(pb, "external_go_bootstrap") as executable:
                 with self.assertRaisesRegex(ValueError, "Unexpected Go archive"):
                     pb.prepare_prebuilt_go(cache)
@@ -93,10 +93,10 @@ class PrebuiltGoTests(unittest.TestCase):
             recipe.write_text("include ../golang-version.mk\n\n$(eval $(call HostBuild))\n")
             bootstrap.write_text("native bootstrap")
             version.write_text("define Host/Install\nnative install\nendef\n")
-            pin = pb.PREBUILT_GO | {"recipe": pb.digest(recipe),
+            pin = pb.prebuilt_go_pin() | {"recipe": pb.digest(recipe),
                                    "bootstrap_recipe": pb.digest(bootstrap),
                                    "version_mk": pb.digest(version), "helpers": {}}
-            with patch.object(pb, "PREBUILT_GO", pin):
+            with patch.object(pb, "prebuilt_go_pin", return_value=pin):
                 pb.prebuilt_go_recipe(recipes, {}, warm=False)
                 text = recipe.read_text()
                 self.assertIn("Using verified official prebuilt Go", text)

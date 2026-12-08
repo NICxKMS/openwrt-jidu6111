@@ -122,6 +122,36 @@ one inactive group. This leaves exact SDK archives, feeds and downloads intact.
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
+## Maintained supplemental collection
+
+Build the entire maintained optional collection with one command:
+
+    python3 -B scripts/build-supplements.py --local-base /private/firmware-build \
+        --key /private/firmware.pem --output /private/new-collection
+
+For a managed published release, replace --local-base with --channel and
+optionally --tag. A retained matching SDK is required. The launcher resolves
+Vantage latest stable once, materializes the reviewed AdGuard recipes,
+and retains the recipe snapshots and upstream provenance alongside the
+verified feeds. Native ccache and verified prebuilt Go are enabled for this
+known Go-containing collection; --no-ccache and --source-go retain the
+alternatives. --qualification-public-key supports the existing test-key path.
+Use --luci-checkout if the exact pinned LuCI Git revision is not in the
+persistent firmware checkout.
+
+For an isolated native OpenWrt feed preparation (no signing or compilation), use:
+
+    python3 -B scripts/build-supplements.py --prepare-feed-only --output /private/new-native-feed
+
+The resulting feed/ contains the optimized engine and reviewed optional recipes;
+the alternative recipe remains outside the feed. A native src-link feed can
+reference this directory. The native configuration preview passed; do not add
+it to the sealed firmware release workspace until full-build qualification.
+
+Both engine variants remain separate feeds. The collection is exposed only
+after all requested subsets and both combined exact-base installation
+simulations pass. Nothing is installed or published automatically.
+
 ## Native multi-package compilation (exact-base qualification)
 
 Use the existing SDK builder with repeatable `--also-package NAME OUTPUT` to
@@ -140,14 +170,18 @@ engine marker and exports the second engine while retaining the native
 configuration and unrelated objects. Reviewed Vantage asset-only recipe updates
 can reuse the collection workspace when all other identities and native recipe
 contracts match. Native clean runs for the changed application; package outputs
-are regenerated. Native dependency or build-rule changes remain isolated.
+are regenerated. Native dependency or build-rule changes remain isolated. For an atomic batch, use
+`--collection-output DIRECTORY` and name every feed directly beneath that
+new directory. The complete collection is verified before a single rename.
+Legacy separate output paths are supported but cannot provide a single atomic
+rename across distinct directories.
 
 For a verified unpublished firmware directory, use `--local-base DIRECTORY`
 with `--exact-base` instead of `--channel`. The complete manifest, assets,
 signing identity and retained SDK must match; receipts are labeled
 `local-unpublished-<build-id>` and are not published release receipts.
 
-Use `--ccache` to opt in to the same shared native Make compiler-cache
+For individual builds, use `--ccache` to opt in to the same shared native Make compiler-cache
 settings as firmware builds, with the configured 4 GiB default and the live
 space guard monitoring the cache filesystem. No Kconfig mutation or cache
 path rewriting is required. Existing single-package commands remain valid.
@@ -158,12 +192,14 @@ For the reviewed Go 1.27.4 Linux AMD64 native recipe, set
 `JIDU6111_PREBUILT_GO=1` when using the managed supplemental build command
 (or pass `--prebuilt-go` directly to `scripts/package_build.py build`).
 The official distribution and reviewed native recipe are pinned in
-`sources/prebuilt-go.json` and acquired by the existing `prebuilt.py` resource
-manager. The archive is checked by SHA-256 and byte length, cached under
+`sources/prebuilt-go.json` and acquired by `prebuilt_go.py` using the existing prebuilt resource verification helpers. The archive is checked by SHA-256 and byte length, cached under
 the shared download directory, and its extracted files are checked against
 the archive before executing the compiler. Native OpenWrt preparation,
 installation, compiler helpers, cross-compilation and APK verification
-remain in use. The historical bootstrap chain, final host compiler compilation and
+remain in use. Unlike the source-built OpenWrt host compiler, the official distribution is
+not a PIE executable on the reviewed Linux x86-64 host. This is a host
+hardening trade-off; native target compilation flags are unchanged.
+The historical bootstrap chain, final host compiler compilation and
 redundant host source extraction are skipped. The external distribution is a read-only build
 input; a native SDK still stages its own installed host tools.
 
@@ -171,8 +207,8 @@ Prebuilt mode has a separate compatibility identity, binds the actual
 reviewed Go recipe and integration, and refuses unreviewed recipe versions.
 Do not combine it with `JIDU6111_GO_BOOTSTRAP` or external Go recipes.
 Unset `JIDU6111_PREBUILT_GO` to use the existing source build path.
-This option is not yet the default; qualify real Go packages before
-promoting it. It does not change the firmware's resolved configuration.
+It is enabled by default in the maintained collection launcher, not for
+unrelated individual packages. It does not change the firmware's resolved configuration.
 
 ## AdGuard Home first-run setup
 

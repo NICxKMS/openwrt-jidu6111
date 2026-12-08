@@ -75,16 +75,25 @@ def materialize(output, source=None):
         with archive.open('wb') as target:
             subprocess.run(['git', '-c', 'tar.umask=0022', '-C', source, 'archive', '--format=tar', commit, 'LICENSE', *PACKAGES], stdout=target, check=True)
         with archive.open('rb') as stream:
-            release['archive_sha256'] = sha256(stream.read()).hexdigest()
+            checksum = sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                checksum.update(block)
+            release['archive_sha256'] = checksum.hexdigest()
         result = work / 'recipes'
         result.mkdir()
         with tarfile.open(archive) as tar:
-            for item in tar.getmembers():
+            members = tar.getmembers()
+            for item in members:
                 parts = Path(item.name).parts
                 if (not parts or parts[0] not in ('LICENSE', *PACKAGES) or '..' in parts
                         or not (item.isdir() or item.isfile())):
                     raise ValueError('Unexpected Vantage archive member')
-            tar.extractall(result, filter='data')
+            tar.extractall(result, members=members, filter='data')
+            # data_filter ignores directory modes; restore Git archive's
+            # canonical directory permissions inside private staging.
+            for item in members:
+                if item.isdir():
+                    (result / item.name).chmod(0o755)
         for package in PACKAGES:
             makefile = result / package / 'Makefile'
             text = makefile.read_text()

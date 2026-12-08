@@ -96,6 +96,69 @@ class NativeBatchTests(unittest.TestCase):
             makefile.write_text(makefile.read_text().replace("+luci-base","+libc"))
             self.assertFalse(pb.vantage_asset_update(name,old,new))
 
+    def test_go_namespace_invariant_to_primary_order_and_asset_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            theme, demo = root/"theme", root/"demo"
+            (theme/"htdocs").mkdir(parents=True)
+            demo.mkdir()
+            (theme/"Makefile").write_text("PKG_NAME:=luci-theme-vantage\nPKG_VERSION:=1.3.1\nPKG_RELEASE:=2\n")
+            (theme/"htdocs/style.css").write_text("before")
+            (demo/"Makefile").write_text("PKG_NAME:=demo\n")
+            first = SimpleNamespace(package="luci-theme-vantage", recipe=str(theme),
+                                   dependency_recipe=["demo="+str(demo)], bootstrap_provenance=None)
+            second = SimpleNamespace(package="demo", recipe=str(demo),
+                                    dependency_recipe=["luci-theme-vantage="+str(theme)], bootstrap_provenance=None)
+            base = {"build_id":"fixture"}
+            previous = pb.go_cache_namespace(first, base)
+            self.assertEqual(previous, pb.go_cache_namespace(second, base))
+            (theme/"htdocs/style.css").write_text("after")
+            self.assertEqual(previous, pb.go_cache_namespace(second, base))
+            (demo/"Makefile").write_text("PKG_NAME:=demo\nPKG_RELEASE:=2\n")
+            self.assertNotEqual(previous, pb.go_cache_namespace(second, base))
+
+    def test_publication_is_not_called_after_failed_combined_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root/"verified"
+            source.mkdir()
+            (source/"receipt").write_text("verified")
+            final = root/"output"
+            other = root/"other"
+            other.mkdir()
+            with self.assertRaisesRegex(ValueError, "appeared"):
+                pb.publish_collection([(source, final), (source, other)])
+            self.assertFalse(final.exists())
+
+    def test_atomic_collection_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root/"collection"
+            args = SimpleNamespace(collection_output=target, output=target/"a",
+                                   also_package=[("other", target/"b")],
+                                   exact_base=True, next_profile=None)
+            def fake_build(build):
+                self.assertFalse(target.exists())
+                build.output.mkdir()
+                for _, path in build.also_package:
+                    Path(path).mkdir()
+            with patch.object(pb, "build_root", return_value=root/"native"), \
+                    patch.object(pb, "compile_package", side_effect=fake_build):
+                pb.compile_collection(args)
+            self.assertEqual({p.name for p in target.iterdir()}, {"a","b"})
+            failed = root/"failed"
+            args.collection_output, args.output = failed, failed/"a"
+            args.also_package = [("other",failed/"b")]
+            def fail(build):
+                build.output.mkdir()
+                raise ValueError("solver failure")
+            with patch.object(pb, "build_root", return_value=root/"native"), \
+                    patch.object(pb, "compile_package", side_effect=fail):
+                with self.assertRaisesRegex(ValueError,"solver failure"):
+                    pb.compile_collection(args)
+            self.assertFalse(failed.exists())
+            self.assertFalse(list(root.glob(".jidu-collection-*")))
+
     def test_ccache_separation_and_native_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -146,10 +209,16 @@ class NativeBatchTests(unittest.TestCase):
                     stack.enter_context(patch.object(pb, name, return_value=value))
                 stack.enter_context(patch.object(pb, "package_recipe", side_effect=lambda _, name: "package/"+name))
                 stack.enter_context(patch.object(pb.subprocess, "run", side_effect=run))
+                prepare = stack.enter_context(patch.object(pb, "prepare_feed_candidates", return_value="candidate"))
+                combined = stack.enter_context(patch.object(pb, "verify_collection"))
+                expose = stack.enter_context(patch.object(pb, "publish_collection"))
                 publish = stack.enter_context(patch.object(pb, "build_feed", return_value="1.0-r1"))
                 pb.build_supplement(args, root, staging, "local", {"build_id":"fixture"}, root/"feed",
                                     root/"key", b"public", installed={}, native=native,
                                     shared=True, canonical=root/"canonical")
+            self.assertEqual(prepare.call_count, 1)
+            self.assertEqual(combined.call_count, 1)
+            self.assertEqual(expose.call_count, 1)
             self.assertEqual(len(compile_calls), 1)
             self.assertEqual(compile_calls[0][-1], "package/compile")
             self.assertIn("package/builddirs-compile=first second", compile_calls[0])

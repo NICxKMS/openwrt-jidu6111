@@ -26,7 +26,7 @@ A test result is not a substitute for actual APK/firmware qualification.
 | C01 | Full file-mode recipe fingerprints (PR #40) | Implemented | Mode-only changes select a different recipe digest. |
 | C02 | Atomic AdGuard profile marker replacement and restoration | Implemented | Read-only markers work in both directions; disposable read-only recipe roots become owner-writable without modifying input roots or nested payload modes; no stale temporary files on handled failures. |
 | C03 | Nested recipe directory modes and common profile comparison | Implemented | Both digests change on directory-mode changes; paired validation uses the same rules. Real APK fixture qualification remains pending. |
-| C04 | Consistent source materialization and umask | Partial | LuCI AdGuard materializer now pins archive and patch permission behavior to 022; review remaining materializers and local preparation separately. |
+| C04 | Consistent source materialization and umask | Implemented for maintained supplements | Vantage archive directory modes and AdGuard Git recipe modes are independent of the caller umask; native package install modes remain authoritative. |
 | C05 | Canonical build-root configuration | Investigated | Use the default build root for ordinary builds; explicitly select another root only when isolation is needed. |
 | C06 | Consistent cache path, ownership and overlap checks | Implemented | Shared download validator across all managed builders; protects current and default roots, native checkout, exact SDK and recovery directories. Local compiler-cache overlap and write-permission checks match release policy. |
 | C07 | Guard separately mounted compiler-cache filesystem | Implemented | Uses actual configured local cache directory; reserve unchanged. |
@@ -41,8 +41,8 @@ A test result is not a substitute for actual APK/firmware qualification.
 | P01 | Configurable ccache size and 4 GiB trial | Implemented | Native CCACHE_MAXSIZE=4Gi; compiler flags and resolved Kconfig unchanged. Measure before 8 GiB. |
 | P02 | Narrow package-level invalidation | Measure first | Demonstrate safe native rebuilding of an isolated userspace change, with correct APK and image output. Unknown changes keep conservative cleanup. |
 | P03 | Application-only SDK reuse beyond AdGuard | Partial | Narrow Vantage asset-only transitions use native package clean with unchanged recipe contract; unrelated dependency inputs remain isolated. A local test-only Vantage release bump/asset change and restoration passed with all sampled native object bytes unchanged. Other applications are not generalized. |
-| P04 | Narrow broad helper-script invalidation | Measure first | Identify a real needless rebuild and exclude only demonstrably non-native inputs. |
-| P05 | Go cache namespace reuse | Measure first | Show avoidable compilation time; validate actual Go and CGO ABI compatibility. |
+| P04 | Narrow broad helper-script invalidation | Partial | Optional Go resource consumer uses the original firmware OCI verifier without changing its bytes. General firmware identity migration remains conservative. |
+| P05 | Go cache namespace reuse | Implemented for shared collections | Stable exact-base and native recipe contracts; primary output order and reviewed Vantage assets no longer fragment Go action cache. Unknown native recipes stay isolated. |
 | P06 | Firmware AUTOREMOVE | Keep | Required by current prebuilt host-tool import contract; revisit only after measured warm-build evidence and prebuilt qualification. |
 | P07 | Official host tools / external GCC | Keep | Verified pinned OCI layers and native stamps. |
 | P08 | Supplemental native SDK sharing | Implemented | Compatible selected recipes compile in one native dependency graph; paired AdGuard profile pass keeps the complete selection. Exact SDK and signing checks retained. |
@@ -50,7 +50,7 @@ A test result is not a substitute for actual APK/firmware qualification.
 | P10 | Existing native compatibility epoch | Keep | Bump when native preparation or compilation compatibility changes; no extra automatic engine. |
 | P11 | Shared download lock and sequential builds | Keep | Personal single-build workflow; no concurrency redesign. |
 | P12 | Rootfs cache disabled, GCC only, no LTO, Qualcomm BE | Keep | Preserve canonical build policy. |
-| P13 | Official prebuilt Go | Implemented | Opt-in reviewed host distribution and native recipe, no historical bootstrap or redundant host source unpack. Resource acquisition uses the existing prebuilt manager. |
+| P13 | Official prebuilt Go | Implemented | Opt-in reviewed host distribution and native recipe, no historical bootstrap or redundant host source unpack. Resource acquisition uses the existing prebuilt verification helpers; the firmware importer remains unchanged. |
 | S01 | Improve storage-report and obsolete group visibility | Partial | Nested totals, external toolchain, protected archives and readiness labels added; do not infer obsolete/busy status from marker presence. |
 | S02 | Advisory low-space warning | Implemented | Report warns below 20 GiB; existing reserve unchanged; no automatic deletion. |
 | S03 | Explicit cleanup and exact SDK retention | Keep | Existing previews and release-aware pruning; preserve active firmware and recovery assets. |
@@ -69,6 +69,9 @@ A test result is not a substitute for actual APK/firmware qualification.
 | T05 | Supplemental cold/warm build and paired profile reuse | Implemented | Eleven-package initial SDK build 380.44 s, identical warm build 43.92 s; twelve-feed paired warm build 99.83 s. 31 artifact hashes verified and 666 unrelated object hashes/timestamps unchanged. |
 | T06 | Compare independently verified outputs; record timing, jobs, cache state and disk use | Implemented for the supplemental qualification | Eight jobs; combined offline APK solver passed with either AdGuard variant and all 199 installed base packages. Full firmware requalification remains separate. |
 | T07 | Adjust capacity or approve conditional changes using measurements | Measure first |
+| T08 | Atomic supplemental collection and combined solver | Passed | 69.39 s paired warm build; all 31 assets identical to previous 12-feed result. Both engine combinations preserve the exact base. |
+| T09 | Native downstream feed configuration preview | Passed (configuration only) | 11 optional roots and two extra module dependencies; no installed package selections changed. Only feed registration differs outside package selections. Kernel ABI and full images still require a real build. |
+| T10 | Standard collection launcher and canonical recipe modes | Passed locally | Cold collection 459.44 s; 12 feeds, 31 asset hashes, both combined solver checks. Independent native-feed snapshot matches materialized recipe hashes. Same-version artifact differences require release identity reconciliation before publication. |
 
 Do not delete useful caches just to benchmark. Start with the next normal build;
 keep private logs, signing keys, SDKs and recovery artifacts outside Git. No
