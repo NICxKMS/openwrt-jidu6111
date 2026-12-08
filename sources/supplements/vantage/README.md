@@ -39,7 +39,9 @@ python3 sources/supplements/vantage/materialize.py /path/to/new-vantage-recipes
 
 The output must be a new directory under an existing parent. Without
 `--source`, the materializer fetches the resolved stable tag from GitHub.
-Use `--source /path/to/local-repository` to reuse a Git repository containing
+CI uses `--approved-only` to verify the checked-in release without API discovery.
+For local latest-release discovery, an optional read-only token can be supplied
+via `JIDU6111_VANTAGE_READ_TOKEN`. Use `--source /path/to/local-repository` to reuse a Git repository containing
 the resolved commit.
 
 ## Build and install

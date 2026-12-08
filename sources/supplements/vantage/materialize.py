@@ -2,6 +2,7 @@
 """Materialize latest stable Vantage recipes; never execute upstream installers."""
 import argparse
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -47,8 +48,12 @@ def git(source, *args):
 
 
 def api_json(path):
-    request = Request(API + path, headers={'Accept': 'application/vnd.github+json',
-                                          'User-Agent': 'jidu6111-vantage-materializer'})
+    headers = {'Accept': 'application/vnd.github+json',
+               'User-Agent': 'jidu6111-vantage-materializer'}
+    token = os.environ.get('JIDU6111_VANTAGE_READ_TOKEN')
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    request = Request(API + path, headers=headers)
     with urlopen(request, timeout=30) as response:
         return json.load(response)
 
@@ -98,13 +103,14 @@ def validate_recipe_contract(package, directory):
         raise ValueError(f"Changed Vantage build contract requires review: {package}")
 
 
-def materialize(output, source=None):
+def materialize(output, source=None, *, approved_only=False):
     if not hasattr(tarfile, "data_filter"):
         raise ValueError("Vantage materialization requires Python with tarfile.data_filter support (3.10.12+, 3.11.4+, or 3.12+)")
     output = output.absolute()
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise ValueError('OUTPUT must be a new directory under an existing parent')
-    release = resolve_latest()
+    release = ({key: APPROVED_RELEASE[key] for key in ("tag", "tag_sha", "commit", "tree")}
+               if approved_only else resolve_latest())
     require_approved_release(release)
     tag, commit, tree = (release[k] for k in ('tag', 'commit', 'tree'))
     version = tag[1:]
@@ -167,8 +173,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('--source', type=Path, help='Existing local Git repository containing the resolved latest release commit')
+    parser.add_argument('--approved-only', action='store_true', help='Use the approved exact release without API discovery')
     args = parser.parse_args()
     try:
-        print(materialize(args.output, args.source))
+        print(materialize(args.output, args.source, approved_only=args.approved_only))
     except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError, KeyError, TypeError) as exc:
         parser.exit(1, f'{exc}\n')

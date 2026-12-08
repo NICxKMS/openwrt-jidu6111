@@ -6,7 +6,7 @@ This guide is for developers. To install a published image, use the [installatio
 
 ## Requirements
 
-Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python 3.10+ and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo.
+Use x86-64 Linux (including WSL2), Ubuntu/Debian build dependencies, Git, Python with tarfile.data_filter support (3.10.12+, 3.11.4+, or 3.12+) for native feeds and prebuilt Go, and a Linux filesystem. Keep source paths simple and free of spaces. Build as a normal user. The dependency installer uses sudo.
 
 Check host free space, available RAM and CPU before starting. The existing [local space advisory](../scripts/local-space.sh) uses these estimates of free disk space, not hard minimums or total workspace sizes:
 

@@ -12,6 +12,8 @@ from prebuilt import digest, owned_blob, verified
 
 def acquire_go(cache, pin):
     """Acquire the verified official host distribution under the download lock."""
+    if not hasattr(tarfile, "data_filter"):
+        raise ValueError("Prebuilt Go requires Python tarfile.data_filter support (3.10.12+, 3.11.4+, or 3.12+)")
     if (os.uname().sysname, os.uname().machine) != ("Linux", "x86_64"):
         raise ValueError("Prebuilt Go requires a Linux x86-64 build host")
     if (not re.fullmatch(r"go[0-9]+\.[0-9]+\.[0-9]+", pin["version"])

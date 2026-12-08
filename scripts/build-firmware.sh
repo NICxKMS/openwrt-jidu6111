@@ -95,6 +95,7 @@ if [[ -n $native_feed ]]; then
     [[ $native_feed =~ ^/[A-Za-z0-9_./+-]+$ ]] || fail 'Use a simple native feed snapshot path.'
     [[ $commit == "$(git -C "$project" rev-parse HEAD)" ]] || fail 'Native feed mode requires the current reviewed launcher revision.'
     [[ -z $(git -C "$project" status --porcelain --untracked-files=all) ]] || fail 'Commit native build integration before qualification.'
+    python3 -c 'import tarfile; assert hasattr(tarfile, "data_filter")' || fail 'Native builds require Python with tarfile.data_filter support (3.10.12+, 3.11.4+, or 3.12+).'
     native_identity=$(python3 -B "$project/scripts/native_firmware.py" identity "$native_feed")
 fi
 build_inputs=$(
@@ -282,7 +283,9 @@ collector="$source/scripts/firmware_artifacts.py"
 openwrt="$source/openwrt"
 "${guard[@]}" make -C "$source" source
 if [[ ! -f $workspace/prepared ]]; then
-    "${guard[@]}" make -C "$source" feeds
+    if [[ -z $native_feed || ! -f $workspace/native-input/preparation.json ]]; then
+        "${guard[@]}" make -C "$source" feeds
+    fi
     if [[ -n $native_feed ]]; then
         export JIDU6111_NATIVE_FEED="$workspace/native-input"
         "${guard[@]}" python3 -B "$project/scripts/native_firmware.py" prepare \

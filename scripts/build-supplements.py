@@ -75,7 +75,8 @@ def build(args):
             subprocess.run(["git", "-C", luci, "fetch", "--no-tags", "--depth=1",
                             "https://github.com/openwrt/luci.git", materializer.PIN], check=True)
         run("scripts/materialize-luci-adguardhome.py", luci, luci_recipe)
-        run("sources/supplements/vantage/materialize.py", vantage)
+        run("sources/supplements/vantage/materialize.py", vantage,
+            *(["--approved-only"] if getattr(args, "approved_vantage_only", False) else []))
         feeds = result / "feeds"
         overrides = {name: vantage / name for name in VANTAGE}
         overrides.update({"luci-app-status-leds": ROOT / "sources/supplements/status-leds",
@@ -130,6 +131,8 @@ def main():
     parser.add_argument("--qualification-public-key", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--luci-checkout", type=Path)
+    parser.add_argument("--approved-vantage-only", action="store_true",
+                        help="Verify the approved Vantage source without rolling API discovery")
     parser.add_argument("--adguard-profile", choices=("experimental", "optimized"), default="experimental",
                         help="Select one engine for preparation or compilation (default: experimental)")
     parser.add_argument("--jobs", default="8")

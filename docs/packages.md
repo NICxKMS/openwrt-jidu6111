@@ -147,7 +147,7 @@ except the version/release, use the native-first dispatcher:
     python3 -B scripts/update-package.py --recipe /trusted/updated-recipe \
         --key /private/firmware.pem --output /private/new-package-feed luci-theme-vantage
 
-The exact matching current firmware buildroot is reused. A higher package
+The exact matching current firmware buildroot and its verified retained SDK archive are required. A higher package
 version/release is required. Compilation and packaging use native OpenWrt
 targets and an isolated APK output directory. The original recipe, source
 seal, resolved configuration and original APK hashes must verify again
@@ -170,6 +170,9 @@ the exact old and new input identities and permits only the reviewed
 host-only Makefile transition. Its default mode is read-only; --apply
 records the transition and replaces the identity markers under build locks.
 It does not authorize other source, feed, compiler or configuration changes.
+The earlier 316625f Makefile-only reconciliation cannot migrate that workspace
+to later native helper revisions. Use an independent managed build root for a
+new full build; preserve the existing workspace and its retained SDK.
 
 ## Maintained supplemental collection
 
@@ -213,8 +216,8 @@ all their native dependencies), rather than rebuilding the SDK default
 firmware package selection. The existing APK solver produces and verifies each
 requested output feed independently. The graph remains part of native cache
 identity; conflicting recipes require separate groups. The historical paired-profile
-option remains available, but normal firmware and collection builds select
-only one engine. Reviewed Vantage asset-only recipe updates
+option is limited to standalone AdGuard outputs; multi-package collections
+must select one engine. Normal firmware builds select one engine. Reviewed Vantage asset-only recipe updates
 can reuse the collection workspace when all other identities and native recipe
 contracts match. Native clean runs for the changed application; package outputs
 are regenerated. Native dependency or build-rule changes remain isolated. For an atomic batch, use
@@ -235,9 +238,9 @@ path rewriting is required. Existing single-package commands remain valid.
 
 ## Official prebuilt host Go (opt-in qualification)
 
-For the reviewed Go 1.27.4 Linux AMD64 native recipe, set
-`JIDU6111_PREBUILT_GO=1` when using the managed supplemental build command
-(or pass `--prebuilt-go` directly to `scripts/package_build.py build`).
+For the reviewed Go 1.27.4 Linux AMD64 native recipe, the collection launcher
+enables prebuilt Go by default. For direct `scripts/package_build.py build` calls,
+pass `--prebuilt-go` or set `JIDU6111_PREBUILT_GO=1`.
 The official distribution and reviewed native recipe are pinned in
 `sources/prebuilt-go.json` and acquired by `prebuilt_go.py` using the existing prebuilt resource verification helpers. The archive is checked by SHA-256 and byte length, cached under
 the shared download directory, and its extracted files are checked against
@@ -253,9 +256,10 @@ input; a native SDK still stages its own installed host tools.
 Prebuilt mode has a separate compatibility identity, binds the actual
 reviewed Go recipe and integration, and refuses unreviewed recipe versions.
 Do not combine it with `JIDU6111_GO_BOOTSTRAP` or external Go recipes.
-Unset `JIDU6111_PREBUILT_GO` to use the existing source build path.
-It is enabled by default in the maintained collection launcher, not for
-unrelated individual packages. It does not change the firmware's resolved configuration.
+Use `--source-go` with the maintained collection launcher to build from source.
+For direct package-builder calls, omit `--prebuilt-go` and unset
+`JIDU6111_PREBUILT_GO`. Prebuilt Go is not enabled by default for unrelated
+individual packages. It does not change the firmware's resolved configuration.
 
 ## AdGuard Home first-run setup
 

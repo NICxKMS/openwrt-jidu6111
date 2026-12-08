@@ -19,7 +19,7 @@ import tempfile
 from firmware_artifacts import command, output_json, safe_file, verify_simulated_inventory
 from prebuilt_go import acquire_go
 from release_feed import extract_feed
-from release_storage import build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
+from release_storage import atomic_text, build_root, cleanup, prepare_download_cache as package_download_cache, prune_package_cache
 from release_workflow import (GitHub, MANIFEST, MANIFEST_LIMIT, REPO, TAGS, active_release,
                               channel_of, checked_file, digest, eligible, remote_assets, verify_local, version_key)
 
@@ -523,6 +523,8 @@ def verify_builder_digest(expected):
 def profile_variants(args):
     """One exact SDK, one package, two independently published recipes."""
     next_profile = getattr(args, "next_profile", None)
+    if next_profile and getattr(args, "also_package", None):
+        raise ValueError("Build one AdGuard profile per multi-package collection")
     if not next_profile:
         return [args]
     if (args.package != "adguardhome" or not args.exact_base
@@ -1014,7 +1016,7 @@ def prepare_prebuilt_go(cache):
                          "integration_sha256": sha256(PREBUILT_GO_RECIPE_ADDITION.encode()).hexdigest()}
 
 
-def prebuilt_go_recipe(recipes, provenance, *, warm):
+def prebuilt_go_recipe(recipes, provenance, *, warm, temporary_dir=None):
     """Keep native preparation/installation, importing only the reviewed host Go."""
     root = recipes / "feeds/packages/lang/golang"
     pin = prebuilt_go_pin()
@@ -1034,7 +1036,8 @@ def prebuilt_go_recipe(recipes, provenance, *, warm):
     else:
         if digest(recipe) != pin["recipe"] or original.count(needle) != 1:
             raise ValueError("Prebuilt Go native install contract changed")
-        recipe.write_text(original.replace(needle, needle + addition))
+        atomic_text(recipe, original.replace(needle, needle + addition), mode=recipe.stat().st_mode & 0o777,
+                    temporary_dir=temporary_dir)
 
 
 @contextmanager
@@ -1049,6 +1052,13 @@ def locked_downloads(cache):
 
 def batch_outputs(args):
     """Additional requested packages share the primary recipe graph."""
+    if hasattr(args, "validated_outputs"):
+        result = []
+        for name, output in args.validated_outputs:
+            item = copy(args)
+            item.package, item.output = name, output
+            result.append(item)
+        return result
     extra = getattr(args, "also_package", None) or []
     if extra and not args.exact_base:
         raise ValueError("Batch selection requires exact-base")
@@ -1096,11 +1106,14 @@ def compile_package(args):
         variant.output = variant.output.parent.resolve(strict=True) / variant.output.name
         if variant.output.exists() or variant.output.is_symlink() or not variant.output.parent.is_dir():
             raise ValueError("OUTPUT must name a new directory under an existing parent")
-    outputs = [item for variant in variants for item in batch_outputs(variant)]
-    for item in outputs:
-        item.output = item.output.parent.resolve(strict=True) / item.output.name
-        if item.output.exists() or item.output.is_symlink() or not item.output.parent.is_dir():
-            raise ValueError("OUTPUT must name a new directory under an existing parent")
+    outputs = []
+    for variant in variants:
+        resolved = batch_outputs(variant)
+        for item in resolved:
+            if item.output.exists() or item.output.is_symlink() or not item.output.parent.is_dir():
+                raise ValueError("OUTPUT must name a new directory under an existing parent")
+        variant.validated_outputs = tuple((item.package, item.output) for item in resolved)
+        outputs.extend(resolved)
     if len({v.output for v in outputs}) != len(outputs):
         raise ValueError("Package outputs must be distinct")
     bootstrap = external_go_bootstrap(getattr(args, "go_bootstrap", None) or os.environ.get("JIDU6111_GO_BOOTSTRAP"))
@@ -1330,6 +1343,8 @@ def preflight_supplement(variants, staging, feed, cache):
 
 def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, installed, variants=None, native=None, shared=False, download_fd=None, canonical=None):
     variants = variants or [args]
+    if len(variants) > 1 and getattr(args, "also_package", None):
+        raise ValueError("Build one AdGuard profile per multi-package collection")
     native = native or staging
     source, recipes = native / "openwrt", native / "recipes"
     warm = source.is_dir()
@@ -1418,7 +1433,6 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
     previous = warm
     batch = bool(getattr(args, "also_package", None))
     pending = []
-    first_feeds = []
     for i, variant in enumerate(variants):
         print(f"Building {variant.package} recipe {variant.recipe} in {source}", flush=True)
         verify_builder_digest(variant.builder_sha256)
@@ -1444,7 +1458,7 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                 # the linked feed list/dependency graph has not changed.
                 if shared and destination is not None and sdk_recipe_matches(destination, variant.recipe_provenance[name]["tree_sha256"]):
                     continue
-                if shared and name == "adguardhome" and destination is not None and (destination / "engine-profile").is_file():
+                if shared and previous and name == "adguardhome" and destination is not None and (destination / "engine-profile").is_file():
                     if adguard_common_digest(destination) == adguard_common_digest(Path(path)):
                         copy_adguard_profile_marker(destination, Path(path))
                         (destination / "Makefile").touch()
@@ -1578,13 +1592,8 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                 phase_feeds.append(item.output)
                 pending.append((item.output, target))
         if batch:
-            # For the alternative engine, combine the verified earlier feeds
-            # with the second engine, never both conflicting package versions.
-            combined = phase_feeds if i == 0 else first_feeds + phase_feeds
             verify_collection(variant, source, staging / f"collection-{i}", expected, key, public,
-                              combined, installed, canonical, alternative=i > 0)
-            if i == 0:
-                first_feeds = phase_feeds
+                              phase_feeds, installed, canonical)
         if shared:
             (native / "selected-package").write_text(selection)
         previous = True
@@ -1776,7 +1785,7 @@ def base_package_constraints(installed, kernel, *, exact=False):
                  for name in sorted(installed))
 
 
-def verify_collection(args, source, staging, expected, key, public, feeds, installed, canonical, *, alternative=False):
+def verify_collection(args, source, staging, expected, key, public, feeds, installed, canonical):
     staging.mkdir()
     keys = staging / "etc/apk/keys"
     keys.mkdir(parents=True)
@@ -1790,8 +1799,6 @@ def verify_collection(args, source, staging, expected, key, public, feeds, insta
         receipt = json.loads((folder / ("qualification.json" if qualification else "firmware.json")).read_text())
         if receipt["build"] != expected or not receipt["exact_base"]:
             raise ValueError("Collection receipt differs from exact base")
-        if alternative and folder == feeds[-1]:
-            files = {name: path for name, path in files.items() if not name.startswith("adguardhome-")}
         for name, checksum in receipt["assets"].items():
             path = safe_file(folder, name)
             if digest(path) != checksum:

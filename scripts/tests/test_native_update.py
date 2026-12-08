@@ -39,6 +39,22 @@ class NativeUpdateTests(unittest.TestCase):
         (transaction/"transaction.json").write_text(json.dumps(record))
         return workspace,transaction,recipe,record
 
+    def test_interrupted_retired_cleanup_does_not_leave_active_journal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            transaction=root/"native-update"
+            transaction.mkdir();(transaction/"transaction.json").write_text("{}")
+            with patch.object(updater.shutil,"rmtree",side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError,"interrupted"):
+                    updater.retire_transaction(transaction)
+            self.assertFalse(transaction.exists())
+            retired=list(root.glob("native-update.retired-*"))
+            self.assertEqual(len(retired),1)
+            self.assertTrue((retired[0]/"transaction.json").is_file())
+            transaction.mkdir()
+            updater.retire_transaction(transaction)
+            self.assertFalse(transaction.exists())
+
     def test_restore_replaces_only_matching_temporary_recipe(self):
         with tempfile.TemporaryDirectory() as directory:
             w,t,recipe,record=self.fixture(Path(directory))

@@ -220,3 +220,34 @@ returned the same existing v1.3.2 snapshot, so this gate did not change the
 frozen package inputs. Explicit local recipes and frozen inputs are still
 operator-trusted. This is not a complete runtime security audit. The previous
 rolling-trust policy described above is superseded by this approval gate.
+
+### PR 43 second review and CI recovery
+
+- The failed verify-feed job at 63a59ef stopped on an unauthenticated
+  GitHub API 403 rate limit, not a failed package build. CI now requests
+  the exact approved Vantage release without API discovery. The tag,
+  commit, tree and archive checks are unchanged. Local latest discovery
+  optionally accepts a read-only token.
+- Native preparation journals the frozen input, verified Go provenance,
+  upstream source seal, feed configuration and original links before
+  modifying live preparation state. Complete recipe copies are published
+  by rename, then indexed with native feeds. Recovery validates the same
+  input and upstream sources, including the exact reviewed Go modification
+  and expected generated link transitions, before resuming. A real isolated
+  pinned-feed qualification injected failure after uninstalling the two
+  overlapping recipes; retry, native configuration and warm preparation
+  all passed without compiling firmware or AdGuard.
+- Cold SDK groups may replace incompatible archived AdGuard recipes;
+  warm profile transitions retain compatibility checks. Multi-package
+  collections select one engine; no verification filter removes engine
+  APKs that remain in published collections. Preflight output paths are
+  retained independently of later signing metadata.
+- Identity journal writes now sync the file and containing directory;
+  native update cleanup retires the verified journal by rename first.
+  The safe tar extraction feature is checked before native builds.
+  SDK prerequisites, historical migration limits, and source-Go options
+  are documented.
+- Local full suite passed 428 tests (421 passed, 7 skipped); additional
+  exact temporary-conflict-link recovery test passed under umask 077.
+  No firmware rebuild, router installation, or current workspace
+  identity override was performed.

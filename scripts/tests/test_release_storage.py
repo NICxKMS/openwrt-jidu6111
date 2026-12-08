@@ -13,6 +13,20 @@ from release_storage import build_root, cleanup
 
 
 class ScratchCleanupTests(unittest.TestCase):
+    def test_atomic_text_syncs_file_before_rename_and_directory_after(self):
+        from release_storage import atomic_text
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);target=root/"record"
+            target.write_text("old")
+            seen=[]
+            def sync(fd):
+                import stat
+                seen.append(("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file",target.read_text()))
+            with patch("release_storage.os.fsync",side_effect=sync):
+                atomic_text(target,"new",mode=0o644)
+            self.assertEqual(seen,[("file","old"),("directory","new")])
+            self.assertEqual(target.stat().st_mode&0o777,0o644)
+
     def test_shared_download_path_rejects_disposable_and_protected_roots(self):
         from release_storage import prepare_download_cache
         with tempfile.TemporaryDirectory() as directory:

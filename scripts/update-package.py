@@ -12,6 +12,7 @@ import signal
 import stat
 import subprocess
 import sys
+import uuid
 from types import SimpleNamespace
 
 import package_build as pb
@@ -132,13 +133,20 @@ def restore(workspace, transaction, descriptors=()):
         raise ValueError("Canonical firmware or index changed; preserve the journal")
 
 
+def retire_transaction(transaction):
+    """Retire verified state before deletion so interrupted cleanup cannot block recovery."""
+    retired = transaction.with_name(f"{transaction.name}.retired-{uuid.uuid4().hex}")
+    transaction.rename(retired)
+    shutil.rmtree(retired)
+
+
 def recover(root):
     with locked(root) as (workspace, _, descriptors):
         transaction = workspace/"native-update"
         if not transaction.is_dir() or transaction.is_symlink():
             raise ValueError("No native update journal to recover")
         restore(workspace, transaction, descriptors)
-        shutil.rmtree(transaction)
+        retire_transaction(transaction)
         print("Native source, configuration and canonical APKs restored.")
 
 
@@ -278,7 +286,7 @@ def native_update(args, root, expected, document, base, incoming):
         if pb.digest(Path(__file__)) != updater_sha256:
             raise ValueError("Native updater changed before publication")
         pb.publish_collection([(result,args.output)])
-        shutil.rmtree(transaction)
+        retire_transaction(transaction)
         print("Verified native package update:",args.output)
         return True
 

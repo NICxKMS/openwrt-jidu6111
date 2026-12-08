@@ -35,10 +35,8 @@ class NativeFirmwareTests(unittest.TestCase):
             (tree / "feeds.conf").write_text("src-git packages https://example.invalid/packages\n")
             frozen = root / "frozen"
             expected = nf.snapshot_identity(snapshot)
-            def native(tree, *args):
-                if args == ("./scripts/feeds", "update", "jidu"):
-                    shutil.copytree(frozen / "feed", tree / "feeds/jidu")
-            with patch.object(nf, "native_command", side_effect=native) as command, \
+            with patch.object(nf, "native_command") as command, \
+                    patch.object(nf, "base_source_seal", return_value="base"), \
                     patch.object(nf, "prebuilt_go_recipe"), \
                     patch.object(nf, "prepare_prebuilt_go", return_value={"root": "/verified/go", "mode": "test"}), \
                     patch.dict(nf.os.environ, {}, clear=False):
@@ -75,6 +73,51 @@ class NativeFirmwareTests(unittest.TestCase):
                 self.assertEqual((tree/"feeds.conf").read_text(),"src-git packages fixture\n")
                 recipe.assert_not_called()
                 command.assert_not_called()
+
+    def test_interrupted_preparation_resumes_only_with_same_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            snapshot=self.snapshot(root/"snapshot")
+            tree=root/"openwrt";(tree/"feeds").mkdir(parents=True)
+            (tree/"feeds.conf").write_text("src-git packages fixture\n")
+            frozen=root/"frozen"
+            go={"root":"/verified/go","mode":"test"}
+            with patch.object(nf,"base_source_seal",return_value="base") as base, \
+                 patch.object(nf,"prepare_prebuilt_go",return_value=go), \
+                 patch.object(nf,"prebuilt_go_recipe"), \
+                 patch.object(nf,"native_command",side_effect=OSError("interrupted indexing")) as command:
+                with self.assertRaisesRegex(OSError,"interrupted indexing"):
+                    nf.prepare(tree,snapshot,frozen,root/"downloads")
+                self.assertTrue((frozen/"preparation.json").is_file())
+                self.assertEqual(nf.recipe_tree_digest(tree/"feeds/jidu"),
+                                 nf.recipe_tree_digest(snapshot/"feed"))
+                command.side_effect=None
+                base.return_value="changed upstream"
+                with self.assertRaisesRegex(ValueError,"upstream sources changed"):
+                    nf.prepare(tree,snapshot,frozen,root/"downloads")
+                base.return_value="base"
+                recipe=tree/"feeds/jidu/adguardhome/Makefile"
+                original=recipe.read_bytes();recipe.write_text("unrecognized edit")
+                with self.assertRaisesRegex(ValueError,"unrelated source edits"):
+                    nf.prepare(tree,snapshot,frozen,root/"downloads")
+                recipe.write_bytes(original)
+                self.assertEqual(nf.prepare(tree,snapshot,frozen,root/"downloads"),go["root"])
+                self.assertEqual((tree/"feeds.conf").read_text().count("src-cpy jidu "),1)
+                self.assertTrue((frozen/"native-inputs.json").is_file())
+
+    def test_retry_accepts_only_exact_temporary_conflict_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree=Path(directory)
+            link=tree/"package/feeds/packages/fwknop"
+            link.parent.mkdir(parents=True)
+            target=tree/"feeds/packages/net/fwknop";target.mkdir(parents=True)
+            link.symlink_to(target)
+            nf.check_preparation_links(tree,{},resuming=True)
+            with self.assertRaisesRegex(ValueError,"Unexpected new feed link"):
+                nf.check_preparation_links(tree,{})
+            link.unlink();link.symlink_to(tree/"unrelated")
+            with self.assertRaisesRegex(ValueError,"Unexpected new feed link"):
+                nf.check_preparation_links(tree,{},resuming=True)
 
     def test_config_preserves_base_and_checks_origins(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -115,6 +158,7 @@ class NativeFirmwareTests(unittest.TestCase):
             script = Path(nf.__file__).with_name("prepare-feeds.sh")
             def seal():
                 return subprocess.check_output(["bash",script,"--snapshot",tree])
+            recipe.chmod(0o644)
             first = seal()
             recipe.chmod(0o600)
             self.assertNotEqual(first,seal())

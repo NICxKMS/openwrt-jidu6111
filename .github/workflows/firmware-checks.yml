@@ -285,7 +285,7 @@ jobs:
           snapshot="$RUNNER_TEMP/jidu-native-feed"
           frozen="$RUNNER_TEMP/jidu-native-frozen"
           cache="$RUNNER_TEMP/jidu-downloads"
-          python3 -B scripts/build-supplements.py --prepare-feed-only --luci-checkout "$PWD/openwrt/feeds/luci" --output "$snapshot"
+          python3 -B scripts/build-supplements.py --prepare-feed-only --approved-vantage-only --luci-checkout "$PWD/openwrt/feeds/luci" --output "$snapshot"
           identity=$(python3 -B scripts/native_firmware.py identity "$snapshot")
           flock -n "$cache" python3 -B scripts/native_firmware.py prepare "$PWD/openwrt" "$snapshot" "$frozen" "$cache" --expected "$identity"
           python3 -B scripts/native_firmware.py configure "$PWD/openwrt" "$(cat "$frozen/go-root")"

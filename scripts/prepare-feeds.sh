@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
+if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local || ${1:-} == --snapshot-native-base ]]; then
     snapshot_mode=$1
     # Ignore generated files but capture downstream patches, recipe edits and untracked source.
     cd "${2:?Select a prepared OpenWrt tree}"
@@ -10,7 +10,7 @@ if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
     {
         for tree in . feeds/*/.git; do
             tree=${tree%/.git}
-            if [[ $snapshot_mode == --snapshot ]] && git -C "$tree" show-ref --verify --quiet refs/stash; then
+            if [[ $snapshot_mode != --snapshot-local ]] && git -C "$tree" show-ref --verify --quiet refs/stash; then
                 echo "Preserve stashed changes in $tree before sealing the workspace." >&2
                 exit 1
             fi
@@ -18,10 +18,17 @@ if [[ ${1:-} == --snapshot || ${1:-} == --snapshot-local ]]; then
             git -C "$tree" rev-parse HEAD
             git -C "$tree" for-each-ref --format="%(refname) %(objectname)" refs/heads refs/tags
             git -C "$tree" diff --cached --no-ext-diff --binary HEAD
-            git -C "$tree" diff --no-ext-diff --binary HEAD
+            if [[ $snapshot_mode == --snapshot-native-base && $tree == feeds/packages ]]; then
+                # The sole allowed unstaged Go change is verified separately by
+                # prebuilt_go_recipe against its exact reviewed original pin.
+                git -C "$tree" diff --no-ext-diff --binary HEAD -- . ':(exclude)lang/golang/golang1.27/Makefile'
+            else
+                git -C "$tree" diff --no-ext-diff --binary HEAD
+            fi
             (cd "$tree"; git ls-files -z --others --exclude-standard |
                 tar --null --no-recursion --mtime=@0 --owner=0 --group=0 -cf - -T -)
         done
+        if [[ $snapshot_mode == --snapshot-native-base ]]; then exit 0; fi
         sha256sum feeds.conf
         if [[ -e feeds/jidu || -L feeds/jidu ]]; then
             [[ -d feeds/jidu && ! -L feeds/jidu ]] || exit 1

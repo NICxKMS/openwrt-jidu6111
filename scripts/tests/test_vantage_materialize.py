@@ -38,6 +38,16 @@ class VantageMaterializationTests(unittest.TestCase):
                 {'object': {'type': 'commit', 'sha': commit}}, {'tree': {'sha': tree}}]):
             self.assertEqual(materializer.resolve_latest()['tag'], 'v9.8.7')
 
+    def test_api_optional_read_token(self):
+        import io
+        for token in ("", "fixture-read-token"):
+            with patch.dict(os.environ, {"JIDU6111_VANTAGE_READ_TOKEN":token}), \
+                 patch.object(materializer, "urlopen", return_value=io.BytesIO(b"{}")) as request:
+                self.assertEqual(materializer.api_json("/releases/latest"),{})
+                sent=request.call_args.args[0]
+                self.assertEqual(sent.get_header("Authorization"), "Bearer "+token if token else None)
+                self.assertEqual(sent.full_url,materializer.API+"/releases/latest")
+
     def test_recipe_contract_allows_version_but_not_build_rule_changes(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -96,6 +106,10 @@ class VantageMaterializationTests(unittest.TestCase):
                 finally:
                     os.umask(old_umask)
                 normal = materializer.materialize(root / 'normal', repo)
+                with patch.object(materializer, 'resolve_latest', side_effect=AssertionError("network discovery forbidden")):
+                    approved = materializer.materialize(root / 'approved', repo, approved_only=True)
+                self.assertEqual((approved/'vantage-source.json').read_bytes(),
+                                 (normal/'vantage-source.json').read_bytes())
                 for path in output.rglob('*'):
                     if path.is_dir():
                         self.assertEqual(path.stat().st_mode & 0o777, 0o755)

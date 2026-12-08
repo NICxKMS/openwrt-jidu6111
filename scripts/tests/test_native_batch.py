@@ -29,6 +29,19 @@ class NativeBatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "distinct"):
                 pb.batch_outputs(a)
 
+    def test_preflight_output_paths_do_not_follow_retargeted_alias(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/"a").mkdir();(root/"b").mkdir()
+            alias=root/"alias";alias.symlink_to(root/"a")
+            args=SimpleNamespace(package="first",output=root/"first",exact_base=True,
+                                 also_package=[("second",alias/"feed")])
+            args.validated_outputs=tuple((item.package,item.output) for item in pb.batch_outputs(args))
+            alias.unlink();alias.symlink_to(root/"b")
+            args.canonical_public=b"late verified public key"
+            self.assertEqual(pb.batch_outputs(args)[1].output,root/"a/feed")
+            self.assertEqual(pb.batch_outputs(args)[1].canonical_public,args.canonical_public)
+
     def test_paired_batch_preserves_recipe_graph(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -42,8 +55,11 @@ class NativeBatchTests(unittest.TestCase):
                                    dependency_recipe=["demo="+str(root/"demo")],
                                    next_profile=(str(root/"experimental"), str(root/"second")),
                                    also_package=[("demo", root/"demo-output")])
+            with self.assertRaisesRegex(ValueError, "one AdGuard profile"):
+                pb.profile_variants(args)
+            args.also_package = []
             first, second = pb.profile_variants(args)
-            self.assertEqual([v.package for v in pb.batch_outputs(first)], ["adguardhome","demo"])
+            self.assertEqual([v.package for v in pb.batch_outputs(first)], ["adguardhome"])
             self.assertEqual([v.package for v in pb.batch_outputs(second)], ["adguardhome"])
             self.assertEqual(first.dependency_recipe, second.dependency_recipe)
 

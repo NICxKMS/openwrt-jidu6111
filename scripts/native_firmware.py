@@ -7,11 +7,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from package_build import (digest, package_recipe, prebuilt_go_recipe,
                            prepare_prebuilt_go, recipe_tree_digest)
 from firmware_artifacts import output_json
-from release_storage import config_options
+from release_storage import atomic_text, config_options
 
 LOCAL = frozenset({
     "adguardhome", "luci-app-adguardhome", "cake-autorate", "luci-app-status-leds",
@@ -55,41 +56,118 @@ def native_command(tree, *args):
         raise ValueError("Native feed metadata scan failed")
 
 
+def base_source_seal(tree):
+    return subprocess.check_output(["bash", Path(__file__).with_name("prepare-feeds.sh"),
+                                    "--snapshot-native-base", tree], text=True).strip()
+
+
+def feed_links(tree):
+    root = tree / "package/feeds"
+    links = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            links[path.relative_to(root).as_posix()] = os.readlink(path)
+        elif not path.is_dir():
+            raise ValueError("Unexpected local recipe in generated feed links")
+    return links
+
+
+def check_preparation_links(tree, original, *, resuming=False):
+    # Existing upstream links must be unchanged, except the two overlapping
+    # recipes and known conflict removals. Only exact new downstream links
+    # are allowed; arbitrary edits or local recipe additions fail closed.
+    current = feed_links(tree)
+    optional_removals = {"adguardhome", "luci-app-adguardhome",
+                         "fwknop", "luci-app-fwknopd", "qt5base", "qt6base"}
+    for path, target in original.items():
+        if current.get(path) != target and not (path not in current and Path(path).name in optional_removals):
+            raise ValueError("Upstream generated feed links changed during native preparation")
+    for path, target in current.items():
+        if path in original:
+            continue
+        name = Path(path).name
+        destination = (tree/"package/feeds"/path).resolve()
+        # install -a temporarily re-adds these two excluded recipes before
+        # --exclude-conflicts runs. Admit their exact pinned paths on retry only.
+        conflicts = {"packages/fwknop": "packages/net/fwknop",
+                     "luci/luci-app-fwknopd": "luci/applications/luci-app-fwknopd"}
+        if resuming and path in conflicts and destination == (tree/"feeds"/conflicts[path]).resolve():
+            continue
+        if (path != "jidu/" + name or name not in LOCAL
+                or destination != (tree/"feeds/jidu"/name).resolve()):
+            raise ValueError("Unexpected new feed link during native preparation")
+
+
 def prepare(tree, snapshot, frozen, cache, *, warm=False, expected=None):
     identity = snapshot_identity(snapshot)
     if expected is not None and identity != expected:
         raise ValueError("Native snapshot changed after input identity was calculated")
-    if not warm:
-        if frozen.exists() or frozen.is_symlink() or (tree / "feeds/jidu").exists():
-            raise ValueError("Incomplete native feed preparation; inspect retained workspace")
-    # Download and verify the host compiler before creating frozen state
-    # or modifying the native recipe. Transient acquisition errors are retryable.
-    go = prepare_prebuilt_go(cache)
-    if not warm:
-        frozen.mkdir(mode=0o700)
-        shutil.copytree(snapshot / "feed", frozen / "feed")
-        (frozen / PROVENANCE).parent.mkdir(parents=True)
-        shutil.copyfile(snapshot / PROVENANCE, frozen / PROVENANCE)
-    if snapshot_identity(frozen) != identity:
-        raise ValueError("Frozen native feed differs from requested snapshot")
-    prebuilt_go_recipe(tree, go, warm=warm)
-    os.environ["JIDU6111_PREBUILT_GO_ROOT"] = go["root"]
     feed = tree / "feeds/jidu"
     line = f"src-cpy jidu {frozen / 'feed'}\n"
     configuration = tree / "feeds.conf"
+    journal = frozen / "preparation.json"
+    if not warm and not journal.is_file():
+        if frozen.exists() or frozen.is_symlink() or feed.exists() or feed.is_symlink():
+            raise ValueError("Incomplete native feed preparation; inspect retained workspace")
+    # Acquire Go before any persistent preparation changes.
+    go = prepare_prebuilt_go(cache)
     if not warm:
-        configuration.write_text(line + configuration.read_text())
-        native_command(tree, "./scripts/feeds", "update", "jidu")
-        # The normal launcher has already installed the pinned upstream
-        # feeds. Native install does not replace an already installed
-        # feed recipe, even with a preferred feed. Remove only the two
-        # reviewed overlapping links before selecting the downstream feed.
+        if not journal.is_file():
+            if configuration.is_symlink() or configuration.read_text().startswith(line):
+                raise ValueError("Unexpected upstream feed configuration")
+            record = {"snapshot": identity, "go": go, "base": base_source_seal(tree),
+                      "configuration": configuration.read_text(), "links": feed_links(tree)}
+            # Stage the complete frozen input and its journal before exposing
+            # either; no partial copy can be mistaken for prepared state.
+            with tempfile.TemporaryDirectory(prefix=".native-prepare-", dir=frozen.parent) as tmp:
+                candidate = Path(tmp)/"input"
+                candidate.mkdir(mode=0o700)
+                shutil.copytree(snapshot/"feed", candidate/"feed")
+                (candidate/PROVENANCE).parent.mkdir(parents=True)
+                shutil.copyfile(snapshot/PROVENANCE, candidate/PROVENANCE)
+                if snapshot_identity(candidate) != identity:
+                    raise ValueError("Native snapshot changed during freezing")
+                atomic_text(candidate/"preparation.json", json.dumps(record, sort_keys=True)+"\n")
+                candidate.rename(frozen)
+        if frozen.is_symlink() or journal.is_symlink():
+            raise ValueError("Invalid native preparation journal")
+        record = json.loads(journal.read_text())
+        if (record["snapshot"] != identity or record["go"] != go
+                or record["base"] != base_source_seal(tree)
+                or configuration.is_symlink()
+                or configuration.read_text() not in (record["configuration"], line + record["configuration"])):
+            raise ValueError("Native preparation inputs or upstream sources changed")
+        check_preparation_links(tree, record["links"], resuming=True)
+        if feed.exists() or feed.is_symlink():
+            if feed.is_symlink() or not feed.is_dir() or recipe_tree_digest(feed) != identity["feed_sha256"]:
+                raise ValueError("Native feed contains unrelated source edits")
+    if snapshot_identity(frozen) != identity:
+        raise ValueError("Frozen native feed differs from requested snapshot")
+    prebuilt_go_recipe(tree, go, warm=warm, temporary_dir=frozen)
+    os.environ["JIDU6111_PREBUILT_GO_ROOT"] = go["root"]
+    if not warm:
+        atomic_text(configuration, line + record["configuration"], mode=configuration.stat().st_mode & 0o777, temporary_dir=frozen)
+        # Publish a complete copy by rename, then ask native feeds to index
+        # it. An interrupted cp can no longer leave a partial live tree.
+        if not feed.exists():
+            with tempfile.TemporaryDirectory(prefix=".native-feed-copy-", dir=frozen) as tmp:
+                candidate = Path(tmp)/"feed"
+                shutil.copytree(frozen/"feed", candidate)
+                if recipe_tree_digest(candidate) != identity["feed_sha256"]:
+                    raise ValueError("Native feed changed during copy")
+                candidate.rename(feed)
+        if recipe_tree_digest(feed) != identity["feed_sha256"]:
+            raise ValueError("Partial native feed differs from frozen source")
+        native_command(tree, "./scripts/feeds", "update", "-i", "jidu")
         native_command(tree, "./scripts/feeds", "uninstall",
                        "adguardhome", "luci-app-adguardhome")
         native_command(tree, "./scripts/feeds", "install", "-a", "-p", "jidu")
         native_command(tree, "./scripts/feeds", "install", "-a")
         native_command(tree, "bash", Path(__file__).with_name("prepare-feeds.sh"),
                        "--exclude-conflicts", tree)
+        check_preparation_links(tree, record["links"])
+        if record["base"] != base_source_seal(tree):
+            raise ValueError("Upstream sources changed during native preparation")
     if (not feed.is_dir() or feed.is_symlink() or not configuration.read_text().startswith(line)
             or recipe_tree_digest(feed) != identity["feed_sha256"]):
         raise ValueError("Native copied feed differs from frozen snapshot")
