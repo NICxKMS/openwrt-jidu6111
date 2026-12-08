@@ -41,6 +41,26 @@ class ArchiveCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlink"):
                 transfer("restore", tree, cache, downloads, entries)
 
+    def test_conditional_archive_requires_exact_reviewed_recipe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree, cache, downloads = (root / n for n in ("tree", "cache", "dl"))
+            for path in (tree, cache, downloads):
+                path.mkdir()
+            payload = b"reviewed secondary archive"
+            digest = hashlib.sha256(payload).hexdigest()
+            recipe = tree / "broadcom.mk"
+            recipe.write_text("  FW_HASH:=" + "0"*64 + "\n  FW_HASH:=" + digest + "\n")
+            recipe_hash = hashlib.sha256(recipe.read_bytes()).hexdigest()
+            (cache/"secondary.tar.bz2").write_bytes(payload)
+            entry = ["secondary.tar.bz2", digest, "broadcom.mk", "FW_HASH"]
+            self.assertEqual(transfer("restore", tree, cache, downloads, [entry]), (0,0))
+            self.assertEqual(transfer("restore", tree, cache, downloads, [entry+[recipe_hash]]), (1,len(payload)))
+            (downloads/"secondary.tar.bz2").unlink()
+            recipe.write_text(recipe.read_text() + "# changed branch\n")
+            self.assertEqual(transfer("restore", tree, cache, downloads, [entry+[recipe_hash]]), (0,0))
+            self.assertFalse((downloads/"secondary.tar.bz2").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

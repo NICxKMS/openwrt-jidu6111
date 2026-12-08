@@ -37,7 +37,8 @@ NATIVE_CONFIG_FILES = {
 
 
 PATCH_GROUPS = ("kernel", "mac80211", "hostapd", "networking", "system")
-ALL_GROUPS = ("config", *PATCH_GROUPS)
+CONFIG_GROUPS = ("config", "native")
+ALL_GROUPS = (*CONFIG_GROUPS, *PATCH_GROUPS)
 PATCH_PATHS = {
     "sources/openwrt/target/linux/generic/": ("kernel", "mac80211"),
     "sources/openwrt/target/linux/qualcommbe/": ("kernel", "mac80211"),
@@ -83,13 +84,13 @@ def verification_groups(changes):
                         if status in {"A", "M"} and path.startswith(prefix)
                         and path.endswith(".patch")), None)
         if matched:
-            groups.update(("config", *matched))
+            groups.update((*CONFIG_GROUPS, *matched))
             continue
         kind = classify([(status, path)])
         if kind == "full":
             return list(ALL_GROUPS)
         if kind == "config":
-            groups.add("config")
+            groups.update(CONFIG_GROUPS)
     return [group for group in ALL_GROUPS if group in groups]
 
 
@@ -109,7 +110,7 @@ def git_groups(base, event, full, manual_scope="config"):
     if full:
         return list(ALL_GROUPS)
     if event == "workflow_dispatch":
-        return {"docs": [], "host": [], "config": ["config"]}.get(manual_scope, list(ALL_GROUPS))
+        return {"docs": [], "host": [], "config": list(CONFIG_GROUPS)}.get(manual_scope, list(ALL_GROUPS))
     changes = git_changes(base)
     return list(ALL_GROUPS) if changes is None else verification_groups(changes)
 
@@ -132,7 +133,7 @@ def main():
                         os.environ.get("FULL") == "true",
                         os.environ.get("MANUAL_SCOPE") or "config")
     values = {"kind": scope, "feed": bool(groups),
-              "patches": any(group != "config" for group in groups),
+              "patches": any(group in PATCH_GROUPS for group in groups),
               "prebuilt": bool(groups), "native": scope != "docs",
               "groups": json.dumps(groups, separators=(",", ":"))}
     output = "\n".join(f"{k}={str(v).lower()}" for k, v in values.items()) + "\n"
