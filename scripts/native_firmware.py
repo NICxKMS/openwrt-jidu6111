@@ -76,6 +76,12 @@ def prepare(tree, snapshot, frozen, cache, *, warm=False, expected=None):
     if not warm:
         configuration.write_text(line + configuration.read_text())
         native_command(tree, "./scripts/feeds", "update", "jidu")
+        # The normal launcher has already installed the pinned upstream
+        # feeds. Native install does not replace an already installed
+        # feed recipe, even with a preferred feed. Remove only the two
+        # reviewed overlapping links before selecting the downstream feed.
+        native_command(tree, "./scripts/feeds", "uninstall",
+                       "adguardhome", "luci-app-adguardhome")
         native_command(tree, "./scripts/feeds", "install", "-a", "-p", "jidu")
         native_command(tree, "./scripts/feeds", "install", "-a")
         native_command(tree, "bash", Path(__file__).with_name("prepare-feeds.sh"),

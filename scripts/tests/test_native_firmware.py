@@ -44,6 +44,10 @@ class NativeFirmwareTests(unittest.TestCase):
                     patch.dict(nf.os.environ, {}, clear=False):
                 self.assertEqual(nf.prepare(tree, snapshot, frozen, root / "dl", expected=expected), "/verified/go")
                 calls = command.call_count
+                sequence = [call.args[1:] for call in command.call_args_list]
+                self.assertLess(sequence.index(("./scripts/feeds", "uninstall",
+                                               "adguardhome", "luci-app-adguardhome")),
+                                sequence.index(("./scripts/feeds", "install", "-a", "-p", "jidu")))
                 self.assertEqual(nf.prepare(tree, snapshot, frozen, root / "dl", warm=True, expected=expected), "/verified/go")
                 self.assertEqual(command.call_count, calls)
                 (tree / "feeds/jidu/adguardhome/Makefile").write_text("changed")
