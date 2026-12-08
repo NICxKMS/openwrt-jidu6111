@@ -1,0 +1,68 @@
+Subject: [PATCH] hostapd: fix BTWT ubus compilation without WPS or EHT
+
+The upstream BTWT ubus API is enabled by CONFIG_IEEE80211AX, but its
+link lookup helper was restricted to CONFIG_WPS and its link metadata
+referenced CONFIG_IEEE80211BE-only members unconditionally. Share the
+lookup helper with AX builds and guard MLD-only fields. Non-MLD BSS
+requests retain their existing link-ID validation and BTWT behavior.
+---
+--- a/src/ap/ubus.c
++++ b/src/ap/ubus.c
+@@ -1156,16 +1156,7 @@
+ 	return 0;
+ }
+ 
+-#ifdef CONFIG_WPS
+-enum {
+-	WPS_LINK_ID,
+-	__WPS_LINK_MAX
+-};
+-
+-static const struct blobmsg_policy wps_link_policy[__WPS_LINK_MAX] = {
+-	[WPS_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
+-};
+-
++#if defined(CONFIG_WPS) || defined(CONFIG_IEEE80211AX)
+ /* Each link of an AP MLD is a BSS of its own, and with wps_independent the
+  * push button reaches the BSS it is pressed on alone. */
+ static struct hostapd_data *
+@@ -1186,6 +1177,17 @@
+ 
+ 	return NULL;
+ }
++#endif /* CONFIG_WPS || CONFIG_IEEE80211AX */
++
++#ifdef CONFIG_WPS
++enum {
++	WPS_LINK_ID,
++	__WPS_LINK_MAX
++};
++
++static const struct blobmsg_policy wps_link_policy[__WPS_LINK_MAX] = {
++	[WPS_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
++};
+ 
+ static struct hostapd_data *
+ hostapd_ubus_wps_hapd(struct ubus_object *obj, struct blob_attr *msg)
+@@ -3286,8 +3288,10 @@
+ 		struct broadcast_twt_param *param = &entry->param;
+ 
+ 		t = blobmsg_open_table(&b, NULL);
++#ifdef CONFIG_IEEE80211BE
+ 		if (hapd->conf->mld_ap)
+ 			blobmsg_add_u32(&b, "link_id", hapd->mld_link_id);
++#endif /* CONFIG_IEEE80211BE */
+ 		blobmsg_add_u32(&b, "id", param->id);
+ 		blobmsg_add_u32(&b, "duration", param->min_wake_dur);
+ 		blobmsg_add_u32(&b, "mantissa", param->wake_intv_mantissa);
+@@ -4323,8 +4327,10 @@
+ 
+ 	blob_buf_init(&b, 0);
+ 	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
++#ifdef CONFIG_IEEE80211BE
+ 	if (hapd->conf->mld_ap)
+ 		blobmsg_add_u32(&b, "link_id", hapd->mld_link_id);
++#endif /* CONFIG_IEEE80211BE */
+ 	blobmsg_add_u32(&b, "id", id);
+ 	blobmsg_add_string(&b, "action", add ? "add" : "del");
+ 	blobmsg_add_string(&b, "source", source);

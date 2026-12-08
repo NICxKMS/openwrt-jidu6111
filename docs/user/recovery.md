@@ -47,7 +47,7 @@ If the current firmware still boots and a rollback image passes validation, use 
 
 ## Router does not boot
 
-The [pinned JIDU6111 UART/TFTP instructions](https://github.com/openwrt/openwrt/commit/727ed7916a1df588a5a325119e837fec5483c062) are the source reference for temporary RAM boot. See [first-install prerequisites](installation.md#first-installation-from-stock) for the 3.3 V serial requirement and boot-environment backup. A normal sysupgrade file is not a RAM-boot artifact.
+The [pinned JIDU6111 UART/TFTP instructions](https://github.com/openwrt/openwrt/commit/a8d69a54fd3d0b129a6eb8b29baff55197efebb3) are the source reference for temporary RAM boot. See [first-install prerequisites](installation.md#first-installation-from-stock) for the 3.3 V serial requirement and boot-environment backup. A normal sysupgrade file is not a RAM-boot artifact.
 
 Preserve the device's ART calibration, MFG factory data, BDF board data and U-Boot environment. Do not erase or rewrite bootloader/calibration partitions or use another router's data. Temporary RAM boot is not itself permanent recovery: verify the booted board and the intended restoration path before proceeding. Returning to stock requires the original environment and an independently verified stock recovery procedure, which this project does not supply as a complete kit.
 

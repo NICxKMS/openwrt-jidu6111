@@ -6,7 +6,7 @@ The JIDU6111 firmware supplies native Linux and Qualcomm diagnostic interfaces f
 
 ## Configuration and decisions
 
-The pinned Linux 6.18.65 source and resolved configuration are the authority. OpenWrt copies CONFIG_KERNEL_* into the Linux target configuration before native Kconfig resolution. The overlay exposes kernel configuration introspection and optional scheduler statistics; upstream already exposes TASKSTATS and selects its three accounting options. The build collector checks the actual Linux .config using scripts/kernel_capabilities.py and retains the resolved configuration and capability assertions in jidu6111-buildinfo.json. Artifact collection and independent verification also decode IKCONFIG from all four bootable images and check the same capability contract. Sysupgrade and recovery kernel configurations legitimately differ in initramfs settings. A successful build is not runtime validation.
+The pinned Linux 6.18.66 source and resolved configuration are the authority. OpenWrt copies CONFIG_KERNEL_* into the Linux target configuration before native Kconfig resolution. The overlay exposes kernel configuration introspection and optional scheduler statistics; upstream already exposes TASKSTATS and selects its three accounting options. The build collector checks the actual Linux .config using scripts/kernel_capabilities.py and retains the resolved configuration and capability assertions in jidu6111-buildinfo.json. Artifact collection and independent verification also decode IKCONFIG from all four bootable images and check the same capability contract. Sysupgrade and recovery kernel configurations legitimately differ in initramfs settings. A successful build is not runtime validation.
 
 | Capability | Policy | Reason and cost |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ Optional htop, ip-full, iperf3, conntrack, tc-tiny, bash and fping are signed-fe
 
 ### Deliberate diagnostic activation
 
-In Linux 6.18.65, kernel/delayacct.c initializes delay accounting inactive, and kernel/sched/core.c uses a false static key for optional scheduler statistics. An administrator may inspect and temporarily enable the following sysctls if present, after recording their existing values. Never set these at boot or from the monitor. Restore the original values after a bounded investigation; check the actual values rather than assuming defaults.
+In Linux 6.18.66, kernel/delayacct.c initializes delay accounting inactive, and kernel/sched/core.c uses a false static key for optional scheduler statistics. An administrator may inspect and temporarily enable the following sysctls if present, after recording their existing values. Never set these at boot or from the monitor. Restore the original values after a bounded investigation; check the actual values rather than assuming defaults.
 
 ```sh
 cat /proc/sys/kernel/task_delayacct /proc/sys/kernel/sched_schedstats
@@ -103,7 +103,7 @@ Read as an authorized local observer. Proc/sysfs accessibility varies by kernel 
 
 Representative sanitized [parser fixtures](fixtures/README.md) are available for the existing router. The monitor must support missing wireless fields, including frequency-only survey records, and should use station association lifetime rather than treating reconnects as counter wraps.
 
-### softnet_stat, Linux 6.18.65
+### softnet_stat, Linux 6.18.66
 
 From net/core/net-procfs.c softnet_seq_show: columns are hexadecimal, 1-based as follows: 1 processed, 2 drops, 3 time_squeeze, 4–9 reserved zeros, 10 received_rps, 11 flow_limit_count, 12 combined input/process queue length, 13 CPU ID, 14 input queue length, 15 process queue length. Columns 1–3, 10–11 are cumulative u32 counters; 12, 14, 15 are instantaneous queue lengths, not cumulative packets. CPU ID is explicit because offline CPUs are omitted. Time-squeeze measures budget/time exhaustion events, not packet loss. Driver offload traffic may bypass software backlog.
 

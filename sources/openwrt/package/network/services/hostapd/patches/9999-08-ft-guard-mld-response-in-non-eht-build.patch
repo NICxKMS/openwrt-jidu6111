@@ -1,0 +1,24 @@
+Subject: [PATCH] hostapd: guard FT MLD response in non-EHT builds
+
+The FT DS response callback exists only with IEEE80211BE. Guard the
+MLD-specific response construction at compile time, matching the
+existing guard on the callback declaration. Legacy FT is unchanged.
+---
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -4563,6 +4563,7 @@
+ 		   status2str(status));
+ 	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
+ 
++#ifdef CONFIG_IEEE80211BE
+ 	/* The FT Response of an AP MLD carries its Basic Multi-Link element
+ 	 * (IEEE Std 802.11be-2024, 9.6.8.3) */
+ 	if (wpa_ft_sm_is_mld(sm)) {
+@@ -4574,6 +4575,7 @@
+ 			wpa_auth->cb->ft_ds_resp_mld(wpa_auth->cb_ctx, sm->addr,
+ 						     status);
+ 	}
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	/* RRB - Forward action frame response to the Current AP */
+ 

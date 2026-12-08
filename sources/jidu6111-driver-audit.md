@@ -2,7 +2,7 @@
 
 ## Source baseline
 
-The firmware targets Qualcomm IPQ9574/QCN9074 on the JioRouter AX6000 JIDU6111. The pinned source merges OpenWrt main (`f76496253dfc6a987843a32c5f18b92f668dd3e0`) and [JIDU6111 board support](https://github.com/openwrt/openwrt/commit/727ed7916a1df588a5a325119e837fec5483c062), with Linux 6.18.65 and mac80211 backports 7.2. The authoritative inputs are [openwrt.commit](openwrt.commit), [openwrt.patch](openwrt.patch), [feeds.conf](feeds.conf), [prebuilt.json](prebuilt.json) and the [patch inventory](patches.json). The overlay adds device definitions, kernel and driver fixes, and build integration.
+The firmware targets Qualcomm IPQ9574/QCN9074 on the JioRouter AX6000 JIDU6111. The pinned source merges OpenWrt main (`bab613b51d9b57203ff732deb4c2f66b5770df3c`) and [JIDU6111 board support](https://github.com/openwrt/openwrt/commit/a8d69a54fd3d0b129a6eb8b29baff55197efebb3), with Linux 6.18.66 and mac80211 backports 7.2. The authoritative inputs are [openwrt.commit](openwrt.commit), [openwrt.patch](openwrt.patch), [feeds.conf](feeds.conf), [prebuilt.json](prebuilt.json) and the [patch inventory](patches.json). The overlay adds device definitions, kernel and driver fixes, and build integration.
 
 ## Board profiles
 
@@ -18,7 +18,7 @@ The [complete patch catalog](../docs/patches.md) documents every inventory entry
 
 | Area | Changes and sources |
 | --- | --- |
-| Kernel | Linux 6.18.65, the shared kernel patch refresh, and the mac80211 namespace compatibility update. [#26893](https://github.com/openwrt/openwrt/pull/26893) · [Merged 6.18.65 refresh](https://github.com/openwrt/openwrt/commit/1df002997799292918d4d3309cf82b6e9176380d) · [Stable kernel changelog](https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-6.18.65) |
+| Kernel | Linux 6.18.66, with official OpenWrt generic kernel patches. [Stable kernel changelog](https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-6.18.66) |
 | Ethernet | PPE/EDMA NAPI budgets, teardown and port unwind, safe receive drops, TX error counters, TX queue wakeups and RX interrupt distribution. [#25405](https://github.com/openwrt/openwrt/pull/25405) · [#25569](https://github.com/openwrt/openwrt/pull/25569) · [#26055](https://github.com/openwrt/openwrt/pull/26055) · [#26461](https://github.com/openwrt/openwrt/pull/26461) · [#26741](https://github.com/openwrt/openwrt/pull/26741) |
 | Shared network fixes | The standalone multicast table fix from the IPQ5424 series and the DHCP receive aggregation fix. [Linux multicast fix](https://github.com/torvalds/linux/commit/7baaa2bed6fd) · [#26122](https://github.com/openwrt/openwrt/pull/26122) · [#26492](https://github.com/openwrt/openwrt/pull/26492) |
 | Wi-Fi driver | ath11k 160 MHz stream counts, retry statistics, PCIe receive interrupts, mesh A-MSDU interoperability, duplicate peer handling, failed recovery, and RAM-scaled mac80211 transmit queues. [#25807](https://github.com/openwrt/openwrt/pull/25807) · [#26075](https://github.com/openwrt/openwrt/pull/26075) · [#26253](https://github.com/openwrt/openwrt/pull/26253) · [#26866](https://github.com/openwrt/openwrt/pull/26866) · [#25520](https://github.com/openwrt/openwrt/pull/25520) · [#26161](https://github.com/openwrt/openwrt/pull/26161) · [#25733](https://github.com/openwrt/openwrt/pull/25733) |
@@ -28,9 +28,9 @@ The [complete patch catalog](../docs/patches.md) documents every inventory entry
 
 ## Integration boundaries
 
-RX-ring affinity and TX-queue wake patches are local backports of OpenWrt commits newer than the source pin. The kernel includes the 6.18.65 refresh, not the subsequent 6.18.66 update.
+RX-ring affinity and TX-queue wake fixes are native in the December 8 OpenWrt pin. The old local backports were byte-for-byte identical and removed. iwinfo IPQ9574 recognition is also native in the November 28 iwinfo revision.
 
-The kernel overlay incorporates the generic and mac80211 portions of [#26893](https://github.com/openwrt/openwrt/pull/26893), the multicast-table fix from [#26122](https://github.com/openwrt/openwrt/pull/26122), the relevant ath11k fixes from [#25807](https://github.com/openwrt/openwrt/pull/25807) and [#26253](https://github.com/openwrt/openwrt/pull/26253), retry statistics from [#26075](https://github.com/openwrt/openwrt/pull/26075), and late-interface hotplug handling from [#26655](https://github.com/openwrt/openwrt/pull/26655). Refer to actual patch contents and inventory for exact scope; a reference to a pull request does not imply inclusion of its entire diff.
+The downstream patch stack retains the multicast-table fix from [#26122](https://github.com/openwrt/openwrt/pull/26122), the relevant ath11k fixes from [#25807](https://github.com/openwrt/openwrt/pull/25807) and [#26253](https://github.com/openwrt/openwrt/pull/26253), retry statistics from [#26075](https://github.com/openwrt/openwrt/pull/26075), and late-interface hotplug handling from [#26655](https://github.com/openwrt/openwrt/pull/26655). Refer to actual patch contents and inventory for exact scope; a reference to a pull request does not imply inclusion of its entire diff.
 
 The WMI recovery integration follows [ath-next v3 05/13](https://lore.kernel.org/r/20261121230731.1206043-6-julius@bairaktaris.de). Patch 954 initializes CE descriptor queues before recovery can wake them. The QMI server-exit path and PCI reset worker establish recovery state before cleanup. WMI retry wait predicates return `-ESHUTDOWN` for ordinary senders during recovery; the restart worker may send setup commands. Successful firmware reconfiguration clears recovery before mac80211 resumes. QMI FW_READY clears it on initial registration.
 

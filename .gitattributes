@@ -1,5 +1,5 @@
 sources/feeds/*.patch whitespace=-blank-at-eol,-space-before-tab
-sources/openwrt.patch whitespace=-blank-at-eol,-space-before-tab
+sources/openwrt.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
 sources/openwrt/package/system/procd/patches/900-service-memory-accounting-opt-in.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/network/services/dnsmasq/patches/301-ubus-validate-concrete-lease-identities.patch whitespace=-blank-at-eol,-space-before-tab
 sources/openwrt/package/network/services/dnsmasq/patches/302-ubus-check-lease-reply-nests.patch whitespace=-blank-at-eol,-space-before-tab
@@ -12,3 +12,5 @@ sources/openwrt/package/kernel/mac80211/patches/ath11k/959-wifi-ath11k-spread-th
 sources/supplements/adguardhome/patches/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
 sources/supplements/adguardhome/dependency-patches/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
 sources/supplements/luci-adguardhome/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
+
+sources/openwrt/package/network/services/hostapd/patches/9999-*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
