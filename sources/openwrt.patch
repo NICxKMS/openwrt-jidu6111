@@ -96,7 +96,7 @@ index eec58b3d159..b9f98386565 100644
  	mkdir -p $(TARGET_DIR)/tmp
  	$(file >$(TMP_DIR)/opkg_install_list,\
 diff --git a/package/kernel/mac80211/Makefile b/package/kernel/mac80211/Makefile
-index 505ea816bf4..4bfec8a72f5 100644
+index 505ea816bf4..34395e93e24 100644
 --- a/package/kernel/mac80211/Makefile
 +++ b/package/kernel/mac80211/Makefile
 @@ -12,7 +12,7 @@ PKG_NAME:=mac80211
@@ -104,7 +104,7 @@ index 505ea816bf4..4bfec8a72f5 100644
  PKG_SOURCE_VERSION:=7.2
  PKG_VERSION:=$(subst -,_,$(PKG_SOURCE_VERSION))
 -PKG_RELEASE:=20
-+PKG_RELEASE:=26
++PKG_RELEASE:=27
  PKG_LICENSE:=GPL-2.0-only
  PKG_LICENSE_FILES:=COPYING
  

@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **61 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **62 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -47,6 +47,7 @@ Each row links to the exact repository patch. The catalog includes all **61 inve
 | [958-wifi-ath11k-use-private-page-frag-caches-for-rxdma.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/958-wifi-ath11k-use-private-page-frag-caches-for-rxdma.patch) | Give RXDMA rings private page-fragment caches to isolate backing-page lifetimes and drain caches on teardown. |
 | [959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/959-wifi-ath11k-spread-the-PCI-DP-ring-interrupts-over-the-CPUs.patch) | Distribute independently vectored QCN9074 PCI data-path IRQs among CPUs, unwind setup failures and clear affinity hints on release. Shared MSI stays shared. |
 | [999-ath11k-reduce-rx-monitor-rings.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/999-ath11k-reduce-rx-monitor-rings.patch) | Limit RXDMA and monitor ring sizes to bound preallocated buffers on the 512 MB platform. |
+| [9999-01-ath11k-scale-low-memory-datapath-rings.patch](../sources/openwrt/package/kernel/mac80211/patches/ath11k/9999-01-ath11k-scale-low-memory-datapath-rings.patch) | Low-memory IPQ9574/QCN9074 TX completion, REO and integrated RX ring sizing; unchanged monitor DMA lifetime. |
 
 ### mac80211 queue memory
 

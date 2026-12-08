@@ -14,3 +14,4 @@ sources/supplements/adguardhome/dependency-patches/*.patch whitespace=-blank-at-
 sources/supplements/luci-adguardhome/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
 
 sources/openwrt/package/network/services/hostapd/patches/9999-*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
+sources/openwrt/package/kernel/mac80211/patches/ath11k/9999-01-ath11k-scale-low-memory-datapath-rings.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
