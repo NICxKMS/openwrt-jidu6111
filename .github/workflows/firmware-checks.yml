@@ -60,15 +60,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - if: needs.scope.outputs.native == 'true'
-        name: Install missing native image tools
+        name: Install missing native test tools
         run: |
-          if ! command -v dumpimage || ! command -v fdtget || ! command -v fdtput || ! command -v mkimage || ! command -v dtc; then
-            if ! sudo apt-get -o Acquire::Retries=1 install --no-install-recommends -y device-tree-compiler u-boot-tools; then
+          missing=()
+          if ! command -v fdtget || ! command -v fdtput || ! command -v dtc; then
+            missing+=(device-tree-compiler)
+          fi
+          if ! command -v dumpimage || ! command -v mkimage; then
+            missing+=(u-boot-tools)
+          fi
+          if ! command -v ccache; then
+            missing+=(ccache)
+          fi
+          if (( ${#missing[@]} )); then
+            if ! sudo apt-get -o Acquire::Retries=1 install --no-install-recommends -y "${missing[@]}"; then
               sudo apt-get -o Acquire::Retries=3 update
-              sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y device-tree-compiler u-boot-tools
+              sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y "${missing[@]}"
             fi
           fi
-          command -v dumpimage fdtget fdtput mkimage dtc
+          command -v dumpimage fdtget fdtput mkimage dtc gcc ccache
       - name: Run repository tests
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

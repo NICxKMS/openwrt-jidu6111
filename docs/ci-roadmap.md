@@ -312,3 +312,99 @@ population and repeat warm full benchmark, representative host/config
 scope runs, post-merge main gate. CI-06 and deeper config/index
 deduplication remain pending measured results. FW/PKG/MON/REL work
 register remains unchanged.
+
+## Hosted log and warm-cache audit (179f341)
+
+Audited four complete runs (106,184 log lines, 36 workflow jobs):
+- 48068914065: initial parallel PR, 522 s, all passed.
+- 48070569013: latest PR at 179f341, 283 s, all passed.
+- 48070554260: manual cache-populating run, 207 s, all passed.
+- 48071730357: same-head manual warm run, 254 s, all passed.
+
+The first two 179f341 runs started concurrently, before the new cache
+entries were published. All six OpenWrt bundle and OCI layer lookups
+and the config Go archive lookup hit the prior exact main keys; the
+new feed packs and five patch archive caches missed initially. The
+manual run populated all six new entries. The warm repeat restored
+all 24 requested cache entries (6 OpenWrt + 6 OCI + 6 feed + 5 patch
++ 1 Go), with zero misses. Each of six jobs independently restored
+three exact feed commits (18 strict object validation/checkouts).
+The five patch groups restored eight source archives, a verified
+169,030,439 bytes total, into their private DL_DIR. OCI logs show
+verified layer reuse and GCC 15.3.0 toolchain import. The native config
+selected only experimental AdGuard and the expected optional modules.
+
+| Verification group | First parallel job s | Populate job s | Warm job s |
+| --- | ---: | ---: | ---: |
+| repository-tests | 92 | 69 | 67 |
+| config | 182 | 187 | 233 |
+| kernel | 163 | 145 | 152 |
+| mac80211 | 262 | 180 | 104 |
+| hostapd | 506 | 113 | 119 |
+| networking | 137 | 140 | 153 |
+| system | 141 | 124 | 122 |
+
+Native hostapd preparation fell from 367 s on the initial cold
+parallel run to 2.62 s on the warm run. mac80211 fell from 132 s to
+3.43 s. Warm kernel preparation took 9.80 s plus cache handling.
+The whole warm run is 47 s slower than the unusually fast cache-
+population run: its config job was 46 s longer (233 vs 187). This
+does not indicate a cache miss. No controlled multi-run p50/tail
+claim is made. The caches remove download variability from the five
+patch groups; the config job is now the dominant warm critical path.
+
+Warm native feed patch/index step elapsed 45.58–66.07 s, with
+89–100% CPU. The three packs reconstructed in 2–3 s; no remote
+feed fetch is needed for already restored exact pins. Remaining
+time is native patch/index/install work. Config's optional native
+feed verification alone took 74 s versus 49 s on the populate run.
+Investigate detailed native indexing and optional Vantage/Go
+materialization timings next; consider separate radio/toolchain and
+native-option checks if duplicate setup is outweighed by critical
+path savings. Do not cache a mutable worktree or prepared stamp as
+proof of a passed assertion. Further optimize only with measured
+results. Retain official native source verification.
+
+All native jobs used 4 CPU runners and had about 14 GiB RAM and
+85–88 GiB free disk at setup. No actual runner OOM occurred.
+The OOM fallback and make clean error lines in repository-tests are
+intentional negative test fixtures. The native logs contain the
+same 15 distinct dependency-warning messages; warm run had 135
+warning rows. Examples: libpam/libtirpc, bluez-utils, liblzma,
+libzstd, libnetsnmp, libmesa/libwayland/libgraphene. None of these
+optional package symbols or the warned optional consumers was
+enabled in the retained production config. Continue to review
+warnings on source changes; do not suppress or install unused
+packages merely to make the logs quiet.
+
+435 repository tests ran with seven skips. Six prepared-source
+tests ran and passed in their designated shards (DHCP 1, dnsmasq
+and libubox 3, ath11k 1, hostapd 1). The seventh was an actual
+coverage gap: ccache absent on the repository-tests runner.
+Add it to the conditional native test tool installation, require
+gcc and ccache, and keep the test's cold/warm objects in temporary
+fixture directories. Local real ccache test passed in 0.136 s and
+scope/gate tests passed. Hosted confirmation on the follow-up
+head is still required.
+
+Cache listing (16 entries) totaled 2,688,930,536 bytes, including
+197,214,937 bytes across the six new branch-local entries,
+659,639,320 bytes of current main shared caches, and approximately
+1.83 GB historical entries. The aggregate usage endpoint briefly
+lagged the per-entry listing during publication. No cache deletion
+or billing changes. New cache entries are on the qualification
+branch; unrelated PRs need trusted main cache population after merge.
+Keep PRs restore-only and measure post-merge main hit rate before
+retiring redundant historical entries. Existing branch cache
+population cannot establish cross-branch cache reuse.
+
+PR #44 at 179f341 had all required checks and Revix Security passing,
+one review thread resolved and none open. Keep draft until current
+head and remaining scope/cache acceptance checks are reviewed.
+Firmware f93d2a6cccc2f998f205821b58af89c8 and exact SDK reverified.
+CI-01 hosted warm acceptance passed; CI-02/03 full matrix and gate
+passed; CI-04/05 feed pack cache and observed resource logging
+verified; further configuration/index optimization and representative
+host/config dispatch, main population, repeated benchmarks and CI-06
+remain open. No firmware build, AdGuard compile, router modification,
+paid runner, or billing change.
