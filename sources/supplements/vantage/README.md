@@ -2,14 +2,16 @@
 
 ## Source and versions
 
-The pinned commit `b166c48591ca333d488d36a906d79ef69959ca8f` corresponds
-to upstream `v1.3.0`. The materializer verifies the commit, tree and exported
-recipe archive without resolving a live tag. It retains the GPL-3.0-or-later source license, theme NOTICE and
-OFL-1.1 font attribution. It does not run the upstream installer or import
-its repository key.
+Each materialization resolves the latest stable GitHub release, rejects drafts
+and prereleases, and verifies the fetched tag, commit and tree against the
+resolved Git objects. The exact source identities and exported archive SHA-256
+are recorded in `vantage-source.json`; retain this record with the build.
+The materializer retains the GPL-3.0-or-later license, theme NOTICE and OFL-1.1
+font attribution. It does not run upstream installers or import their keys.
 
-All five generated recipes use version `1.3.0-r2`: the materializer changes
-only `PKG_RELEASE:=1` to `PKG_RELEASE:=2` in each Makefile. Upstream defaults,
+All five recipes must match the resolved release version. The materializer
+changes upstream `PKG_RELEASE:=1` to local `PKG_RELEASE:=2`; an unexpected recipe
+layout or release number fails closed for review. Upstream defaults,
 including `/etc/config/vantage` and `/etc/config/vantage_theme`, remain intact.
 
 ## Prepare recipes
@@ -22,9 +24,9 @@ python3 sources/supplements/vantage/materialize.py /path/to/new-vantage-recipes
 ```
 
 The output must be a new directory under an existing parent. Without
-`--source`, the materializer fetches the exact pinned commit from GitHub.
+`--source`, the materializer fetches the resolved stable tag from GitHub.
 Use `--source /path/to/local-repository` to reuse a Git repository containing
-that commit.
+the resolved commit.
 
 ## Build and install
 
