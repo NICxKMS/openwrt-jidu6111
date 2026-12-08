@@ -99,7 +99,7 @@ The build-space guard checks free space and available inodes during compilation,
 
 The combined native buildroot was qualified with 269 APK package names
 and the same 199 installed packages, kernel configuration and ABI as the
-256-package baseline. The managed Makefile resolves latest stable Vantage once and automatically
+256-package baseline. The managed Makefile discovers latest stable Vantage, requires its checked-in exact source approval, and automatically
 prepares a content-addressed native feed. Experimental AdGuard is selected
 by default; use NATIVE_ADGUARD_PROFILE=optimized for the other engine.
 A reviewed frozen snapshot can also be supplied explicitly:

@@ -80,6 +80,10 @@ class VantageMaterializationTests(unittest.TestCase):
             archive = subprocess.check_output(['git', '-c', 'tar.umask=0022', '-C', repo, 'archive', '--format=tar', commit, 'LICENSE', *materializer.PACKAGES])
             checksum = hashlib.sha256(archive).hexdigest()
             release = {'tag': 'v1.3.1', 'commit': commit, 'tree': tree, 'tag_sha': commit}
+            approval = patch.object(materializer, "APPROVED_RELEASE",
+                                    release | {"archive_sha256": checksum})
+            approval.start()
+            self.addCleanup(approval.stop)
             fixture_contract = hashlib.sha256(b"PKG_VERSION:=VERSION\nPKG_RELEASE:=VERSION\n").hexdigest()
             contracts = patch.object(materializer, "REVIEWED_CONTRACTS",
                                      dict.fromkeys(materializer.PACKAGES, fixture_contract))
@@ -106,13 +110,38 @@ class VantageMaterializationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'new directory'):
                     materializer.materialize(output, repo)
             with patch.object(materializer, 'resolve_latest', return_value=release | {'tag': 'v9.8.7'}):
-                with self.assertRaisesRegex(ValueError, 'Unexpected recipe version'):
+                with self.assertRaisesRegex(ValueError, 'requires source review'):
                     materializer.materialize(root / 'bad-version', repo)
                 self.assertFalse((root / 'bad-version').exists())
             with patch.object(materializer, 'resolve_latest', return_value=release | {'tree': '0' * 40}):
-                with self.assertRaisesRegex(ValueError, 'tree mismatch'):
+                with self.assertRaisesRegex(ValueError, 'requires source review'):
                     materializer.materialize(root / 'bad-tree', repo)
                 self.assertFalse((root / 'bad-tree').exists())
+
+            # A moved tag with an otherwise known release and an incorrect
+            # archived payload must be rejected before any output is exposed.
+            with patch.object(materializer, 'resolve_latest', return_value=release | {'tag_sha': '0' * 40}):
+                with self.assertRaisesRegex(ValueError, 'requires source review'):
+                    materializer.materialize(root / 'moved-tag', repo)
+                self.assertFalse((root / 'moved-tag').exists())
+            with patch.object(materializer, 'resolve_latest', return_value=release.copy()), \
+                 patch.object(materializer, 'APPROVED_RELEASE', release | {'archive_sha256': '0'*64}):
+                with self.assertRaisesRegex(ValueError, 'archive differs'):
+                    materializer.materialize(root / 'bad-archive', repo)
+                self.assertFalse((root / 'bad-archive').exists())
+
+    def test_unknown_latest_release_is_rejected_before_fetch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp)/"unapproved"
+            release={key:value for key,value in materializer.APPROVED_RELEASE.items()
+                     if key!="archive_sha256"}
+            release["tag"]="v99.0.0"
+            with patch.object(materializer,"resolve_latest",return_value=release), \
+                 patch.object(materializer.subprocess,"run") as run:
+                with self.assertRaisesRegex(ValueError,"requires source review"):
+                    materializer.materialize(target)
+                run.assert_not_called()
+                self.assertFalse(target.exists())
 
 
 if __name__ == '__main__':

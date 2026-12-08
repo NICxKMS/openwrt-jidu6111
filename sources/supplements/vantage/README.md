@@ -14,15 +14,17 @@ changes upstream `PKG_RELEASE:=1` to local `PKG_RELEASE:=4`; an unexpected recip
 layout or release number fails closed for review. Local r4 distinguishes the
 corrected directory permissions from earlier r2 APKs and the local-only r3
 cache qualification fixture. The upstream version still follows latest stable.
-This is an intentional rolling upstream trust policy, not an independently
-reviewed commit allowlist. The five version-normalized Makefile contracts are
-checked against v1.3.1/v1.3.2, and new top-level recipe layouts or changed
-build rules require review before compilation. This reduces unreviewed
-build-rule changes; it does not authenticate the upstream maintainer beyond
-the configured GitHub repository or prove the safety of changed runtime
-JavaScript, ucode, shell scripts or other payloads. Production signing
-attests our built bytes, not a security audit of every upstream release.
-Retain the resolved snapshot and review new payloads before deployment.
+Latest-stable discovery is automatic, but the discovered tag, tag object,
+commit, tree and exported archive SHA-256 must match the checked-in
+APPROVED_RELEASE in materialize.py. The current record is the previously
+build-qualified v1.3.2-r4 source. An unapproved newer release stops with a
+review request rather than silently compiling it or falling back to an
+older version. Review upstream source and payload changes, update the
+approval record and any changed normalized build contracts in a reviewed
+commit, then run the existing package and firmware verification gates.
+This is a source approval gate, not a claim of an exhaustive security audit
+or router runtime qualification. Explicitly supplied local recipes and
+frozen snapshots remain trusted operator inputs.
 Upstream defaults,
 including `/etc/config/vantage` and `/etc/config/vantage_theme`, remain intact.
 

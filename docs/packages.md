@@ -180,7 +180,7 @@ Build the entire maintained optional collection with one command:
 
 For a managed published release, replace --local-base with --channel and
 optionally --tag. A retained matching SDK is required. The launcher resolves
-Vantage latest stable once, materializes only the selected AdGuard recipe,
+the latest stable Vantage release against its checked-in source approval, materializes only the selected AdGuard recipe,
 and retains the recipe snapshots and upstream provenance alongside the
 verified feeds. Native ccache and verified prebuilt Go are enabled for this
 known Go-containing collection; --no-ccache and --source-go retain the

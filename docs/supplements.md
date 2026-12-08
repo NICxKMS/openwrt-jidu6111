@@ -44,7 +44,7 @@ python3 -B scripts/package_build.py build \
 ```
 
 Use the actual managed channel/tag and a new output directory with an existing
-parent. For Vantage, first materialize the latest stable recipes using its guide,
+parent. For Vantage, first materialize the approved latest stable recipes using its guide,
 then provide the explicit recipe and required `--dependency-recipe NAME=PATH`
 arguments. The qualification result contains test-key signed APKs/index and
 `qualification.json`, not an installable `firmware.json` receipt. Never import the

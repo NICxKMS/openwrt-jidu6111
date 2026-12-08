@@ -19,6 +19,18 @@ PACKAGES = ('luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-tailsc
             'luci-app-vantage-traffic', 'luci-theme-vantage')
 
 
+# Exact source of the already build-qualified v1.3.2-r4 APK collection.
+# Advance this record only after reviewing the upstream source changes.
+# Discovery remains rolling; automatic compilation does not.
+APPROVED_RELEASE = {
+    "archive_sha256": "1e74360dc383c8284674cea39ce3f4567f778e3ba27fdb74ac497fc26b23e4e8",
+    "commit": "7d29dc33f12070b9df1ebeb52ed855b17cdadd63",
+    "tag": "v1.3.2",
+    "tag_sha": "996c356f29243221d26484355ab28542ce9fac75",
+    "tree": "d1ff6de2cccda45f524b82c4723ed4ba05a53f26"
+}
+
+
 # Reviewed build contracts from v1.3.1 and v1.3.2. Version/release changes
 # alone do not change the contract. New Make rules require explicit review.
 REVIEWED_CONTRACTS = {
@@ -64,6 +76,15 @@ def resolve_latest():
     return {'tag': tag, 'commit': commit, 'tree': tree, 'tag_sha': tag_sha}
 
 
+def require_approved_release(release):
+    keys = ("tag", "tag_sha", "commit", "tree")
+    if any(release.get(key) != APPROVED_RELEASE[key] for key in keys):
+        raise ValueError(
+            f"Latest stable Vantage {release.get('tag')} ({release.get('commit')}) "
+            "requires source review and an updated APPROVED_RELEASE before compilation"
+        )
+
+
 def validate_recipe_contract(package, directory):
     allowed = {"Makefile", "NOTICE", "root", "htdocs", "po", "ucode"}
     if any(item.name not in allowed for item in directory.iterdir()):
@@ -84,6 +105,7 @@ def materialize(output, source=None):
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise ValueError('OUTPUT must be a new directory under an existing parent')
     release = resolve_latest()
+    require_approved_release(release)
     tag, commit, tree = (release[k] for k in ('tag', 'commit', 'tree'))
     version = tag[1:]
     with tempfile.TemporaryDirectory(prefix='.vantage-', dir=output.parent) as temp:
@@ -106,6 +128,8 @@ def materialize(output, source=None):
             for block in iter(lambda: stream.read(1024 * 1024), b''):
                 checksum.update(block)
             release['archive_sha256'] = checksum.hexdigest()
+        if release['archive_sha256'] != APPROVED_RELEASE['archive_sha256']:
+            raise ValueError('Vantage exported archive differs from approved source')
         result = work / 'recipes'
         result.mkdir()
         with tarfile.open(archive) as tar:

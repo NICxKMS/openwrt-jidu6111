@@ -208,3 +208,15 @@ production signing, publication, installation or merge is implied by this plan.
   native preparation/package-builder scripts now have new byte hashes:
   do not silently rewrite the previous full-build input markers. A
   compatible full-feed and launcher transition remains unqualified.
+
+### PR 43 upstream source approval
+
+Latest-stable discovery continues, but automatic Vantage materialization now
+requires a checked-in exact tag, tag object, commit, tree and archive approval.
+The record binds the already build-qualified v1.3.2-r4 sources. Future upstream
+releases require source review and an approval-record update before automated
+compilation; a moved tag or mismatched archive is rejected. The real resolver
+returned the same existing v1.3.2 snapshot, so this gate did not change the
+frozen package inputs. Explicit local recipes and frozen inputs are still
+operator-trusted. This is not a complete runtime security audit. The previous
+rolling-trust policy described above is superseded by this approval gate.
