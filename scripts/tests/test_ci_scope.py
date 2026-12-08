@@ -83,7 +83,7 @@ class ScopeTests(unittest.TestCase):
                         wanted = scope == tests == "success" and (
                             (feed, expected) in {("success", "true"), ("skipped", "false")})
                         env = dict(os.environ, SCOPE=scope, TESTS=tests, FEED=feed,
-                                   EXPECT_FEED=expected, GROUPS=json.dumps(["config"] if expected == "true" else []))
+                                   EXPECT_FEED=expected, VERIFY_GROUPS=json.dumps(["config"] if expected == "true" else []))
                         result = subprocess.run(["bash", "-e", "-c", command], env=env,
                                                 capture_output=True)
                         self.assertEqual(result.returncode == 0, wanted)
@@ -97,7 +97,7 @@ class ScopeTests(unittest.TestCase):
                        '["config","config"]', '["config","hostapd","kernel"]', 'null', ''):
             result = subprocess.run(["bash", "-e", "-c", command],
                                     env=dict(os.environ, SCOPE="success", TESTS="success",
-                                             FEED="success", EXPECT_FEED="true", GROUPS=groups),
+                                             FEED="success", EXPECT_FEED="true", VERIFY_GROUPS=groups),
                                     capture_output=True)
             self.assertNotEqual(result.returncode, 0, groups)
 
@@ -122,6 +122,7 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(git_groups(base, "push", False, "full"), [])
                 self.assertEqual(git_groups(None, "workflow_dispatch", False, "config"), ["config"])
                 self.assertEqual(git_groups(None, "workflow_dispatch", False, "full"), list(ALL_GROUPS))
+                self.assertEqual(git_groups(None, "workflow_dispatch", True, "config"), list(ALL_GROUPS))
                 self.assertEqual(git_scope(base, "push", True), "full")
                 self.assertEqual(git_scope("0"*40, "push", False), "full")
                 self.assertEqual(git_scope(None, "workflow_dispatch", False), "config")

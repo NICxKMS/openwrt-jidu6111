@@ -254,3 +254,61 @@ Stop adding complexity if duplication/restore overhead erases the gain.
 Update this register and measured evidence after each PR. Link actual
 run IDs and record regressions, decisions and outstanding work. Preserve
 the current firmware workspace until FW-01/02 are independently qualified.
+
+## Implementation checkpoint: PR #44
+
+- CI-00: the sysfs fixture observes a complete policy iteration before
+  reading the rule and LED files. The actual daemon is unchanged.
+  Forty repeated five-test suites passed locally; the first parallel
+  PR repository-tests job also passed.
+- CI-01: archive cache manifest binds eight source archives to their
+  current native recipe/kernel SHA-256. Cache contents are copied into
+  private native DL_DIR only after verification. Missing/changed recipe
+  hashes use ordinary native download; corrupted or linked archives fail
+  closed. Real local round trip: 169,030,439 bytes across eight archives
+  in 1.35 s. Hosted warm-cache qualification remains pending.
+- CI-02/03: the conservative scope classifier emits the exact ordered
+  verification matrix. Full/manual patch verification selects config,
+  kernel, mac80211, hostapd, networking and system; known patch families
+  select dependent groups. Unknown/structural changes select all. The
+  stable required gate validates the plan and aggregate matrix result;
+  invalid, missing or unexpected skipped results fail. All original
+  eight prepare targets and prepared-source tests remain.
+- CI-04: cache only exact shallow feed Git object packs. A plain Git
+  bundle from a shallow checkout could not be imported into an empty
+  repository because of missing parents. The replacement uses fresh
+  git init, explicit pin as shallow boundary, strict index-pack, fsck,
+  exact detached checkout and native patch/index processing. No cached
+  config, credentials, worktree, hooks, indexes or prepared stamps are
+  restored. All three current feeds total 28,370,753 bytes; local pack
+  save 0.29 s, restore 3.13 s. A real isolated make source/feed run
+  successfully restored pins, applied patches and passed --check.
+  Feed pins with submodules or unsupported shallow history continue
+  through native acquisition.
+- CI-05: PRs restore caches; only main push or explicit manual dispatch
+  saves. One configuration shard writes shared OpenWrt/OCI/Go/feed
+  caches, and each patch group saves its own verified archives. This
+  avoids simultaneous duplicate writes by the six jobs. Cache keys
+  remain exact source-input keys. Existing cache retention/billing
+  settings and historical cache entries are unchanged.
+
+Initial hosted run 48068914065 (29edc50) started all seven execution
+jobs at 13:19:46 UTC. Completed durations: repository 92 s; config
+182 s; kernel 163 s; networking 137 s; system 141 s; mac80211 262 s.
+Hostapd was still running at the last observation. These are job
+durations, not final workflow elapsed time or controlled speedup.
+The first review thread about manual patch_apply was answered and
+resolved; the classifier and its regression explicitly confirm that
+FULL=true overrides configuration-only manual scope.
+
+Final local suite for the feed-object follow-up: 435 tests, 428 passed,
+7 skipped, 0 failed. Current firmware and exact SDK still verify.
+Temporary qualification trees used for feed/archive tests were removed
+by their own scoped cleanup. No firmware compilation, dual AdGuard
+compilation, router modification or paid runner was used.
+
+Remaining acceptance: remote CI on latest PR head, review, cold cache
+population and repeat warm full benchmark, representative host/config
+scope runs, post-merge main gate. CI-06 and deeper config/index
+deduplication remain pending measured results. FW/PKG/MON/REL work
+register remains unchanged.
