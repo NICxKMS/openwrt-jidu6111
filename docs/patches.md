@@ -20,7 +20,7 @@ The [machine-readable inventory](../sources/patches.json) is authoritative for p
 
 ## Patch catalog
 
-Each row links to the exact repository patch. The catalog includes all **59 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
+Each row links to the exact repository patch. The catalog includes all **60 inventory entries**; the main and feed overlays each contain multiple changes. Patch filename prefixes indicate their application order within their respective source directories. Source commit headers and recorded upstream links identify provenance, not a guarantee of upstream merge status.
 
 ### Board, kernel and build integration
 
@@ -84,6 +84,8 @@ Each row links to the exact repository patch. The catalog includes all **59 inve
 | [9999-03-Leave-a-control-interface-directory-without-permissi.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-03-Leave-a-control-interface-directory-without-permissi.patch) | Allow control-interface directory cleanup to tolerate missing removal permission. |
 | [9999-04-hostapd-add-VHT160-for-a-channel-switch-to-160-MHz.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-04-hostapd-add-VHT160-for-a-channel-switch-to-160-MHz.patch) | Include VHT160 capability when switching a supported radio to 160 MHz. |
 | [9999-05-ft-defer-PTK-installation-for-unassociated-AP-clients.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-05-ft-defer-PTK-installation-for-unassociated-AP-clients.patch) | Defer FT pairwise key installation for clients that have not associated. |
+
+| [9999-07-ubus-fix-btwt-non-eht-build.patch](../sources/openwrt/package/network/services/hostapd/patches/9999-07-ubus-fix-btwt-non-eht-build.patch) | Compile AX-only BTWT ubus code without WPS or EHT; retain MLD behavior in EHT builds. |
 
 ### Wireless inspection tools
 

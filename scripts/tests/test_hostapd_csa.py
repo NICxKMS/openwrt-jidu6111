@@ -1,5 +1,6 @@
 """Exercise the prepared ubus channel-definition block against hostapd's real helpers."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,8 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ChannelSwitchTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("cc"), "Native C compiler required")
-    def test_channel_centers_and_validation(self):
+    def prepared_source(self):
         specified = os.environ.get("JIDU6111_HOSTAPD_SOURCE")
         if specified:
             source = Path(specified)
@@ -21,6 +21,11 @@ class ChannelSwitchTests(unittest.TestCase):
             if not paths:
                 self.skipTest("Prepared hostapd source required")
             source = paths[0].parents[2]
+        return source
+
+    @unittest.skipUnless(shutil.which("cc"), "Native C compiler required")
+    def test_channel_centers_and_validation(self):
+        source = self.prepared_source()
         text = (source / "src/ap/ubus.c").read_text()
         start = text.index("\tswitch (css.freq_params.bandwidth)", text.index("hostapd_switch_chan("))
         end = text.index("\n\tfor (i = 0; i < hapd->iface->num_bss", start)
@@ -79,6 +84,36 @@ int main(void) {
                 "-Wl,--gc-sections", "-o", str(binary),
             ], check=True)
             subprocess.run([str(binary)], cwd=directory, check=True, capture_output=True)
+
+
+    @unittest.skipUnless(shutil.which("cc"), "Native C compiler required")
+    def test_btwt_feature_guards(self):
+        # Exercise the actual prepared source's conditional compilation without
+        # depending on cross-built ubus/ucode headers in the prepare-only CI job.
+        source = self.prepared_source()
+        text = (source / "src/ap/ubus.c").read_text()
+        text = re.sub(r"^\s*#\s*include[^\n]*", "", text, flags=re.M)
+        for ax, be, wps in ((False, False, False), (False, False, True),
+                            (True, False, False), (True, False, True),
+                            (True, True, False), (True, True, True)):
+            with self.subTest(ax=ax, be=be, wps=wps):
+                features = [name for enabled, name in (
+                    (ax, "CONFIG_IEEE80211AX"), (be, "CONFIG_IEEE80211BE"),
+                    (wps, "CONFIG_WPS")) if enabled]
+                result = subprocess.run(
+                    ["cc", "-E", "-P", "-x", "c",
+                     *["-D" + name for name in features], "-"],
+                    input=text, text=True, capture_output=True, check=True).stdout
+                helper = re.search(r"hostapd_ubus_link_hapd\([^;{}]*\)\s*\{", result)
+                self.assertEqual(bool(helper), ax or wps)
+                for name in ("hostapd_ubus_btwt_list_bss", "hostapd_ubus_notify_btwt"):
+                    match = re.search(r"\b" + name + r"\([^;{}]*\)\s*\{", result)
+                    self.assertEqual(bool(match), ax)
+                    if match:
+                        # A top-level closing brace ends each function.
+                        body = result[match.end():].split("\n}", 1)[0]
+                        self.assertEqual("mld_link_id" in body, be)
+                        self.assertEqual("mld_ap" in body, be)
 
 
 if __name__ == "__main__":
