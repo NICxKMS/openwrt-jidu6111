@@ -1,0 +1,153 @@
+Subject: [PATCH] wifi: ath11k: scale low-memory datapath rings on IPQ9574/QCN9074
+
+Based on the ring-sizing portion of Ifran Ali's low-memory patch,
+as distributed by SahilB69/jidu6j11-openwrt at 78f210ed3799.
+Preserve existing RX monitor reductions and lifetime handling. Reduce
+completion DMA and status FIFO sizes together with the IDR bound;
+reduce REO and integrated RX refill sizes only for low-memory target
+radios. Leave the PCI RX refill size and other hardware unchanged.
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1380,4 +1380,32 @@
+ 
+ void ath11k_core_pm_notifier_unregister(struct ath11k_base *ab);
+ 
++/* The firmware memory mode is resolved once, before DP allocation.
++ * Limit the new sizing to the two radio families used on this target.
++ */
++static inline bool ath11k_dp_low_memory(const struct ath11k_base *ab)
++{
++	return ab->hw_params.fw_mem_mode >= 1 &&
++	       (ab->hw_rev == ATH11K_HW_IPQ9574 ||
++		ab->hw_rev == ATH11K_HW_QCN9074_HW10);
++}
++
++static inline u32 ath11k_dp_tx_comp_ring_size(const struct ath11k_base *ab)
++{
++	return ath11k_dp_low_memory(ab) ? 8192 : DP_TX_COMP_RING_SIZE;
++}
++
++static inline u32 ath11k_dp_reo_dst_ring_size(const struct ath11k_base *ab)
++{
++	return ath11k_dp_low_memory(ab) ? 1024 : DP_REO_DST_RING_SIZE;
++}
++
++static inline u32 ath11k_dp_rxdma_buf_ring_size(const struct ath11k_base *ab)
++{
++	if (ath11k_dp_low_memory(ab) && ab->hw_rev == ATH11K_HW_IPQ9574)
++		return 1024;
++
++	return DP_RXDMA_BUF_RING_SIZE;
++}
++
+ #endif /* _CORE_H_ */
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -80,7 +80,7 @@
+ 	int bufs_max;
+ };
+ 
+-#define ATH11K_TX_COMPL_NEXT(x)	(((x) + 1) % DP_TX_COMP_RING_SIZE)
++#define ATH11K_TX_COMPL_NEXT(ab, x)	(((x) + 1) & (ath11k_dp_tx_comp_ring_size(ab) - 1))
+ 
+ struct dp_tx_ring {
+ 	u8 tcl_data_ring_id;
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -414,7 +414,7 @@
+ 
+ 		ret = ath11k_dp_srng_setup(ab, &dp->tx_ring[i].tcl_comp_ring,
+ 					   HAL_WBM2SW_RELEASE, wbm_num, 0,
+-					   DP_TX_COMP_RING_SIZE);
++					   ath11k_dp_tx_comp_ring_size(ab));
+ 		if (ret) {
+ 			ath11k_warn(ab, "failed to set up tcl_comp ring (%d) :%d\n",
+ 				    i, ret);
+@@ -1084,7 +1084,8 @@
+ 	if (ret)
+ 		goto fail_link_desc_cleanup;
+ 
+-	size = sizeof(struct hal_wbm_release_ring) * DP_TX_COMP_RING_SIZE;
++	size = sizeof(struct hal_wbm_release_ring) *
++	       ath11k_dp_tx_comp_ring_size(ab);
+ 
+ 	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
+ 		idr_init(&dp->tx_ring[i].txbuf_idr);
+@@ -1092,7 +1093,7 @@
+ 		dp->tx_ring[i].tcl_data_ring_id = i;
+ 
+ 		dp->tx_ring[i].tx_status_head = 0;
+-		dp->tx_ring[i].tx_status_tail = DP_TX_COMP_RING_SIZE - 1;
++		dp->tx_ring[i].tx_status_tail = ath11k_dp_tx_comp_ring_size(ab) - 1;
+ 		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
+ 		if (!dp->tx_ring[i].tx_status) {
+ 			ret = -ENOMEM;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -585,7 +585,7 @@
+ 	for (i = 0; i < DP_REO_DST_RING_MAX; i++) {
+ 		ret = ath11k_dp_srng_setup(ab, &dp->reo_dst_ring[i],
+ 					   HAL_REO_DST, i, 0,
+-					   DP_REO_DST_RING_SIZE);
++					   ath11k_dp_reo_dst_ring_size(ab));
+ 		if (ret) {
+ 			ath11k_warn(ab, "failed to setup reo_dst_ring\n");
+ 			goto err_reo_cleanup;
+@@ -611,7 +611,8 @@
+ 	ret = ath11k_dp_srng_setup(ar->ab,
+ 				   &dp->rx_refill_buf_ring.refill_buf_ring,
+ 				   HAL_RXDMA_BUF, 0,
+-				   dp->mac_id, DP_RXDMA_BUF_RING_SIZE);
++				   dp->mac_id,
++				   ath11k_dp_rxdma_buf_ring_size(ab));
+ 	if (ret) {
+ 		ath11k_warn(ar->ab, "failed to setup rx_refill_buf_ring\n");
+ 		return ret;
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -122,7 +122,7 @@
+ 
+ 	spin_lock_bh(&tx_ring->tx_idr_lock);
+ 	ret = idr_alloc(&tx_ring->txbuf_idr, skb, 0,
+-			DP_TX_IDR_SIZE - 1, GFP_ATOMIC);
++			ath11k_dp_tx_comp_ring_size(ab) - 1, GFP_ATOMIC);
+ 	spin_unlock_bh(&tx_ring->tx_idr_lock);
+ 
+ 	if (unlikely(ret < 0)) {
+@@ -701,17 +701,17 @@
+ 
+ 	ath11k_hal_srng_access_begin(ab, status_ring);
+ 
+-	while ((ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_head) !=
++	while ((ATH11K_TX_COMPL_NEXT(ab, tx_ring->tx_status_head) !=
+ 		tx_ring->tx_status_tail) &&
+ 	       (desc = ath11k_hal_srng_dst_get_next_entry(ab, status_ring))) {
+ 		memcpy(&tx_ring->tx_status[tx_ring->tx_status_head],
+ 		       desc, sizeof(struct hal_wbm_release_ring));
+ 		tx_ring->tx_status_head =
+-			ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_head);
++			ATH11K_TX_COMPL_NEXT(ab, tx_ring->tx_status_head);
+ 	}
+ 
+ 	if (unlikely((ath11k_hal_srng_dst_peek(ab, status_ring) != NULL) &&
+-		     (ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_head) ==
++		     (ATH11K_TX_COMPL_NEXT(ab, tx_ring->tx_status_head) ==
+ 		      tx_ring->tx_status_tail))) {
+ 		/* TODO: Process pending tx_status messages when kfifo_is_full() */
+ 		ath11k_warn(ab, "Unable to process some of the tx_status ring desc because status_fifo is full\n");
+@@ -721,12 +721,12 @@
+ 
+ 	spin_unlock_bh(&status_ring->lock);
+ 
+-	while (ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail) != tx_ring->tx_status_head) {
++	while (ATH11K_TX_COMPL_NEXT(ab, tx_ring->tx_status_tail) != tx_ring->tx_status_head) {
+ 		struct hal_wbm_release_ring *tx_status;
+ 		u32 desc_id;
+ 
+ 		tx_ring->tx_status_tail =
+-			ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail);
++			ATH11K_TX_COMPL_NEXT(ab, tx_ring->tx_status_tail);
+ 		tx_status = &tx_ring->tx_status[tx_ring->tx_status_tail];
+ 		ath11k_dp_tx_status_parse(ab, tx_status, &ts);
+ 
