@@ -122,6 +122,22 @@ one inactive group. This leaves exact SDK archives, feeds and downloads intact.
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
+## Local package update
+
+For the verified local firmware (rather than a GitHub channel), use:
+
+    make update-package PACKAGE=NAME RECIPE=/trusted/updated-recipe \
+        SIGNING_KEY=/private/firmware.pem OUTPUT=/private/new-package-feed
+
+PACKAGE_BASE defaults to the local outputs/firmware alias; override it for
+the exact firmware actually installed. The exact-base SDK and native APK
+solver preserve installed base versions. ccache is enabled, and known Go
+packages use verified prebuilt Go. The recipe must assign a fresh package
+version/release unless it is a distinct engine alternative. The output is
+a signed supplemental feed, not a new firmware image or an installation.
+In-place native recipe updates are not yet qualified; this command uses
+the exact retained SDK. Independent monitor release policy is unchanged.
+
 ## Maintained supplemental collection
 
 Build the entire maintained optional collection with one command:

@@ -44,6 +44,8 @@ class CollectionLauncherTests(unittest.TestCase):
                     (destination/name/"Makefile").write_text("native fixture")
                 (destination/"vantage-source.json").write_text("{}")
             else:
+                if script.endswith("materialize-adguardhome.py"):
+                    (destination/"engine-profile").write_text(str(command[0])+"\n")
                 (destination/"Makefile").write_text(
                     "include ../../luci.mk\n" if "luci-" in script else
                     "include ../../lang/golang/golang-package.mk\n")
@@ -72,7 +74,7 @@ class CollectionLauncherTests(unittest.TestCase):
             self.assertFalse(args.output.exists())
             self.assertFalse(list(root.glob(".jidu-supplements-*")))
 
-    def test_native_feed_uses_unique_optimized_recipe_and_native_luci_include(self):
+    def test_native_feed_uses_unique_experimental_recipe_and_native_luci_include(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             args=self.fixture(root)
@@ -86,6 +88,7 @@ class CollectionLauncherTests(unittest.TestCase):
             self.assertFalse(any(script.endswith("package_build.py") for script,_ in calls))
             feed=args.output/"feed"
             self.assertTrue((feed/"adguardhome/Makefile").is_file())
+            self.assertEqual((feed/"adguardhome/engine-profile").read_text(), "experimental\n")
             self.assertFalse((feed/"adguard-experimental").exists())
             self.assertTrue((args.output/"recipes/adguard-experimental/Makefile").is_file())
             self.assertEqual((feed/"luci-app-adguardhome/Makefile").read_text(),

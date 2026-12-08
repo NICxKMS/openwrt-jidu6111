@@ -73,7 +73,7 @@ hardware behavior.
 
 ### AdGuard Home
 
-The optimized and experimental profiles are alternative builds of the same package, not concurrent services. Use the [profile build and installer guide](../sources/supplements/adguardhome/README.md#build-both-profiles) for exact SDK qualification and explicit engine switching. The experimental profile remains test-only pending independent correctness qualification. Do not place both versions in an automatic update feed.
+The optimized and experimental profiles are alternative builds of the same package, not concurrent services. Use the [profile build and installer guide](../sources/supplements/adguardhome/README.md#build-both-profiles) for exact SDK qualification and explicit engine switching. Experimental is the owner-selected default in the native firmware feed; independent runtime correctness qualification remains outstanding. Do not place both versions in an automatic update feed.
 
 AdGuard Home is optional: keep dnsmasq DHCP and local-name handling, validate
 actual IPv4/IPv6 resolver bindings and advertised DNS, and avoid listener

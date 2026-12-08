@@ -81,3 +81,25 @@ A test result is not a substitute for actual APK/firmware qualification.
 Do not delete useful caches just to benchmark. Start with the next normal build;
 keep private logs, signing keys, SDKs and recovery artifacts outside Git. No
 production signing, publication, installation or merge is implied by this plan.
+
+### Default experimental native feed and local updates
+
+- The default managed Make entrypoint resolves a content-addressed native
+  feed, latest stable Vantage, and experimental AdGuard. Optimized is an
+  explicit alternative. A native engine mismatch is rejected by artifact
+  collection and verification. The installer accepts the canonical signed
+  engine and pins an explicitly selected alternate package version.
+- Local update-package accepts a verified unpublished base (the firmware
+  alias by default). The archived native feed's LuCI/Go helpers are indexed
+  first; the native downstream feed retains recipe precedence.
+- Actual exact-base experimental daemon update for build
+  23ce886d77a046772fbedc8e37ef5958 passed with production signing,
+  two verified feed assets, experimental payload marker, and unchanged
+  canonical source seal. Native compilation 117.0 s, elapsed 177.55 s.
+  The SDK metadata scan emitted a base bpf-headers diagnostic; the selected
+  package and exact dependency closure passed. Full native experimental
+  firmware still requires qualification. In-place changed-recipe updates
+  and independent monitor compilation remain separate work.
+- The monitor adapter still pins the older firmware public fingerprint;
+  its independent release trust must be reconciled explicitly rather than
+  bypassed. No monitor repository or router changes were made.

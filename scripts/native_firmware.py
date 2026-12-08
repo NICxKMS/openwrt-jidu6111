@@ -37,8 +37,9 @@ def snapshot_identity(snapshot):
     for name in LOCAL:
         if not (feed / name / "Makefile").is_file():
             raise ValueError(f"Missing native recipe: {name}")
-    if (feed / "adguardhome/engine-profile").read_text().strip() != "optimized":
-        raise ValueError("The firmware feed requires the optimized AdGuard recipe")
+    profile = (feed / "adguardhome/engine-profile").read_text().strip()
+    if profile not in {"experimental", "optimized"}:
+        raise ValueError("Unknown canonical AdGuard engine")
     data = json.loads(provenance.read_text())
     if not re.fullmatch(r"[a-f0-9]{40}", data["commit"]):
         raise ValueError("Missing exact Vantage revision")
@@ -89,7 +90,7 @@ def prepare(tree, snapshot, frozen, cache, *, warm=False, expected=None):
     if (not feed.is_dir() or feed.is_symlink() or not configuration.read_text().startswith(line)
             or recipe_tree_digest(feed) != identity["feed_sha256"]):
         raise ValueError("Native copied feed differs from frozen snapshot")
-    receipt = {"snapshot": identity, "vantage": json.loads((frozen / PROVENANCE).read_text()),
+    receipt = {"snapshot": identity, "adguard_profile": (feed / "adguardhome/engine-profile").read_text().strip(), "vantage": json.loads((frozen / PROVENANCE).read_text()),
                "go": {key: value for key, value in go.items() if key != "root"}}
     record = frozen / "native-inputs.json"
     go_record = frozen / "go-root"

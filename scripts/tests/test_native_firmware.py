@@ -20,7 +20,7 @@ class NativeFirmwareTests(unittest.TestCase):
             recipe = feed / name
             recipe.mkdir()
             (recipe / "Makefile").write_text(f"PKG_NAME:={name}\n")
-        (feed / "adguardhome/engine-profile").write_text("optimized\n")
+        (feed / "adguardhome/engine-profile").write_text("experimental\n")
         provenance = root / nf.PROVENANCE
         provenance.parent.mkdir(parents=True)
         provenance.write_text(json.dumps({"commit": "1" * 40}))
@@ -103,6 +103,17 @@ class NativeFirmwareTests(unittest.TestCase):
             self.assertEqual(first,seal())
             recipe.write_text("changed\n")
             self.assertNotEqual(first,seal())
+
+    def test_both_engine_snapshots_are_admitted_but_distinct(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.snapshot(Path(directory)/"snapshot")
+            experimental = nf.snapshot_identity(root)
+            marker = root/"feed/adguardhome/engine-profile"
+            marker.write_text("optimized\n")
+            self.assertNotEqual(experimental, nf.snapshot_identity(root))
+            marker.write_text("invalid\n")
+            with self.assertRaisesRegex(ValueError, "Unknown canonical"):
+                nf.snapshot_identity(root)
 
     def test_linked_recipe_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

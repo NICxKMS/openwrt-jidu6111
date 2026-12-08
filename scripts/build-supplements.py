@@ -19,11 +19,11 @@ def run(script, *args, env=None):
     subprocess.run([sys.executable, "-B", ROOT / script, *args], cwd=ROOT, env=env, check=True)
 
 
-def native_feed(result, overrides, optimized):
+def native_feed(result, overrides, selected):
     """Export one native feed; keep the alternative engine outside it."""
     feed = result / "feed"
     feed.mkdir()
-    for name, recipe in sorted(dict(overrides, adguardhome=optimized).items()):
+    for name, recipe in sorted(dict(overrides, adguardhome=selected).items()):
         shutil.copytree(recipe, feed / name, ignore=shutil.ignore_patterns(".git", "__pycache__"))
     # Both recipes normally live in the upstream feed hierarchy. Keep
     # their native helpers, but address them from the downstream feed root.
@@ -58,6 +58,19 @@ def build(args):
         vantage = recipes / "vantage"
         run("scripts/materialize-adguardhome.py", "optimized", optimized)
         run("scripts/materialize-adguardhome.py", "experimental", experimental)
+        # Cold build/CI: fetch only the pinned revision needed by the
+        # materializer. A retained checkout is useful only if it has that pin.
+        from importlib.util import spec_from_file_location, module_from_spec
+        spec = spec_from_file_location("luci_recipe_materializer", ROOT / "scripts/materialize-luci-adguardhome.py")
+        materializer = module_from_spec(spec)
+        spec.loader.exec_module(materializer)
+        if not args.luci_checkout and (not luci.is_dir() or subprocess.run(
+                ["git", "-C", luci, "cat-file", "-e", materializer.PIN + "^{commit}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode):
+            luci = Path(directory) / "luci"
+            subprocess.run(["git", "init", "-q", luci], check=True)
+            subprocess.run(["git", "-C", luci, "fetch", "--no-tags", "--depth=1",
+                            "https://github.com/openwrt/luci.git", materializer.PIN], check=True)
         run("scripts/materialize-luci-adguardhome.py", luci, luci_recipe)
         run("sources/supplements/vantage/materialize.py", vantage)
         feeds = result / "feeds"
@@ -66,7 +79,7 @@ def build(args):
                           "cake-autorate": ROOT / "sources/supplements/cake-autorate",
                           "luci-app-adguardhome": luci_recipe})
         if getattr(args, "prepare_feed_only", False):
-            native_feed(result, overrides, optimized)
+            native_feed(result, overrides, experimental if getattr(args, "adguard_profile", "experimental") == "experimental" else optimized)
             subprocess.run(["mv", "-nT", "--", result, target], check=True)
             if result.exists():
                 raise ValueError("Feed output appeared during preparation")
@@ -115,6 +128,8 @@ def main():
     parser.add_argument("--qualification-public-key", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--luci-checkout", type=Path)
+    parser.add_argument("--adguard-profile", choices=("experimental", "optimized"), default="experimental",
+                        help="Canonical daemon for feed preparation (default: experimental)")
     parser.add_argument("--jobs", default="8")
     parser.add_argument("--source-go", action="store_true")
     parser.add_argument("--no-ccache", action="store_true")

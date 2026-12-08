@@ -1359,7 +1359,14 @@ def build_supplement(args, sdk, staging, tag, expected, feed, key, public, *, in
                        pass_fds=() if download_fd is None else (download_fd,))
 
     def prepare_feeds():
+        # Archived native downstream recipes include native LuCI/Go helpers.
+        # Make those feed links available before scanning jidu; keep the
+        # downstream recipes authoritative over the stock overlapping names.
+        if (recipes / "feeds/jidu").is_dir():
+            run("./scripts/feeds", "update", "packages", "luci")
         run("./scripts/feeds", "update", "-a")
+        if (recipes / "feeds/jidu").is_dir():
+            run("./scripts/feeds", "install", "-a", "-p", "jidu")
         run("./scripts/feeds", "install", "-a")
         run("bash", Path(__file__).with_name("prepare-feeds.sh"), "--exclude-conflicts", source)
 
