@@ -47,6 +47,10 @@ def build(args):
     if target.is_relative_to(root):
         raise ValueError("Collection output must stay outside the managed build root")
     luci = args.luci_checkout.resolve(strict=True) if args.luci_checkout else root / "current/source/openwrt/feeds/luci"
+    if not args.luci_checkout and not luci.is_dir() and os.environ.get("JIDU6111_OPENWRT_REFERENCE"):
+        reference = Path(os.environ["JIDU6111_OPENWRT_REFERENCE"]) / "feeds/luci"
+        if reference.is_dir():
+            luci = reference.resolve()
     with tempfile.TemporaryDirectory(prefix=".jidu-supplements-", dir=target.parent) as directory:
         result = Path(directory) / "collection"
         result.mkdir(mode=0o700)
