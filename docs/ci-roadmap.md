@@ -136,7 +136,7 @@ OCI layers and Go archive. It passes the private DL_DIR to toolchain
 install but not the eight-target patch prepare command. Those targets
 use the default OpenWrt dl directory, uncached between hosted jobs.
 
-Eight relevant local archive sizes total 169,030,439 bytes (~161 MiB):
+Historical pre-rebase measurement: eight relevant local archive sizes total 169,030,439 bytes (~161 MiB):
 linux-6.18.65.tar.xz, backports-7.2.tar.zst,
 hostapd-2026.08.07~831364bf.tar.zst, procd-2026.11.03~fb611687.tar.zst,
 dnsmasq-2.93.tar.xz, iw-6.17.tar.xz, libiwinfo-2026.05.26~66bdd1a0.tar.zst,
