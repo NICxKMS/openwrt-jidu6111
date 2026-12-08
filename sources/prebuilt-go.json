@@ -1,0 +1,19 @@
+{
+  "version": "go1.27.4",
+  "archive": "go1.27.4.linux-amd64.tar.gz",
+  "size": 70680823,
+  "sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+  "recipe": "108138308e7c8d39729b3802a1c7697b19fa061d9376b8f7937e49f71b7288e1",
+  "version_mk": "b82ae1137f9970faea9545b41d1d1134498f628b0af87c8eb49b27d5f107d7b1",
+  "bootstrap_recipe": "150aa8d4b5e6747af57a1e651d31353ef7514389c0ff5c267cef52db5e229ddd",
+  "helpers": {
+    "golang-compiler.mk": "6db554871b9a8afa3038c9fb22bcb0bd07c1ea78ed3caa25b4af4ea35b82a04d",
+    "golang-host-build.mk": "302a298f750efe375c59f9cf736aa6a0c0da6dcab3a7c3ea6832726547802b0c",
+    "golang-package.mk": "fafd88dc4d44427169cd097500df8c316cb3515290ffd0206db3fd5667d5bb11",
+    "golang-values.mk": "da5713118594d4cfc3bf1c247228f851aad9d1b43d31d651848d55a308283a2b",
+    "go-gcc-helper": "5219a734a6d8e5e7b23650180c073410ea5f8115d72465f8929968c093d5ecfc",
+    "go-strip-helper": "9896ef9f217482f67b78331fdd5d2adb352edfe2e353b9861b66038c92e3c2b1",
+    "golang-build.sh": "17aa7810440be3e4d936b0ccdab6ae257cac19e84788f27c52174edf28803e26",
+    "golang/Makefile": "5b9310db92444d0afa2792d16c8f9182818afb57610a762ed89aea7484a35243"
+  }
+}

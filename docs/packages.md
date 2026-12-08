@@ -122,17 +122,49 @@ one inactive group. This leaves exact SDK archives, feeds and downloads intact.
 
 Keep the exact Stable and Development SDKs and recovery feeds. Use `make prune-sdk` to preview eligible SDK cleanup and `make prune-sdk APPLY=1` to remove only eligible archives. Use `KEEP_FAILED=1` for package build diagnosis; the retained workspace does not retain the private-key symlink.
 
+## Native multi-package compilation (exact-base qualification)
+
+Use the existing SDK builder with repeatable `--also-package NAME OUTPUT` to
+select related packages together. Supply every external recipe in the shared
+recipe graph using `--recipe` and `--dependency-recipe NAME=PATH`. Native
+Kconfig resolves the complete selection and `make package/compile` traverses
+one dependency graph restricted to the requested native recipe roots (and
+all their native dependencies), rather than rebuilding the SDK default
+firmware package selection. The existing APK solver produces and verifies each
+requested output feed independently. The graph remains part of native cache
+identity; conflicting recipes require separate groups. AdGuard paired engine
+builds can include a compatible batch. Select AdGuard as the primary package,
+supply its second recipe with `--next-profile`, and add the other packages
+with `--also-package`. The second pass changes only the
+engine marker and exports the second engine while retaining the native
+configuration and unrelated objects. Reviewed Vantage asset-only recipe updates
+can reuse the collection workspace when all other identities and native recipe
+contracts match. Native clean runs for the changed application; package outputs
+are regenerated. Native dependency or build-rule changes remain isolated.
+
+For a verified unpublished firmware directory, use `--local-base DIRECTORY`
+with `--exact-base` instead of `--channel`. The complete manifest, assets,
+signing identity and retained SDK must match; receipts are labeled
+`local-unpublished-<build-id>` and are not published release receipts.
+
+Use `--ccache` to opt in to the same shared native Make compiler-cache
+settings as firmware builds, with the configured 4 GiB default and the live
+space guard monitoring the cache filesystem. No Kconfig mutation or cache
+path rewriting is required. Existing single-package commands remain valid.
+
 ## Official prebuilt host Go (opt-in qualification)
 
 For the reviewed Go 1.27.4 Linux AMD64 native recipe, set
 `JIDU6111_PREBUILT_GO=1` when using the managed supplemental build command
 (or pass `--prebuilt-go` directly to `scripts/package_build.py build`).
-The official distribution is pinned by SHA-256 and byte length, cached under
+The official distribution and reviewed native recipe are pinned in
+`sources/prebuilt-go.json` and acquired by the existing `prebuilt.py` resource
+manager. The archive is checked by SHA-256 and byte length, cached under
 the shared download directory, and its extracted files are checked against
 the archive before executing the compiler. Native OpenWrt preparation,
 installation, compiler helpers, cross-compilation and APK verification
-remain in use. The historical bootstrap chain and final host compiler
-compilation are skipped. The external distribution is a read-only build
+remain in use. The historical bootstrap chain, final host compiler compilation and
+redundant host source extraction are skipped. The external distribution is a read-only build
 input; a native SDK still stages its own installed host tools.
 
 Prebuilt mode has a separate compatibility identity, binds the actual

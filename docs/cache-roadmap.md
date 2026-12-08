@@ -40,16 +40,17 @@ A test result is not a substitute for actual APK/firmware qualification.
 | --- | --- | --- | --- |
 | P01 | Configurable ccache size and 4 GiB trial | Implemented | Native CCACHE_MAXSIZE=4Gi; compiler flags and resolved Kconfig unchanged. Measure before 8 GiB. |
 | P02 | Narrow package-level invalidation | Measure first | Demonstrate safe native rebuilding of an isolated userspace change, with correct APK and image output. Unknown changes keep conservative cleanup. |
-| P03 | Application-only SDK reuse beyond AdGuard | Measure first | Only for an actual recurring build bottleneck (e.g. Router Monitor); retain exact SDK compatibility. |
+| P03 | Application-only SDK reuse beyond AdGuard | Partial | Narrow Vantage asset-only transitions use native package clean with unchanged recipe contract; unrelated dependency inputs remain isolated. A local test-only Vantage release bump/asset change and restoration passed with all sampled native object bytes unchanged. Other applications are not generalized. |
 | P04 | Narrow broad helper-script invalidation | Measure first | Identify a real needless rebuild and exclude only demonstrably non-native inputs. |
 | P05 | Go cache namespace reuse | Measure first | Show avoidable compilation time; validate actual Go and CGO ABI compatibility. |
 | P06 | Firmware AUTOREMOVE | Keep | Required by current prebuilt host-tool import contract; revisit only after measured warm-build evidence and prebuilt qualification. |
 | P07 | Official host tools / external GCC | Keep | Verified pinned OCI layers and native stamps. |
-| P08 | Supplemental native SDK sharing | Keep | Exact SDK identity; existing AdGuard sharing and signing separation. |
+| P08 | Supplemental native SDK sharing | Implemented | Compatible selected recipes compile in one native dependency graph; paired AdGuard profile pass keeps the complete selection. Exact SDK and signing checks retained. |
 | P09 | CI Git bundle and OCI cache keys | Keep | Exact-pin caches are sufficient; revisit only if source acquisition becomes significant. |
 | P10 | Existing native compatibility epoch | Keep | Bump when native preparation or compilation compatibility changes; no extra automatic engine. |
 | P11 | Shared download lock and sequential builds | Keep | Personal single-build workflow; no concurrency redesign. |
 | P12 | Rootfs cache disabled, GCC only, no LTO, Qualcomm BE | Keep | Preserve canonical build policy. |
+| P13 | Official prebuilt Go | Implemented | Opt-in reviewed host distribution and native recipe, no historical bootstrap or redundant host source unpack. Resource acquisition uses the existing prebuilt manager. |
 | S01 | Improve storage-report and obsolete group visibility | Partial | Nested totals, external toolchain, protected archives and readiness labels added; do not infer obsolete/busy status from marker presence. |
 | S02 | Advisory low-space warning | Implemented | Report warns below 20 GiB; existing reserve unchanged; no automatic deletion. |
 | S03 | Explicit cleanup and exact SDK retention | Keep | Existing previews and release-aware pruning; preserve active firmware and recovery assets. |
@@ -65,8 +66,8 @@ A test result is not a substitute for actual APK/firmware qualification.
 | T02 | Combined repository tests and patch inventory | Implemented (367 tests: 360 passed, 7 skipped; patch inventory passed; updated-head CI pending) |
 | T03 | Generated APK directory/file permissions and exact-base compatibility | Next |
 | T04 | Next real cold firmware build and identical warm repeat | Next |
-| T05 | Supplemental cold/warm build and paired profile reuse | Next |
-| T06 | Compare independently verified outputs; record timing, jobs, cache state and disk use | Next |
+| T05 | Supplemental cold/warm build and paired profile reuse | Implemented | Eleven-package initial SDK build 380.44 s, identical warm build 43.92 s; twelve-feed paired warm build 99.83 s. 31 artifact hashes verified and 666 unrelated object hashes/timestamps unchanged. |
+| T06 | Compare independently verified outputs; record timing, jobs, cache state and disk use | Implemented for the supplemental qualification | Eight jobs; combined offline APK solver passed with either AdGuard variant and all 199 installed base packages. Full firmware requalification remains separate. |
 | T07 | Adjust capacity or approve conditional changes using measurements | Measure first |
 
 Do not delete useful caches just to benchmark. Start with the next normal build;

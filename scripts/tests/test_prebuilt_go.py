@@ -95,7 +95,7 @@ class PrebuiltGoTests(unittest.TestCase):
             version.write_text("define Host/Install\nnative install\nendef\n")
             pin = pb.PREBUILT_GO | {"recipe": pb.digest(recipe),
                                    "bootstrap_recipe": pb.digest(bootstrap),
-                                   "version_mk": pb.digest(version)}
+                                   "version_mk": pb.digest(version), "helpers": {}}
             with patch.object(pb, "PREBUILT_GO", pin):
                 pb.prebuilt_go_recipe(recipes, {}, warm=False)
                 text = recipe.read_text()
