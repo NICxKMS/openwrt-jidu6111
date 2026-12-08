@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Resolve latest maintained inputs once, retain immutable native feed snapshots."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -26,9 +27,17 @@ def resolve(directory, profile="experimental"):
         identity = snapshot_identity(candidate)
         name = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         target = directory / name
-        subprocess.run(["mv", "-nT", "--", candidate, target], check=True)
-        if target.is_symlink() or snapshot_identity(target) != identity:
-            raise ValueError("Stored native feed snapshot identity differs")
+        # Serialize publication, not network resolution. GNU mv -n has
+        # different collision exit codes across supported Linux hosts.
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not target.exists() and not target.is_symlink():
+                candidate.rename(target)
+            if target.is_symlink() or snapshot_identity(target) != identity:
+                raise ValueError("Stored native feed snapshot identity differs")
+        finally:
+            os.close(fd)
         return target
 
 

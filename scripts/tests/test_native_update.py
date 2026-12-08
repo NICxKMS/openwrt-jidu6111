@@ -100,6 +100,35 @@ class NativeUpdateTests(unittest.TestCase):
             for name,entry in record["recipes"].items():
                 self.assertEqual(updater.pb.recipe_tree_digest(theme.parent/name),entry["before"])
 
+    def test_restore_retry_after_temporary_recipe_detached(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w,t,recipe,record=self.fixture(Path(directory))
+            discarded=t/"discarded"
+            discarded.mkdir()
+            recipe.rename(discarded/recipe.name)
+            with patch.object(updater,"run_native"),patch.object(updater,"verify_primary"):
+                updater.restore(w,t)
+                self.assertEqual(updater.pb.recipe_tree_digest(recipe),record["before"])
+                self.assertTrue((discarded/recipe.name).is_dir())
+                updater.restore(w,t)
+
+    def test_legacy_current_base_uses_sdk_without_package_lookup(self):
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            w=root/"current";w.mkdir()
+            (w/"completed-build").write_text("fixture\n")
+            (root/"buildinfo.json").write_text("{}")
+            args=SimpleNamespace(package="luci-theme-vantage")
+            expected={"build_id":"fixture","source_commit":"fixture-source"}
+            doc={"build":{"buildinfo":"buildinfo.json"}}
+            with patch.object(updater,"locked",return_value=nullcontext((w,root/"downloads",()))), \
+                 patch.object(updater,"verify_primary"), \
+                 patch.object(updater.pb,"command",return_value="fixture-source"), \
+                 patch.object(updater.pb,"package_recipe") as lookup:
+                self.assertFalse(updater.native_update(args,root,expected,doc,root,root/"recipe"))
+                lookup.assert_not_called()
+
     def test_changed_canonical_apk_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             w,t,recipe,record=self.fixture(Path(directory))

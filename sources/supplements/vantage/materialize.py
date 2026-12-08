@@ -19,6 +19,17 @@ PACKAGES = ('luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-tailsc
             'luci-app-vantage-traffic', 'luci-theme-vantage')
 
 
+# Reviewed build contracts from v1.3.1 and v1.3.2. Version/release changes
+# alone do not change the contract. New Make rules require explicit review.
+REVIEWED_CONTRACTS = {
+    'luci-app-vantage': 'a4c5578e82366ac29ccbb8e1f316d7dd3e26ebff15c64e1f02770c4966228e9b',
+    'luci-app-vantage-aps': 'd4019b5b7dfbd0e5297d48c0698b84c1fa8369111222b28b28085b3bc4688ad1',
+    'luci-app-vantage-tailscale': '79f856fd4ea9c3506d7590cd6388cd503d8d250c91240a1f2fad002e3fb376dd',
+    'luci-app-vantage-traffic': '6617135383dfcb0ab7901d998915cd907e54515d5aa267b5f1b913bb2c93e3bf',
+    'luci-theme-vantage': '1154d5d4d4ffaead61d5d5465d89ef6ee43d51633302c22628e025bfcdc98dc3',
+}
+
+
 def git(source, *args):
     return subprocess.check_output(['git', '-C', source, *args], text=True).strip()
 
@@ -51,6 +62,19 @@ def resolve_latest():
     commit = object_sha(ref['sha'])
     tree = object_sha(api_json('/git/commits/' + commit)['tree']['sha'])
     return {'tag': tag, 'commit': commit, 'tree': tree, 'tag_sha': tag_sha}
+
+
+def validate_recipe_contract(package, directory):
+    allowed = {"Makefile", "NOTICE", "root", "htdocs", "po", "ucode"}
+    if any(item.name not in allowed for item in directory.iterdir()):
+        raise ValueError(f"New Vantage recipe layout requires review: {package}")
+    text = (directory / "Makefile").read_text()
+    if (len(re.findall(r"(?m)^PKG_VERSION:=[0-9]+(?:\.[0-9]+)+$", text)) != 1
+            or len(re.findall(r"(?m)^PKG_RELEASE:=[0-9]+$", text)) != 1):
+        raise ValueError(f"Ambiguous Vantage recipe version: {package}")
+    normalized = re.sub(r"(?m)^(PKG_VERSION|PKG_RELEASE):=[0-9.]+$", r"\1:=VERSION", text)
+    if sha256(normalized.encode()).hexdigest() != REVIEWED_CONTRACTS[package]:
+        raise ValueError(f"Changed Vantage build contract requires review: {package}")
 
 
 def materialize(output, source=None):
@@ -98,6 +122,7 @@ def materialize(output, source=None):
                 if item.isdir():
                     (result / item.name).chmod(0o755)
         for package in PACKAGES:
+            validate_recipe_contract(package, result / package)
             makefile = result / package / 'Makefile'
             text = makefile.read_text()
             if not re.search(r'^PKG_VERSION:=' + re.escape(version) + r'$', text, re.MULTILINE) or len(re.findall(r'^PKG_RELEASE:=1$', text, re.MULTILINE)) != 1:

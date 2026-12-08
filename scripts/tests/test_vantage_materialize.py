@@ -38,6 +38,26 @@ class VantageMaterializationTests(unittest.TestCase):
                 {'object': {'type': 'commit', 'sha': commit}}, {'tree': {'sha': tree}}]):
             self.assertEqual(materializer.resolve_latest()['tag'], 'v9.8.7')
 
+    def test_recipe_contract_allows_version_but_not_build_rule_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            name=materializer.PACKAGES[0]
+            original="PKG_VERSION:=1.3.2\nPKG_RELEASE:=1\ninclude $(TOPDIR)/feeds/luci/luci.mk\n"
+            normalized="PKG_VERSION:=VERSION\nPKG_RELEASE:=VERSION\ninclude $(TOPDIR)/feeds/luci/luci.mk\n"
+            with patch.object(materializer,"REVIEWED_CONTRACTS",{name:hashlib.sha256(normalized.encode()).hexdigest()}):
+                makefile=root/"Makefile"
+                makefile.write_text(original)
+                materializer.validate_recipe_contract(name,root)
+                makefile.write_text(original.replace("1.3.2","1.3.3"))
+                materializer.validate_recipe_contract(name,root)
+                makefile.write_text(original+"LUCI_DEPENDS:=+other\n")
+                with self.assertRaisesRegex(ValueError,"build contract requires review"):
+                    materializer.validate_recipe_contract(name,root)
+                makefile.write_text(original)
+                (root/"src").mkdir()
+                with self.assertRaisesRegex(ValueError,"layout requires review"):
+                    materializer.validate_recipe_contract(name,root)
+
     def test_resolved_archive_materializes_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -60,6 +80,11 @@ class VantageMaterializationTests(unittest.TestCase):
             archive = subprocess.check_output(['git', '-c', 'tar.umask=0022', '-C', repo, 'archive', '--format=tar', commit, 'LICENSE', *materializer.PACKAGES])
             checksum = hashlib.sha256(archive).hexdigest()
             release = {'tag': 'v1.3.1', 'commit': commit, 'tree': tree, 'tag_sha': commit}
+            fixture_contract = hashlib.sha256(b"PKG_VERSION:=VERSION\nPKG_RELEASE:=VERSION\n").hexdigest()
+            contracts = patch.object(materializer, "REVIEWED_CONTRACTS",
+                                     dict.fromkeys(materializer.PACKAGES, fixture_contract))
+            contracts.start()
+            self.addCleanup(contracts.stop)
             with patch.object(materializer, 'resolve_latest', return_value=release.copy()):
                 old_umask = os.umask(0o077)
                 try:

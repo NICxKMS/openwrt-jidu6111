@@ -14,6 +14,15 @@ changes upstream `PKG_RELEASE:=1` to local `PKG_RELEASE:=4`; an unexpected recip
 layout or release number fails closed for review. Local r4 distinguishes the
 corrected directory permissions from earlier r2 APKs and the local-only r3
 cache qualification fixture. The upstream version still follows latest stable.
+This is an intentional rolling upstream trust policy, not an independently
+reviewed commit allowlist. The five version-normalized Makefile contracts are
+checked against v1.3.1/v1.3.2, and new top-level recipe layouts or changed
+build rules require review before compilation. This reduces unreviewed
+build-rule changes; it does not authenticate the upstream maintainer beyond
+the configured GitHub repository or prove the safety of changed runtime
+JavaScript, ucode, shell scripts or other payloads. Production signing
+attests our built bytes, not a security audit of every upstream release.
+Retain the resolved snapshot and review new payloads before deployment.
 Upstream defaults,
 including `/etc/config/vantage` and `/etc/config/vantage_theme`, remain intact.
 

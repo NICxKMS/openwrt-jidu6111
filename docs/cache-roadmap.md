@@ -177,3 +177,34 @@ production signing, publication, installation or merge is implied by this plan.
 - A newly resolved feed still differs from the current frozen full-build
   input. A normal warm full build must explicitly select its matching
   snapshot until a compatible full-feed transition is qualified.
+
+### PR 43 review and portability corrections
+
+- Ubuntu GitHub Actions failed one of 417 repository tests because its
+  GNU mv -nT reports an existing destination as an error, unlike the
+  WSL host. Content-addressed feed publication now serializes the
+  existing-directory check and rename under a directory lock, then
+  validates the stored identity. Two live resolutions of Vantage
+  v1.3.2 reused the same verified snapshot.
+- Native updates check that the exact base contains a downstream feed
+  and physical recipe directories before native metadata lookup. Legacy
+  bases use the exact SDK fallback. Recipe restoration detaches temporary
+  recipes by atomic rename, so interruption cannot leave a partly deleted
+  live recipe. Regression tests cover resumption after detachment.
+- Go acquisition precedes cold frozen-feed creation; a transient Go
+  download error no longer leaves an incomplete frozen directory.
+- SDK comparisons recognize exactly the generated local LuCI version
+  prefix, while binding the remaining recipe bytes and modes to the
+  saved original hash. A real LuCI-include fixture demonstrates
+  compatible cache selection and rejection of altered assets or metadata.
+- The combined solver failure test now exercises the actual publication
+  gate, not just an existing destination collision.
+- Latest stable Vantage remains the owner's rolling source policy.
+  Version-normalized Makefile contracts from v1.3.1/v1.3.2 are checked
+  before materialization, and new top-level recipe layouts require
+  review. This does not constitute a full upstream payload security audit.
+- Full local regression: 422 tests, 415 passed, 7 skipped, 0 failures.
+  The completed production workspace and exact SDK still verify. The
+  native preparation/package-builder scripts now have new byte hashes:
+  do not silently rewrite the previous full-build input markers. A
+  compatible full-feed and launcher transition remains unqualified.

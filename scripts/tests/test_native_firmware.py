@@ -57,6 +57,25 @@ class NativeFirmwareTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed after input"):
                     nf.prepare(tree, snapshot, frozen, root / "dl", warm=True, expected=expected)
 
+    def test_go_download_failure_does_not_create_frozen_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            snapshot = self.snapshot(root/"snapshot")
+            tree = root/"openwrt"
+            (tree/"feeds").mkdir(parents=True)
+            (tree/"feeds.conf").write_text("src-git packages fixture\n")
+            frozen = root/"frozen"
+            with patch.object(nf,"prepare_prebuilt_go",side_effect=OSError("temporary download failure")), \
+                 patch.object(nf,"prebuilt_go_recipe") as recipe, \
+                 patch.object(nf,"native_command") as command:
+                with self.assertRaisesRegex(OSError,"temporary download"):
+                    nf.prepare(tree,snapshot,frozen,root/"downloads")
+                self.assertFalse(frozen.exists())
+                self.assertFalse((tree/"feeds/jidu").exists())
+                self.assertEqual((tree/"feeds.conf").read_text(),"src-git packages fixture\n")
+                recipe.assert_not_called()
+                command.assert_not_called()
+
     def test_config_preserves_base_and_checks_origins(self):
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)

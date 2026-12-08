@@ -62,13 +62,16 @@ def prepare(tree, snapshot, frozen, cache, *, warm=False, expected=None):
     if not warm:
         if frozen.exists() or frozen.is_symlink() or (tree / "feeds/jidu").exists():
             raise ValueError("Incomplete native feed preparation; inspect retained workspace")
+    # Download and verify the host compiler before creating frozen state
+    # or modifying the native recipe. Transient acquisition errors are retryable.
+    go = prepare_prebuilt_go(cache)
+    if not warm:
         frozen.mkdir(mode=0o700)
         shutil.copytree(snapshot / "feed", frozen / "feed")
         (frozen / PROVENANCE).parent.mkdir(parents=True)
         shutil.copyfile(snapshot / PROVENANCE, frozen / PROVENANCE)
     if snapshot_identity(frozen) != identity:
         raise ValueError("Frozen native feed differs from requested snapshot")
-    go = prepare_prebuilt_go(cache)
     prebuilt_go_recipe(tree, go, warm=warm)
     os.environ["JIDU6111_PREBUILT_GO_ROOT"] = go["root"]
     feed = tree / "feeds/jidu"

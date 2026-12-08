@@ -100,10 +100,10 @@ def restore(workspace, transaction, descriptors=()):
     for name, entry in sorted(recipes.items()):
         recipe = tree/"feeds/jidu"/name
         backup = backups[name]
-        if backup.exists():
+        if backup.exists() or backup.is_symlink():
             if not backup.is_dir() or backup.is_symlink() or pb.recipe_tree_digest(backup) != entry["before"]:
                 raise ValueError("Original recipe backup changed; preserve the journal")
-            if recipe.exists() and (recipe.is_symlink() or pb.recipe_tree_digest(recipe) != entry["incoming"]):
+            if (recipe.exists() or recipe.is_symlink()) and (recipe.is_symlink() or pb.recipe_tree_digest(recipe) != entry["incoming"]):
                 raise ValueError("Unexpected recipe edits; preserve both versions")
         elif not recipe.is_dir() or recipe.is_symlink() or pb.recipe_tree_digest(recipe) != entry["before"]:
             raise ValueError("Cannot verify restored original recipe")
@@ -112,7 +112,14 @@ def restore(workspace, transaction, descriptors=()):
         backup = backups[name]
         if backup.exists():
             if recipe.exists():
-                shutil.rmtree(recipe)
+                # Detach the replacement atomically. A crash during directory
+                # deletion must never leave a partially removed live recipe.
+                discarded = transaction/"discarded"
+                discarded.mkdir(exist_ok=True)
+                target = discarded/name
+                if discarded.is_symlink() or target.exists() or target.is_symlink():
+                    raise ValueError("Unexpected discarded recipe; preserve the journal")
+                recipe.rename(target)
             backup.rename(recipe)
         if not recipe.is_dir() or recipe.is_symlink() or pb.recipe_tree_digest(recipe) != entry["before"]:
             raise ValueError("Cannot verify restored original recipe")
@@ -153,13 +160,21 @@ def native_update(args, root, expected, document, base, incoming):
         if pb.command("git","-C",workspace/"source","rev-parse","HEAD",text=True).strip()!=expected["source_commit"]:
             raise ValueError("Current native source does not match the firmware manifest")
         tree = workspace/"source/openwrt"
-        recipes = {name: tree/"feeds/jidu"/name for name in incoming}
-        targets = {name: pb.package_recipe(tree, name) for name in incoming}
+        # A legacy exact-base workspace has no native downstream feed.
+        # Check the manifest and physical recipe directories before lookup.
+        info = json.loads(pb.safe_file(base,document["build"]["buildinfo"]).read_text())
+        if not info.get("native_feed") or not (workspace/"native-input/go-root").is_file():
+            return False
+        feed = tree/"feeds/jidu"
+        recipes = {name: feed/name for name in incoming}
+        if feed.is_symlink() or any(not recipe.is_dir() or recipe.is_symlink()
+                                    for recipe in recipes.values()):
+            return False
+        targets = {name: pb.package_recipe(tree, name, allow_missing=True) for name in incoming}
         if any(recipe.is_symlink() or targets[name] != "package/feeds/jidu/"+name
                or not pb.vantage_asset_update(name,recipe,incoming[name])
                for name, recipe in recipes.items()):
             return False
-        info = json.loads(pb.safe_file(base,document["build"]["buildinfo"]).read_text())
         installed = info["installed_packages"]["dual-band"]
         config = (tree/".config").read_text().splitlines()
         if any(name in installed or f"CONFIG_PACKAGE_{name}=m" not in config for name in incoming):

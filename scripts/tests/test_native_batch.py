@@ -96,6 +96,43 @@ class NativeBatchTests(unittest.TestCase):
             makefile.write_text(makefile.read_text().replace("+luci-base","+libc"))
             self.assertFalse(pb.vantage_asset_update(name,old,new))
 
+    def test_sdk_luci_metadata_does_not_invalidate_vantage_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            name="luci-theme-vantage"
+            folder=root/"package-sdk-cache"/("a"*24)
+            folder.mkdir(mode=0o700,parents=True)
+            (folder/".jidu6111-owned").touch()
+            source=folder/"openwrt"
+            existing=source/"package"/name
+            incoming=root/"incoming"
+            for recipe,version in ((existing,"1.3.1"),(incoming,"1.3.2")):
+                (recipe/"htdocs").mkdir(parents=True)
+                (recipe/"htdocs/theme.css").write_text(version)
+                (recipe/"Makefile").write_text(f"PKG_NAME:={name}\nPKG_VERSION:={version}\nPKG_RELEASE:=4\nLUCI_DEPENDS:=+luci-base\ninclude $(TOPDIR)/feeds/luci/luci.mk\n")
+            (source/"tmp").mkdir()
+            (source/"tmp/.packageinfo").write_text(f"Source-Makefile: package/{name}/Makefile\nPackage: {name}\n")
+            raw=pb.recipe_tree_digest(existing)
+            pb.set_luci_versions(existing/"Makefile")
+            self.assertNotEqual(raw,pb.recipe_tree_digest(existing))
+            self.assertTrue(pb.sdk_recipe_matches(existing,raw))
+            self.assertTrue(pb.vantage_asset_update(name,existing,incoming,sdk=True))
+            self.assertFalse(pb.vantage_asset_update(name,existing,incoming))
+            before={"sdk":{"build_id":"fixture"},"recipes":{name:raw}}
+            after={"sdk":before["sdk"],"recipes":{name:pb.recipe_tree_digest(incoming)}}
+            previous=json.dumps(before)
+            (folder/"ready.json").write_text(previous)
+            args=SimpleNamespace(package=name,recipe=incoming,dependency_recipe=[])
+            dest="package-sdk-cache/"+("b"*24)
+            self.assertEqual(pb.select_native_cache(root,json.dumps(after),dest,args),
+                             (str(folder.relative_to(root)),previous))
+            (existing/"htdocs/theme.css").write_text("unrecognized edit")
+            self.assertEqual(pb.select_native_cache(root,json.dumps(after),dest,args),(dest,None))
+            (existing/"htdocs/theme.css").write_text("1.3.1")
+            mf=existing/"Makefile"
+            mf.write_text(mf.read_text().replace("LuCI local recipe","Unreviewed branch"))
+            self.assertEqual(pb.select_native_cache(root,json.dumps(after),dest,args),(dest,None))
+
     def test_go_namespace_invariant_to_primary_order_and_asset_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -117,7 +154,7 @@ class NativeBatchTests(unittest.TestCase):
             (demo/"Makefile").write_text("PKG_NAME:=demo\nPKG_RELEASE:=2\n")
             self.assertNotEqual(previous, pb.go_cache_namespace(second, base))
 
-    def test_publication_is_not_called_after_failed_combined_verification(self):
+    def test_publication_refuses_destination_collision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root/"verified"
@@ -213,6 +250,25 @@ class NativeBatchTests(unittest.TestCase):
                 combined = stack.enter_context(patch.object(pb, "verify_collection"))
                 expose = stack.enter_context(patch.object(pb, "publish_collection"))
                 publish = stack.enter_context(patch.object(pb, "build_feed", return_value="1.0-r1"))
+                pb.build_supplement(args, root, staging, "local", {"build_id":"fixture"}, root/"feed",
+                                    root/"key", b"public", installed={}, native=native,
+                                    shared=True, canonical=root/"canonical")
+                # Fail the real combined gate in the same mocked native
+                # graph, not merely a publication destination collision.
+                prepare.reset_mock();combined.reset_mock();expose.reset_mock();publish.reset_mock()
+                compile_calls.clear();defconfigs.clear()
+                staging=root/"failed-staging";staging.mkdir()
+                combined.side_effect=ValueError("combined solver failure")
+                with self.assertRaisesRegex(ValueError,"combined solver failure"):
+                    pb.build_supplement(args, root, staging, "local", {"build_id":"fixture"}, root/"feed",
+                                        root/"key", b"public", installed={}, native=native,
+                                        shared=True, canonical=root/"canonical")
+                expose.assert_not_called()
+                combined.side_effect=None
+                staging=root/"retry-staging";staging.mkdir()
+                # A fresh invocation must still complete publication.
+                prepare.reset_mock();combined.reset_mock();publish.reset_mock()
+                compile_calls.clear();defconfigs.clear()
                 pb.build_supplement(args, root, staging, "local", {"build_id":"fixture"}, root/"feed",
                                     root/"key", b"public", installed={}, native=native,
                                     shared=True, canonical=root/"canonical")
